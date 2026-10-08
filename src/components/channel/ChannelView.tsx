@@ -236,9 +236,12 @@ export function ChannelView({
   const watchKey = sub?.channelKey ?? channelKey
   const manifest = held ?? browsed.manifest
   const loading = feedLoading || browsed.loading
-  // did:dht author → identity-doc name; legacy handle author → the raw handle.
-  const identityName = useIdentityName(manifest?.authorDidDht ?? '')
-  const authorName = manifest?.authorDidDht ? identityName : authorHandle
+  // did:dht author → identity-doc name; legacy handle author → the raw handle. A page that
+  // cannot read the manifest — a private channel you are not in — still knows its author
+  // from the navigation, which is who signed the profile it shows.
+  const authorDidDht = manifest?.authorDidDht ?? (author || undefined)
+  const identityName = useIdentityName(authorDidDht ?? '')
+  const authorName = authorDidDht ? identityName : authorHandle
 
   // A public channel you authored. Ownership is local — a channel you created
   // is in myChannels (identity-independent), so this no longer needs the
@@ -464,20 +467,17 @@ export function ChannelView({
                       {/* Author line: navigate to the author's directory. did:dht
                           (the identity now) → identity-doc name; legacy handle →
                           raw handle. Hidden only when neither exists. */}
-                      {(manifest?.authorDidDht || authorHandle) &&
-                        authorName && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onHandleClick(
-                                manifest?.authorDidDht ?? authorHandle,
-                              )
-                            }
-                            className="block max-w-full text-sm text-neutral-500 truncate hover:underline cursor-pointer text-left"
-                          >
-                            @{authorName}
-                          </button>
-                        )}
+                      {(authorDidDht || authorHandle) && authorName && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onHandleClick(authorDidDht ?? authorHandle)
+                          }
+                          className="block max-w-full text-sm text-neutral-500 truncate hover:underline cursor-pointer text-left"
+                        >
+                          @{authorName}
+                        </button>
+                      )}
                     </div>
                     {(isPublic || readsPrivate) && (
                       <Stat

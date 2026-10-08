@@ -109,6 +109,29 @@ describe('integration: asking to read a private channel', () => {
   })
   afterEach(cleanup)
 
+  it('names the author to a non-member and links to their profile', async () => {
+    await publishedPrivate()
+    const onHandleClick = vi.fn()
+    render(
+      <ChannelView
+        authorHandle=""
+        channelID={CHANNEL}
+        channelKey={KEY}
+        authorDid={THEM}
+        onItemClick={() => {}}
+        onChannelClick={() => {}}
+        onHandleClick={onHandleClick}
+        onBack={() => {}}
+        sidebar={null}
+        rightSidebar={null}
+      />,
+    )
+    // The page is the profile half alone: Follow asks rather than follows.
+    await screen.findByRole('button', { name: 'Follow' })
+    await userEvent.click(await screen.findByRole('button', { name: /^@/ }))
+    expect(onHandleClick).toHaveBeenCalledWith(THEM)
+  })
+
   it('asks with Follow, reads Requested, and withdraws', async () => {
     await publishedPrivate()
     render(
