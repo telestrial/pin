@@ -596,6 +596,43 @@ pub async fn docs_get_record(
     }
 }
 
+/// One page of this identity's Activity, as JSON — the desktop half of pin-core's
+/// `activity_page`, over the Curator's own doc.
+#[tauri::command]
+pub async fn curator_activity_page(
+    state: tauri::State<'_, CuratorState>,
+    app_key_hex: String,
+    offset: u32,
+    limit: u32,
+) -> Result<String, String> {
+    let engine = current_engine(&state)?;
+    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
+    let own_did = crate::identity::did_dht(&crate::identity::derive_identity(&app_key)?);
+    let page = pin_curator::activity::activity_page(
+        &engine.doc,
+        &engine.blobs,
+        engine.author_id,
+        &own_did,
+        offset as usize,
+        limit as usize,
+    )
+    .await?;
+    serde_json::to_string(&page).map_err(|e| format!("encode activity: {e}"))
+}
+
+/// Mark what a page of Activity showed as seen — the desktop half of pin-core's
+/// `activity_mark_shown`.
+#[tauri::command]
+pub async fn curator_activity_mark_shown(
+    state: tauri::State<'_, CuratorState>,
+    items_json: String,
+) -> Result<u32, String> {
+    let engine = current_engine(&state)?;
+    pin_curator::activity::mark_shown(&engine.doc, &engine.blobs, engine.author_id, &items_json)
+        .await
+        .map(|n| n as u32)
+}
+
 #[tauri::command]
 pub async fn docs_delete_record(
     state: tauri::State<'_, CuratorState>,

@@ -173,6 +173,8 @@ pub fn run() {
             channel::channel_resolve_profile,
             channel::channel_fetch_follower_count,
             channel::channel_audit_followers,
+            curator::curator_activity_page,
+            curator::curator_activity_mark_shown,
             channel::channel_open_blob,
             curator::members_invite,
             curator::access_request,

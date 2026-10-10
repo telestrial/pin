@@ -2189,6 +2189,61 @@ pub fn reading_channels(settings_json: &str, held_json: &str) -> Result<String, 
     pin_curator::reading_json(settings_json, held_json).map_err(|e| JsValue::from_str(&e))
 }
 
+/// One page of this identity's Activity, newest first, as JSON (`ActivityPage`): the items
+/// from `offset`, at most `limit` of them, and the total and unread counts across the whole
+/// list. A `limit` of zero answers the counts alone.
+#[wasm_bindgen]
+pub async fn activity_page(
+    app_key_hex: String,
+    offset: u32,
+    limit: u32,
+) -> Result<String, JsValue> {
+    let eng = engine()?;
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let own_did = format!(
+        "did:dht:{}",
+        pin_pkarr::public_key_from_seed(&pin_derive::did_dht_seed(&app_key))
+            .map_err(|e| JsValue::from_str(&e))?
+    );
+    let page = pin_curator::activity::activity_page(
+        &eng.doc,
+        &eng.blobs,
+        eng.author_id,
+        &own_did,
+        offset as usize,
+        limit as usize,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&page).map_err(je)
+}
+
+/// The collections Activity is derived from, as a JSON array — what a page watches to
+/// know when to read itself again. From Rust so the list cannot drift from what
+/// `activity_page` reads.
+#[wasm_bindgen]
+pub fn activity_collections() -> String {
+    serde_json::json!([
+        pin_derive::ENGAGEMENT_LOG_COLLECTION,
+        pin_derive::COMMENT_LOG_COLLECTION,
+        pin_derive::RECEIPT_COLLECTION,
+        pin_derive::SEEN_COLLECTION,
+    ])
+    .to_string()
+}
+
+/// Mark what a page of Activity showed as seen. `items_json` is that page's items, as
+/// `activity_page` gave them. Answers how many per-instance marks moved.
+#[wasm_bindgen]
+pub async fn activity_mark_shown(items_json: String) -> Result<u32, JsValue> {
+    let eng = engine()?;
+    pin_curator::activity::mark_shown(&eng.doc, &eng.blobs, eng.author_id, &items_json)
+        .await
+        .map(|n| n as u32)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
 /// Seat a person in one of this identity's members-only channels and seal their invitation,
 /// answering with the seating as JSON. `enc_key_b64` is the encryption key their directory
 /// publishes. A person already in is answered with the seating they have.

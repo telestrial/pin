@@ -60,6 +60,8 @@ if (import.meta.env.DEV || inTauri()) {
       sync: (ticket: string) => Promise<void>
       put: (collection: string, rkey: string, value: string) => Promise<void>
       get: (collection: string, rkey: string) => Promise<string | null>
+      activity: (hex: string, offset: number, limit: number) => Promise<string>
+      markShown: (hex: string, itemsJson: string) => Promise<number>
       events: () => string[]
       watchChanges: () => Promise<string>
       changes: () => Array<{ collection: string; rkey: string; kind: string }>
@@ -965,6 +967,21 @@ if (import.meta.env.DEV || inTauri()) {
           return null
         }
       },
+      // Activity, through the same seam the page reads it by — so a spec proves the
+      // export runs in a browser and not only that it compiles for one.
+      activity: async (hex, offset, limit) =>
+        JSON.stringify(
+          await (await import('./lib/activity')).readActivity(
+            hex,
+            offset,
+            limit,
+          ),
+        ),
+      markShown: async (hex, itemsJson) =>
+        (await import('./lib/activity')).markActivityShown(
+          hex,
+          JSON.parse(itemsJson),
+        ),
       events: () => syncEvents.slice(),
       // The doc-change feed (docs.ts subscribeDocChanges): what the engine reports
       // moved in this identity's doc. Recorded so a spec can assert a peer's write

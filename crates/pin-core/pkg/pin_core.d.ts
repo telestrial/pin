@@ -54,6 +54,26 @@ export function access_deny(app_key_hex: string, channel_id: string, did: string
 export function access_request(app_key_hex: string, channel_key: Uint8Array, author: string, withdrawn: boolean, now_iso: string): Promise<string>;
 
 /**
+ * The collections Activity is derived from, as a JSON array — what a page watches to
+ * know when to read itself again. From Rust so the list cannot drift from what
+ * `activity_page` reads.
+ */
+export function activity_collections(): string;
+
+/**
+ * Mark what a page of Activity showed as seen. `items_json` is that page's items, as
+ * `activity_page` gave them. Answers how many per-instance marks moved.
+ */
+export function activity_mark_shown(items_json: string): Promise<number>;
+
+/**
+ * One page of this identity's Activity, newest first, as JSON (`ActivityPage`): the items
+ * from `offset`, at most `limit` of them, and the total and unread counts across the whole
+ * list. A `limit` of zero answers the counts alone.
+ */
+export function activity_page(app_key_hex: string, offset: number, limit: number): Promise<string>;
+
+/**
  * Who follows a private channel, read from its published tallies and checked: the
  * follower list a member is shown, and what in it did not hold up. JSON, or `undefined`
  * when no tallies are published.
@@ -1130,6 +1150,9 @@ export interface InitOutput {
     readonly access_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly access_deny: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly access_request: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
+    readonly activity_collections: () => [number, number];
+    readonly activity_mark_shown: (a: number, b: number) => any;
+    readonly activity_page: (a: number, b: number, c: number, d: number) => any;
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_doc_namespaces: () => [number, number, number];

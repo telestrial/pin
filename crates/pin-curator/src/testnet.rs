@@ -2621,7 +2621,7 @@ mod visibility {
     /// and marking what a page showed reads it all.
     #[tokio::test]
     async fn activity_lists_what_was_done_to_you_and_reads_unread_off_the_marks() {
-        use crate::activity::{activity_page, marks_for};
+        use crate::activity::activity_page;
 
         let world = World::new();
         let john = Identity::new(&world, 1).await;
@@ -2796,11 +2796,12 @@ mod visibility {
             "with totals for all of it"
         );
 
-        crate::seen::mark_seen(
+        // Through JSON, as the page hands back what it showed.
+        crate::activity::mark_shown(
             &john.doc,
             &john.blobs,
             john.author_id,
-            &marks_for(&all.items),
+            &serde_json::to_string(&all.items).unwrap(),
         )
         .await
         .unwrap();

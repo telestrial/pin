@@ -24,12 +24,15 @@ use std::collections::{BTreeMap, HashSet};
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
 use pin_engagement::Endorsement;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::receipts::{held_at, Held, Receipt};
 
 /// One thing that happened.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+///
+/// Read back as well as written: the page hands the items it showed to `mark_shown`, so
+/// a mark moves to what was on screen.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ActivityItem {
     /// `like`, `pin`, `repost`, `follow` or `comment`.
     pub kind: String,
@@ -40,15 +43,19 @@ pub struct ActivityItem {
     pub subject: String,
     /// When it was first held, by the receiving instance's clock. Absent for an item held
     /// before receipts existed, and for one whose receipt has not synced yet.
-    #[serde(rename = "receivedAt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "receivedAt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub received_at: Option<String>,
     /// The instance that first held it, alongside `receivedAt`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     pub unread: bool,
     /// The signed record, for what a row shows of it — a comment's words, a post's
     /// coordinates. Absent while its bytes have not arrived.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Endorsement>,
 }
 
@@ -248,4 +255,20 @@ pub fn marks_for(items: &[ActivityItem]) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// Move the seen marks to what `items_json` — a page's items, as `activity_page` gave
+/// them — showed. Answers how many marks moved.
+///
+/// The items rather than a time, so that something which arrived while the page was open,
+/// and so was never on screen, stays unread.
+pub async fn mark_shown(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    items_json: &str,
+) -> Result<usize, String> {
+    let items: Vec<ActivityItem> =
+        serde_json::from_str(items_json).map_err(|e| format!("parse items: {e}"))?;
+    crate::seen::mark_seen(doc, blobs, author_id, &marks_for(&items)).await
 }
