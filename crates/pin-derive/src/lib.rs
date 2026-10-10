@@ -746,6 +746,20 @@ pub const COMMENT_CRAWL_COLLECTION: &str = "comment-crawl";
 /// from a misread key is a SIGNED withdrawal of something else.
 pub const COMMENT_DELIVER_COLLECTION: &str = "comment-deliver";
 
+/// The marks recording which of this identity's endorsements of a COMMENT have been
+/// knocked through to the comment's author, keyed like `DELIVER_COLLECTION`.
+///
+/// A comment has two people to tell: the host whose post it is under, who folds what is
+/// done to it, and the person who wrote it, whose Activity it is about. Each has their own
+/// mark, so one being asleep never holds the other back, and each is told when the
+/// endorsement is withdrawn. A collection of its own rather than a second key shape in
+/// `deliver`, because a key that extended an existing one would be pruned by it.
+pub const DELIVER_AUTHOR_COLLECTION: &str = "deliver-author";
+
+/// The same for this identity's comments that are REPLIES, knocked through to the author
+/// of the comment replied to. Keyed like `COMMENT_DELIVER_COLLECTION`.
+pub const COMMENT_DELIVER_AUTHOR_COLLECTION: &str = "comment-deliver-author";
+
 /// The collection where each of this identity's live instances registers itself,
 /// keyed by its iroh node id.
 ///
@@ -1161,6 +1175,8 @@ mod tests {
         for s in &subjects {
             for kind in kinds {
                 add(ENDORSE_COLLECTION, endorse_rkey(kind, s));
+                add(DELIVER_COLLECTION, endorse_rkey(kind, s));
+                add(DELIVER_AUTHOR_COLLECTION, endorse_rkey(kind, s));
                 for actor in &dids {
                     let held = engagement_log_rkey(s, kind, actor);
                     add(
@@ -1172,6 +1188,8 @@ mod tests {
             }
             for id in &hashes {
                 add(COMMENT_COLLECTION, comment_rkey(s, id));
+                add(COMMENT_DELIVER_COLLECTION, comment_rkey(s, id));
+                add(COMMENT_DELIVER_AUTHOR_COLLECTION, comment_rkey(s, id));
                 for actor in &dids {
                     let held = comment_log_rkey(s, id, actor);
                     add(

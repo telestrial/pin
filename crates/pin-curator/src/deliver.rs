@@ -86,6 +86,14 @@ impl Lane {
         }
     }
 
+    /// Where the marks for a record about a COMMENT go, knocked to the comment's author.
+    fn author_marks(self) -> &'static str {
+        match self {
+            Lane::Gestures => pin_derive::DELIVER_AUTHOR_COLLECTION,
+            Lane::Comments => pin_derive::COMMENT_DELIVER_AUTHOR_COLLECTION,
+        }
+    }
+
     /// The withdrawal a mark left without its record calls for, built from the key alone —
     /// by now the key is the only surviving description of what went.
     ///
@@ -128,7 +136,8 @@ pub struct DeliverContext {
 pub struct DeliverStep {
     /// The endorsement, by its own address.
     pub rkey: String,
-    /// Who this is about, once worked out — the author of the endorsed item.
+    /// Who was told, once worked out — the author of the endorsed item, or for a record
+    /// about a comment, possibly the comment's author, each with a step of their own.
     pub target: Option<String>,
     /// How many endpoints the target advertises, and how many of those say enough to
     /// dial. `endpoints > 0` with `dialable == 0` is an identity advertised but
@@ -140,6 +149,20 @@ pub struct DeliverStep {
     pub endpoints_from: &'static str,
     /// delivered | already | no target | own | unreachable.
     pub result: &'static str,
+}
+
+impl DeliverStep {
+    /// A step that dialed nobody, or one whose dial is filled in after.
+    fn new(rkey: &str, target: Option<String>, result: &'static str) -> Self {
+        DeliverStep {
+            rkey: rkey.to_string(),
+            target,
+            endpoints: 0,
+            dialable: 0,
+            endpoints_from: "none",
+            result,
+        }
+    }
 }
 
 /// What one pass did.
@@ -312,6 +335,83 @@ pub(crate) async fn subscribed_subjects(
         }
     }
     table
+}
+
+/// Who to tell about a record, by its subject: the host whose surface it lands on, and —
+/// for a comment — the person who wrote it.
+pub(crate) struct Targets {
+    /// Subject to host: every post and attachment of a subscribed channel, and every comment
+    /// held in a cached conversation of a subscribed or owned channel.
+    pub(crate) hosts: HashMap<String, String>,
+    /// A comment's subject to whoever wrote it.
+    pub(crate) authors: HashMap<String, String>,
+}
+
+/// Build the whole table: the subscribed channels' posts, and the comments this identity
+/// has seen in the conversations it caches.
+async fn targets(ctx: &DeliverContext, settings: &SettingsView, own_did: &str) -> Targets {
+    let mut hosts = subscribed_subjects(ctx, settings).await;
+    let mut authors = HashMap::new();
+    for (subject, (host, author)) in comment_targets(ctx, settings, own_did).await {
+        hosts.insert(subject.clone(), host);
+        authors.insert(subject, author);
+    }
+    Targets { hosts, authors }
+}
+
+/// Every comment in a cached conversation, by its subject, with the host of the channel it
+/// is in and the person who wrote it.
+///
+/// From the conversations this identity already caches — a subscribed channel's arrive by
+/// sync, and an owned channel's are its own — because a comment's subject is derived from
+/// who wrote it and when, and nothing else about it can be recomputed. A comment never
+/// cached here has no recipients from this side; its host still reads it by crawl.
+pub(crate) async fn comment_targets(
+    ctx: &DeliverContext,
+    settings: &SettingsView,
+    own_did: &str,
+) -> HashMap<String, (String, String)> {
+    let mut host_of: HashMap<&str, &str> = HashMap::new();
+    for sub in &settings.subscriptions {
+        if let Some(did) = sub.did_dht.as_deref() {
+            host_of.insert(&sub.channel_id, did);
+        }
+    }
+    for owned in &settings.my_channels {
+        host_of.insert(&owned.channel_id, own_did);
+    }
+
+    let mut out = HashMap::new();
+    let rkeys = crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::THREAD_COLLECTION)
+        .await
+        .unwrap_or_default();
+    for rkey in rkeys {
+        let Some(host) = rkey
+            .split_once(':')
+            .and_then(|(channel, _)| host_of.get(channel))
+        else {
+            continue;
+        };
+        let Ok(Some(bytes)) = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::THREAD_COLLECTION,
+            &rkey,
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(conversation) = serde_json::from_slice::<pin_engagement::Conversation>(&bytes)
+        else {
+            continue;
+        };
+        for comment in conversation.comments {
+            out.insert(comment.comment_id(), (host.to_string(), comment.actor));
+        }
+    }
+    out
 }
 
 /// This identity's records in one lane, by rkey.
@@ -492,7 +592,7 @@ pub async fn deliver_once(
     // Built lazily: it opens every cached manifest, and a pass with nothing undelivered —
     // which is most of them — needs no table at all. Shared across the lanes, since a
     // comment and a like on one post resolve to the same author.
-    let mut subjects: Option<HashMap<String, String>> = None;
+    let mut subjects: Option<Targets> = None;
 
     for lane in Lane::ALL {
         deliver_lane(
@@ -674,82 +774,110 @@ async fn deliver_lane(
     own_did: &str,
     now_iso: &str,
     settings: &SettingsView,
-    subjects: &mut Option<HashMap<String, String>>,
+    subjects: &mut Option<Targets>,
     outcome: &mut DeliverOutcome,
 ) {
     let records = own_records(ctx, lane).await;
 
     for (rkey, record) in &records {
-        let held = read_mark(ctx, lane, rkey).await;
-        let mut step = DeliverStep {
-            rkey: rkey.clone(),
-            target: None,
-            endpoints: 0,
-            dialable: 0,
-            endpoints_from: "none",
-            result: "already",
-        };
-        if !needs_delivery(held.as_ref(), &record.sig) {
+        // A record about a post names its host and nobody else. One about a COMMENT has a
+        // second person to tell, the comment's author — and only a record with no
+        // coordinates can be about a comment, since a `SubjectRef` describes a post and a
+        // follow names a person or a channel.
+        let may_have_author =
+            record.reference.is_none() && record.kind != pin_engagement::KIND_FOLLOW;
+        let host_due = needs_delivery(
+            read_mark(ctx, lane.marks(), rkey).await.as_ref(),
+            &record.sig,
+        );
+        let author_due = may_have_author
+            && needs_delivery(
+                read_mark(ctx, lane.author_marks(), rkey).await.as_ref(),
+                &record.sig,
+            );
+        if !host_due && !author_due {
             outcome.already += 1;
-            outcome.steps.push(step);
+            outcome.steps.push(DeliverStep::new(rkey, None, "already"));
             continue;
         }
 
         if subjects.is_none() {
-            *subjects = Some(subscribed_subjects(ctx, settings).await);
+            *subjects = Some(targets(ctx, settings, own_did).await);
         }
-        let Some(target) = target_for(record, subjects.as_ref().expect("just built")) else {
-            outcome.no_target += 1;
-            step.result = "no target";
-            outcome.steps.push(step);
-            continue;
-        };
-        step.target = Some(target.clone());
-        if target == own_did {
-            // Our own item. The fold reads these straight out of the doc, so there is
-            // nobody to tell.
-            outcome.own += 1;
-            step.result = "own";
-            outcome.steps.push(step);
-            continue;
+        let table = subjects.as_ref().expect("just built");
+        let host = target_for(record, &table.hosts);
+        let author = table.authors.get(&record.subject).cloned();
+
+        let mut recipients: Vec<(&'static str, String)> = Vec::new();
+        if host_due {
+            match &host {
+                None => {
+                    outcome.no_target += 1;
+                    outcome
+                        .steps
+                        .push(DeliverStep::new(rkey, None, "no target"));
+                }
+                Some(target) if target == own_did => {
+                    // Our own item. The fold reads these straight out of the doc, so there
+                    // is nobody to tell.
+                    outcome.own += 1;
+                    outcome
+                        .steps
+                        .push(DeliverStep::new(rkey, Some(target.clone()), "own"));
+                }
+                Some(target) => recipients.push((lane.marks(), target.clone())),
+            }
+        }
+        if author_due {
+            // Not ourselves, and not the host twice: a comment on somebody's own post has
+            // one person to tell, and the host's knock already reaches them.
+            if let Some(author) = author.filter(|a| a != own_did && Some(a) != host.as_ref()) {
+                recipients.push((lane.author_marks(), author));
+            }
         }
 
         let Ok(value) = serde_json::to_value(record) else {
             outcome.no_target += 1;
-            step.result = "no target";
-            outcome.steps.push(step);
             continue;
         };
-        let reached = reach_target(ctx, &target, &value).await;
-        step.endpoints = reached.endpoints;
-        step.dialable = reached.dialable;
-        step.endpoints_from = reached.from;
-        let sent = reached.sent;
-        step.result = if sent { "delivered" } else { "unreachable" };
-        outcome.steps.push(step);
-        if sent {
-            write_mark(
-                ctx,
-                lane,
+        for (marks, target) in recipients {
+            let reached = reach_target(ctx, &target, &value).await;
+            let sent = reached.sent;
+            let mut step = DeliverStep::new(
                 rkey,
-                &DeliverMark {
-                    sig: record.sig.clone(),
-                    target: Some(target),
-                },
-            )
-            .await;
-            outcome.delivered += 1;
-        } else {
-            // No mark: an undelivered record stays undelivered, and the next pass tries
-            // again. Recording a knock that didn't land would lose it for good.
-            outcome.unreachable += 1;
+                Some(target.clone()),
+                if sent { "delivered" } else { "unreachable" },
+            );
+            step.endpoints = reached.endpoints;
+            step.dialable = reached.dialable;
+            step.endpoints_from = reached.from;
+            outcome.steps.push(step);
+            if sent {
+                write_mark(
+                    ctx,
+                    marks,
+                    rkey,
+                    &DeliverMark {
+                        sig: record.sig.clone(),
+                        target: Some(target),
+                    },
+                )
+                .await;
+                outcome.delivered += 1;
+            } else {
+                // No mark: an undelivered record stays undelivered, and the next pass tries
+                // again. Recording a knock that didn't land would lose it for good.
+                outcome.unreachable += 1;
+            }
         }
     }
 
-    let orphans = retract_orphans(ctx, lane, &records, now_iso).await;
-    outcome.retracted += orphans.retracted;
-    outcome.retract_failed += orphans.failed;
-    outcome.dropped += orphans.dropped;
+    for collection in [lane.marks(), lane.author_marks()] {
+        let orphans = retract_orphans(ctx, lane, collection, &records, now_iso).await;
+        outcome.retracted += orphans.retracted;
+        outcome.retract_failed += orphans.failed;
+        outcome.dropped += orphans.dropped;
+    }
 }
 
 /// What became of the marks with no endorsement behind them.
@@ -792,10 +920,11 @@ fn withdrawal_from<'a>(
 async fn retract_orphans(
     ctx: &DeliverContext,
     lane: Lane,
+    collection: &str,
     records: &BTreeMap<String, Endorsement>,
     now_iso: &str,
 ) -> Orphans {
-    let marks = crate::list_rkeys(&ctx.doc, ctx.author_id, lane.marks())
+    let marks = crate::list_rkeys(&ctx.doc, ctx.author_id, collection)
         .await
         .unwrap_or_default();
     let seed = pin_derive::did_dht_seed(&ctx.app_key);
@@ -805,13 +934,13 @@ async fn retract_orphans(
         if records.contains_key(&rkey) {
             continue;
         }
-        let held = read_mark(ctx, lane, &rkey).await;
+        let held = read_mark(ctx, collection, &rkey).await;
         // Stamped now, since when it was withdrawn was never observed. Later is the safe
         // direction: a withdrawal is honoured only if it is newer than the record it
         // names, so noticing late can only make it more clearly newer.
         let Some((target, record)) = withdrawal_from(lane, &seed, &rkey, held.as_ref(), now_iso)
         else {
-            if forget_mark(ctx, lane, &rkey).await {
+            if forget_mark(ctx, collection, &rkey).await {
                 out.dropped += 1;
             }
             continue;
@@ -821,7 +950,8 @@ async fn retract_orphans(
             continue;
         };
 
-        if reach_target(ctx, target, &value).await.sent && forget_mark(ctx, lane, &rkey).await {
+        if reach_target(ctx, target, &value).await.sent && forget_mark(ctx, collection, &rkey).await
+        {
             out.retracted += 1;
         } else {
             out.failed += 1;
@@ -830,24 +960,24 @@ async fn retract_orphans(
     out
 }
 
-async fn forget_mark(ctx: &DeliverContext, lane: Lane, rkey: &str) -> bool {
-    crate::delete_record(&ctx.doc, ctx.author_id, lane.marks(), rkey)
+async fn forget_mark(ctx: &DeliverContext, marks: &str, rkey: &str) -> bool {
+    crate::delete_record(&ctx.doc, ctx.author_id, marks, rkey)
         .await
         .is_ok()
 }
 
-async fn read_mark(ctx: &DeliverContext, lane: Lane, rkey: &str) -> Option<DeliverMark> {
-    let raw = read_record(&ctx.doc, &ctx.blobs, ctx.author_id, lane.marks(), rkey)
+async fn read_mark(ctx: &DeliverContext, marks: &str, rkey: &str) -> Option<DeliverMark> {
+    let raw = read_record(&ctx.doc, &ctx.blobs, ctx.author_id, marks, rkey)
         .await
         .ok()??;
     serde_json::from_slice(&raw).ok()
 }
 
-async fn write_mark(ctx: &DeliverContext, lane: Lane, rkey: &str, mark: &DeliverMark) {
+async fn write_mark(ctx: &DeliverContext, marks: &str, rkey: &str, mark: &DeliverMark) {
     let Ok(bytes) = serde_json::to_vec(mark) else {
         return;
     };
-    let _ = crate::write_record(&ctx.doc, ctx.author_id, lane.marks(), rkey, bytes).await;
+    let _ = crate::write_record(&ctx.doc, ctx.author_id, marks, rkey, bytes).await;
 }
 
 /// Whether an event says this identity endorsed or commented on something.
@@ -1076,6 +1206,10 @@ mod tests {
         // delivers, so waking on those means a knock schedules the pass that follows it,
         // forever.
         assert!(!deliverable_written(&wrote("deliver/like:abc")));
+        assert!(!deliverable_written(&wrote("deliver-author/like:abc")));
+        assert!(!deliverable_written(&wrote(
+            "comment-deliver-author/abc:def"
+        )));
         assert!(!deliverable_written(&wrote("seen/a1a1")));
         // And the doc carries every other loop's writes. Tallies alone land on a
         // 30-second cadence, so waking on them is a pass per tally for as long as anyone
@@ -1351,5 +1485,181 @@ mod tests {
             relay: Some("not a url".into()),
         })
         .is_none());
+    }
+
+    /// A RECORD ABOUT A COMMENT IS KNOCKED TO THE HOST AND TO THE COMMENT'S AUTHOR.
+    ///
+    /// Bob watches alice's channel, and his cache holds a conversation on one of her posts
+    /// with a comment by john and one by alice. Bob likes john's comment and replies to it:
+    /// both go to alice, whose surface it is, and to john, whom it is about. Bob's like of
+    /// alice's own comment goes to her once. An author mark already landed leaves only the
+    /// host to try; and an author mark with no record behind it is a withdrawal, knocked to
+    /// the author it names.
+    ///
+    /// The dids do not parse as keys, so every knock fails at resolve without touching the
+    /// network — which leaves each step saying whom the pass tried, which is what is under
+    /// test.
+    #[tokio::test]
+    async fn a_record_about_a_comment_goes_to_its_host_and_its_author() {
+        const ALICE: &str = "did:dht:alice";
+        const JOHN: &str = "did:dht:john";
+        const CHANNEL: &str = "alicechannel0001";
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 1).await;
+        bob.set_settings(serde_json::json!({
+            "subscriptions": [{
+                "channelID": CHANNEL,
+                "channelKey": pin_crypto::channel_key_to_base64(&[5u8; 32]),
+                "didDht": ALICE,
+            }],
+        }))
+        .await;
+        let ctx = DeliverContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: bob.app_key,
+        };
+
+        // Only what a conversation's comments are read for: who wrote each, and when.
+        let comment = |actor: &str, at: &str| -> Endorsement {
+            serde_json::from_value(serde_json::json!({
+                "kind": "comment",
+                "actor": actor,
+                "subject": "postsubject",
+                "version": "v1",
+                "createdAt": at,
+                "sig": "sig",
+                "body": "a remark",
+            }))
+            .unwrap()
+        };
+        let johns = comment(JOHN, "2026-10-01T00:00:01.000Z");
+        let alices = comment(ALICE, "2026-10-01T00:00:02.000Z");
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::THREAD_COLLECTION,
+            &pin_derive::thread_rkey(CHANNEL, "postsubject"),
+            serde_json::to_vec(&pin_engagement::Conversation {
+                comments: vec![johns.clone(), alices.clone()],
+                updated_at: "2026-10-01T00:00:03.000Z".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let seed = pin_derive::did_dht_seed(&bob.app_key);
+        let like = |subject: &str| {
+            Endorsement::sign(
+                &seed,
+                "like",
+                subject,
+                "v1",
+                "2026-10-02T00:00:00.000Z",
+                None,
+            )
+            .unwrap()
+        };
+        let like_john = like(&johns.comment_id());
+        let like_alice = like(&alices.comment_id());
+        let reply = Endorsement::sign_comment(
+            &seed,
+            &johns.comment_id(),
+            "v1",
+            "2026-10-02T00:00:01.000Z",
+            None,
+            "agreed",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let like_john_key = pin_derive::endorse_rkey("like", &johns.comment_id());
+        let like_alice_key = pin_derive::endorse_rkey("like", &alices.comment_id());
+        let reply_key = pin_derive::comment_rkey(&johns.comment_id(), &reply.comment_id());
+        for (collection, rkey, record) in [
+            (pin_derive::ENDORSE_COLLECTION, &like_john_key, &like_john),
+            (pin_derive::ENDORSE_COLLECTION, &like_alice_key, &like_alice),
+            (pin_derive::COMMENT_COLLECTION, &reply_key, &reply),
+        ] {
+            crate::write_record(
+                &bob.doc,
+                bob.author_id,
+                collection,
+                rkey,
+                serde_json::to_vec(record).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+
+        // A list rather than a set, so a recipient knocked twice shows twice.
+        let tried = |outcome: &DeliverOutcome| -> Vec<(String, String)> {
+            outcome
+                .steps
+                .iter()
+                .filter(|s| s.result == "unreachable")
+                .map(|s| (s.rkey.clone(), s.target.clone().unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |rkey: &str, did: &str| (rkey.to_string(), did.to_string());
+
+        let first = deliver_once(&ctx, &bob.did, "2026-10-02T00:00:02.000Z")
+            .await
+            .unwrap();
+        let mut first_tried = tried(&first);
+        first_tried.sort();
+        let mut expected = vec![
+            pair(&like_john_key, ALICE),
+            pair(&like_john_key, JOHN),
+            pair(&like_alice_key, ALICE),
+            pair(&reply_key, ALICE),
+            pair(&reply_key, JOHN),
+        ];
+        expected.sort();
+        assert_eq!(
+            first_tried, expected,
+            "the host and the comment's author, each once, and alice once for her own",
+        );
+
+        // John has had the like; alice has not. And a mark to john for a like bob has
+        // since taken back.
+        let mark = |target: &str, sig: &str| DeliverMark {
+            sig: sig.to_string(),
+            target: Some(target.to_string()),
+        };
+        write_mark(
+            &ctx,
+            pin_derive::DELIVER_AUTHOR_COLLECTION,
+            &like_john_key,
+            &mark(JOHN, &like_john.sig),
+        )
+        .await;
+        let withdrawn_key = pin_derive::endorse_rkey("pin", &johns.comment_id());
+        write_mark(
+            &ctx,
+            pin_derive::DELIVER_AUTHOR_COLLECTION,
+            &withdrawn_key,
+            &mark(JOHN, "an old signature"),
+        )
+        .await;
+
+        let second = deliver_once(&ctx, &bob.did, "2026-10-02T00:00:03.000Z")
+            .await
+            .unwrap();
+        let second_tried = tried(&second);
+        assert!(second_tried.contains(&pair(&like_john_key, ALICE)));
+        assert!(
+            !second_tried.contains(&pair(&like_john_key, JOHN)),
+            "the author already has it",
+        );
+        assert_eq!(
+            second.retract_failed, 1,
+            "the withdrawal is tried at the author the mark names, and stays to be tried again",
+        );
     }
 }

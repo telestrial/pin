@@ -2827,6 +2827,114 @@ mod visibility {
         assert_eq!(page(0, 0).await.unread, 1);
     }
 
+    /// WHAT IS DONE TO A COMMENT YOU LEFT ELSEWHERE IS TAKEN IN, LISTED, AND NOT FOLDED.
+    ///
+    /// John commented on a post of alice's. Carol likes that comment and replies to it, and
+    /// both are knocked to john as the comment's author: he holds them, and his Activity
+    /// lists them — but he folds neither, since the counts on his comment are alice's to
+    /// publish under her post. A like on somebody ELSE's comment knocked at john is still
+    /// not his.
+    #[tokio::test]
+    async fn what_is_done_to_a_comment_you_left_elsewhere_is_taken_in_and_not_folded() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = Identity::new(&world, 3).await;
+        john.follows(&[]).await;
+        let seed = |who: &Identity| pin_derive::did_dht_seed(&who.app_key);
+
+        let johns = pin_engagement::Endorsement::sign_comment(
+            &seed(&john),
+            "alicespostsubject",
+            "v1",
+            "2026-10-01T00:00:01.000Z",
+            None,
+            "a remark on her post",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::COMMENT_COLLECTION,
+            &pin_derive::comment_rkey("alicespostsubject", &johns.comment_id()),
+            serde_json::to_vec(&johns).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let like = |subject: &str| {
+            pin_engagement::Endorsement::sign(
+                &seed(&carol),
+                pin_engagement::KIND_LIKE,
+                subject,
+                "v1",
+                "2026-10-02T00:00:00.000Z",
+                None,
+            )
+            .unwrap()
+        };
+        let reply = pin_engagement::Endorsement::sign_comment(
+            &seed(&carol),
+            &johns.comment_id(),
+            "v1",
+            "2026-10-02T00:00:01.000Z",
+            None,
+            "agreed",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        for value in [
+            serde_json::to_value(like(&johns.comment_id())).unwrap(),
+            serde_json::to_value(&reply).unwrap(),
+            serde_json::to_value(like("somebodyelsescomment")).unwrap(),
+        ] {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        }
+        let pass = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-02T00:00:02.000Z".to_string(),
+            false,
+            false,
+        )
+        .await
+        .expect("engagement pass");
+
+        assert_eq!(
+            (pass.knocked, pass.knocks_not_ours),
+            (1, 1),
+            "the like on his comment is taken; the one on somebody else's is not his",
+        );
+        assert_eq!(pass.comments.taken, 1, "and so is the reply");
+        assert_eq!(pass.folded, 0, "neither is folded here");
+
+        let page = crate::activity::activity_page(
+            &john.doc,
+            &john.blobs,
+            john.author_id,
+            &john.did,
+            0,
+            10,
+        )
+        .await
+        .unwrap();
+        let listed: Vec<(&str, &str)> = page
+            .items
+            .iter()
+            .map(|i| (i.kind.as_str(), i.subject.as_str()))
+            .collect();
+        let id = johns.comment_id();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.contains(&("like", id.as_str())));
+        assert!(listed.contains(&("comment", id.as_str())));
+        assert_eq!(page.unread, 2);
+    }
+
     /// AN IDENTITY THAT HAS PUBLISHED NOTHING STILL CRAWLS ITS GRAPH.
     ///
     /// It used to return before its crawl, having nothing to fold — so a reader who followed

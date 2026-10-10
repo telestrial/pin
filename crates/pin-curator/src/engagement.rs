@@ -209,6 +209,27 @@ pub struct EngagementOutcome {
 /// Where a subject lives, so its tally reaches the right channel's doc.
 pub(crate) type SubjectTable = HashMap<String, String>;
 
+/// What a pass may take IN: every subject this identity publishes, and every comment it
+/// wrote on somebody else's post.
+///
+/// A record about one of those comments — a like, a reply — is the commenter's to be told
+/// of, so it is held, and Activity lists it. It is never folded here: the host whose post
+/// the comment is under publishes what is done to it, and the fold looks subjects up in
+/// the table it publishes by, where these are absent. The value beside each is never read.
+async fn with_own_comments<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    subjects: &SubjectTable,
+    own_did: &str,
+) -> SubjectTable {
+    let mut intake = subjects.clone();
+    for comment in crate::comments::own(ctx).await {
+        intake
+            .entry(comment.comment_id())
+            .or_insert_with(|| own_did.to_string());
+    }
+    intake
+}
+
 /// Every subject this identity publishes: itself, one per public channel, one per post, one
 /// per attachment.
 ///
@@ -1051,6 +1072,7 @@ pub async fn engagement_once<N: crate::net::Network>(
 ) -> Result<EngagementOutcome, String> {
     let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
     let subjects = own_subjects(ctx, &settings, own_did).await?;
+    let intake = with_own_comments(ctx, &subjects, own_did).await;
     let mut outcome = EngagementOutcome::default();
     let unread = if newcomers && !crawl {
         unread_follows(ctx, &settings).await
@@ -1255,7 +1277,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                 outcome.rejected += 1;
                 continue;
             }
-            if !subjects.contains_key(&record.subject) {
+            if !intake.contains_key(&record.subject) {
                 outcome.not_ours += 1;
                 continue;
             }
@@ -1276,7 +1298,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                 let held_at = held_created_at(ctx, &key).await;
                 match knock_verdict(
                     &record,
-                    &subjects,
+                    &intake,
                     found.contains_key(&key),
                     held_at.as_deref(),
                 ) {
@@ -1294,7 +1316,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                 let held_at = held_created_at(ctx, &key).await;
                 match retraction_verdict(
                     &record,
-                    &subjects,
+                    &intake,
                     found.contains_key(&key),
                     held_at.as_deref(),
                 ) {
@@ -1356,7 +1378,7 @@ pub async fn engagement_once<N: crate::net::Network>(
     let (comments, commented_on, comments_reached) = crate::comments::take_in(
         ctx,
         own_did,
-        &subjects,
+        &intake,
         comment_knocks,
         &comments_at,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
