@@ -82,6 +82,8 @@ pub struct EngagementContext<N: crate::net::Network> {
     /// than in a loop of its own, because turning one into a count needs this pass's
     /// subject table and has to mark the subject touched so the tally is re-folded.
     pub inbox: pin_rpc::HeyInbox,
+    /// This instance's node id, which every record it is first to hold is stamped with.
+    pub instance_id: String,
 }
 
 /// One failed publish, cut to a log line's worth: a transport error can run to several
@@ -1302,7 +1304,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                         // the knock landed. The crawl is the backstop where there is one,
                         // and out of graph there isn't — so it is counted as ignored rather
                         // than applied, which is at least an honest number.
-                        if crate::delete_record(
+                        if crate::receipts::release(
                             &ctx.doc,
                             ctx.author_id,
                             pin_derive::ENGAGEMENT_LOG_COLLECTION,
@@ -1358,6 +1360,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         comment_knocks,
         &comments_at,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
+        &now_iso,
     )
     .await;
     outcome.comments = comments;
@@ -1386,7 +1389,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
             continue;
         };
-        if crate::delete_record(
+        if crate::receipts::release(
             &ctx.doc,
             ctx.author_id,
             pin_derive::ENGAGEMENT_LOG_COLLECTION,
@@ -1400,32 +1403,28 @@ pub async fn engagement_once<N: crate::net::Network>(
         }
     }
 
+    let receipt = crate::receipts::Receipt {
+        instance: ctx.instance_id.clone(),
+        at: now_iso.clone(),
+    };
     for (rkey, record) in &found {
         let bytes = serde_json::to_vec(record).map_err(|e| format!("encode record: {e}"))?;
-        // Compare before writing: a pass that found the same records must not rewrite them,
-        // because every write here is a change announced to every instance syncing this doc.
-        let unchanged = matches!(
-            read_record(
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                pin_derive::ENGAGEMENT_LOG_COLLECTION,
-                &rkey
-            )
-            .await,
-            Ok(Some(existing)) if existing == bytes
-        );
-        if unchanged {
-            continue;
-        }
-        crate::write_record(
+        // Compared before writing, inside `hold`: a pass that found the same records must
+        // not rewrite them, because every write here is a change announced to every
+        // instance syncing this doc.
+        let wrote = crate::receipts::hold(
             &ctx.doc,
+            &ctx.blobs,
             ctx.author_id,
             pin_derive::ENGAGEMENT_LOG_COLLECTION,
-            &rkey,
+            rkey,
             bytes,
+            (record.actor != own_did).then_some(&receipt),
         )
         .await?;
+        if !wrote {
+            continue;
+        }
         // After the write rather than before it: a write that failed returns above with
         // nothing marked, and the record not being held is what the next pass sees.
         touched.insert(record.subject.clone());

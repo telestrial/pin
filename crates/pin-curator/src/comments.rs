@@ -807,6 +807,7 @@ pub async fn take_in<N: crate::net::Network>(
     knocks: Vec<serde_json::Value>,
     at: &BTreeMap<String, CommentsAt>,
     keys: &[[u8; 32]],
+    now_iso: &str,
 ) -> (CommentsOutcome, BTreeSet<String>, BTreeSet<String>) {
     let mut outcome = CommentsOutcome::default();
     let mut touched = BTreeSet::new();
@@ -868,7 +869,7 @@ pub async fn take_in<N: crate::net::Network>(
                         // withdrawn before it was ever written leaves nothing in the doc to
                         // delete, and that is a withdrawal honoured rather than one lost.
                         let pending = found.remove(&key).is_some();
-                        let deleted = crate::delete_record(
+                        let deleted = crate::receipts::release(
                             &ctx.doc,
                             ctx.author_id,
                             pin_derive::COMMENT_LOG_COLLECTION,
@@ -901,7 +902,7 @@ pub async fn take_in<N: crate::net::Network>(
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
             continue;
         };
-        if crate::delete_record(
+        if crate::receipts::release(
             &ctx.doc,
             ctx.author_id,
             pin_derive::COMMENT_LOG_COLLECTION,
@@ -915,40 +916,35 @@ pub async fn take_in<N: crate::net::Network>(
         }
     }
 
+    let receipt = crate::receipts::Receipt {
+        instance: ctx.instance_id.clone(),
+        at: now_iso.to_string(),
+    };
     for (rkey, record) in &found {
         let Ok(bytes) = serde_json::to_vec(record) else {
             outcome.rejected += 1;
             continue;
         };
-        // Compared before writing, like the gesture log: every write here is announced to
-        // every instance syncing this doc, and a pass that found what it already held must
-        // not wake them all.
-        let unchanged = matches!(
-            read_record(
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                pin_derive::COMMENT_LOG_COLLECTION,
-                rkey,
-            )
-            .await,
-            Ok(Some(held)) if held == bytes
-        );
-        if unchanged {
-            continue;
-        }
-        // Touched where the write happens rather than where the record was accepted: a pass
-        // that found what it already held has moved no conversation, and re-folding it would
-        // rewrite a published entry for nothing.
-        touched.insert(record.subject.clone());
-        let _ = crate::write_record(
+        // Compared before writing, inside `hold`, like the gesture log: every write here is
+        // announced to every instance syncing this doc, and a pass that found what it
+        // already held must not wake them all.
+        let wrote = crate::receipts::hold(
             &ctx.doc,
+            &ctx.blobs,
             ctx.author_id,
             pin_derive::COMMENT_LOG_COLLECTION,
             rkey,
             bytes,
+            (record.actor != own_did).then_some(&receipt),
         )
         .await;
+        // Touched where the write happens rather than where the record was accepted: a pass
+        // that found what it already held has moved no conversation, and re-folding it would
+        // rewrite a published entry for nothing. A failed write is touched as well, as it
+        // was before this went through `hold`: the fold re-reads the log either way.
+        if !matches!(wrote, Ok(false)) {
+            touched.insert(record.subject.clone());
+        }
     }
 
     (outcome, touched, reached)

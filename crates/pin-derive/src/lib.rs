@@ -436,6 +436,24 @@ pub fn parse_comment_rkey(rkey: &str) -> Option<(&str, &str)> {
 /// directory and can be re-read from there. Losing it costs a crawl, not a fact.
 pub const ENGAGEMENT_LOG_COLLECTION: &str = "engagement-log";
 
+/// The collection recording when this identity first held each record somebody else made
+/// about it, and which of its instances took it in.
+///
+/// A sidecar rather than a field, because what it describes is a signed record that cannot
+/// carry anything its actor did not sign. Keyed per instance rather than per identity's
+/// clock, because what reads it — whether you have SEEN a thing — has to survive two
+/// devices taking things in before either has synced the other: a single cursor would put
+/// a record one device held at 10:00 behind a mark another moved at 10:05, and it would
+/// never be shown. Written once, at first hold, and removed with the record.
+pub const RECEIPT_COLLECTION: &str = "receipt";
+
+/// A receipt's key: the collection the held record lives in, then that record's own key.
+/// Both log keys end in the actor's did, which is fixed-length, so no receipt's key is a
+/// prefix of another's.
+pub fn receipt_rkey(collection: &str, rkey: &str) -> String {
+    format!("{collection}:{rkey}")
+}
+
 /// Where this identity's own follow tally lives in its main doc — the count of people who
 /// follow it as a PERSON, one record.
 ///
@@ -1129,16 +1147,23 @@ mod tests {
             for kind in kinds {
                 add(ENDORSE_COLLECTION, endorse_rkey(kind, s));
                 for actor in &dids {
+                    let held = engagement_log_rkey(s, kind, actor);
                     add(
-                        ENGAGEMENT_LOG_COLLECTION,
-                        engagement_log_rkey(s, kind, actor),
+                        RECEIPT_COLLECTION,
+                        receipt_rkey(ENGAGEMENT_LOG_COLLECTION, &held),
                     );
+                    add(ENGAGEMENT_LOG_COLLECTION, held);
                 }
             }
             for id in &hashes {
                 add(COMMENT_COLLECTION, comment_rkey(s, id));
                 for actor in &dids {
-                    add(COMMENT_LOG_COLLECTION, comment_log_rkey(s, id, actor));
+                    let held = comment_log_rkey(s, id, actor);
+                    add(
+                        RECEIPT_COLLECTION,
+                        receipt_rkey(COMMENT_LOG_COLLECTION, &held),
+                    );
+                    add(COMMENT_LOG_COLLECTION, held);
                 }
             }
         }

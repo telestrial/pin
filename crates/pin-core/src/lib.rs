@@ -762,6 +762,7 @@ pub async fn start_engagement_loop(
         sia: sia(),
         app_key,
         inbox: eng.hey_inbox.clone(),
+        instance_id: eng.endpoint.id().to_string(),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_engagement_loop(

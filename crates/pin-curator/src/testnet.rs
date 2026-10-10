@@ -51,6 +51,11 @@ pub(crate) fn synced(key: &str) -> LiveEvent {
     }
 }
 
+/// The node id every identity's engagement pass stamps its receipts with. One per identity
+/// is all a scenario needs: a test of two instances of one identity builds the second
+/// context itself.
+pub const TEST_INSTANCE: &str = "test-instance";
+
 /// What every identity in a scenario can see: published packets, and the blobs they name.
 ///
 /// One store, shared — that is the point. Alice publishing is john becoming ABLE to read
@@ -467,6 +472,7 @@ impl Identity {
             net: self.net.clone(),
             app_key: self.app_key,
             inbox: pin_rpc::new_inbox(),
+            instance_id: TEST_INSTANCE.to_string(),
         }
     }
 
@@ -2310,6 +2316,298 @@ mod visibility {
                 .await
                 .is_none(),
             "nobody follows her now, so there is no tally rather than a zero"
+        );
+    }
+
+    /// A RECORD SOMEBODY ELSE MADE IS STAMPED ONCE, WHEN AND WHERE IT WAS FIRST HELD.
+    ///
+    /// Both lanes, because both decide what Activity will show: a like and a comment knocked
+    /// in are each stamped with this instance and the pass that took them; a newer version
+    /// of the like keeps the first stamp, since it is the same thing arriving again rather
+    /// than something new; john's own pin is held with no receipt, being nothing he needs
+    /// telling about; and a withdrawal takes the receipt with the record.
+    #[tokio::test]
+    async fn a_record_first_held_is_stamped_once_and_released_with_its_receipt() {
+        use crate::receipts::{receipt_of, Receipt};
+        use pin_derive::{COMMENT_LOG_COLLECTION as COMMENTS, ENGAGEMENT_LOG_COLLECTION as LOG};
+
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let alice_seed = pin_derive::did_dht_seed(&alice.app_key);
+
+        let own_pin = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&john.app_key),
+            pin_engagement::KIND_PIN,
+            &subject,
+            "version-1",
+            "2026-09-12T00:00:00.000Z",
+            None,
+        )
+        .expect("sign");
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::ENDORSE_COLLECTION,
+            &pin_derive::endorse_rkey(pin_engagement::KIND_PIN, &subject),
+            serde_json::to_vec(&own_pin).expect("encode"),
+        )
+        .await
+        .expect("write endorsement");
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        let knock = |value: serde_json::Value| {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        let pass = |at: &'static str| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        let receipt = |collection: &'static str, rkey: String| {
+            let john = &john;
+            async move { receipt_of(&john.doc, &john.blobs, john.author_id, collection, &rkey).await }
+        };
+        let like = |version: &str, at: &str| {
+            pin_engagement::Endorsement::sign(
+                &alice_seed,
+                pin_engagement::KIND_LIKE,
+                &subject,
+                version,
+                at,
+                None,
+            )
+            .expect("sign like")
+        };
+        let like_key =
+            pin_derive::engagement_log_rkey(&subject, pin_engagement::KIND_LIKE, &alice.did);
+        let own_key =
+            pin_derive::engagement_log_rkey(&subject, pin_engagement::KIND_PIN, &john.did);
+
+        let comment = pin_engagement::Endorsement::sign_comment(
+            &alice_seed,
+            &subject,
+            "version-1",
+            "2026-09-12T00:00:01.000Z",
+            None,
+            "a remark",
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("sign comment");
+        let comment_key = pin_derive::comment_log_rkey(&subject, &comment.comment_id(), &alice.did);
+
+        knock(serde_json::to_value(like("version-1", "2026-09-12T00:00:01.000Z")).unwrap());
+        knock(serde_json::to_value(&comment).unwrap());
+        pass("2026-09-12T00:00:02.000Z").await;
+
+        let first = Some(Receipt {
+            instance: TEST_INSTANCE.to_string(),
+            at: "2026-09-12T00:00:02.000Z".to_string(),
+        });
+        assert_eq!(
+            receipt(LOG, like_key.clone()).await,
+            first,
+            "the like is stamped"
+        );
+        assert_eq!(
+            receipt(COMMENTS, comment_key.clone()).await,
+            first,
+            "and the comment"
+        );
+        assert!(
+            crate::read_record(&john.doc, &john.blobs, john.author_id, LOG, &own_key)
+                .await
+                .expect("read")
+                .is_some(),
+            "his own pin is held, or the next assertion says nothing",
+        );
+        assert_eq!(
+            receipt(LOG, own_key).await,
+            None,
+            "his own pin is not stamped"
+        );
+
+        knock(serde_json::to_value(like("version-2", "2026-09-12T00:00:03.000Z")).unwrap());
+        pass("2026-09-12T00:00:04.000Z").await;
+        assert_eq!(
+            receipt(LOG, like_key.clone()).await,
+            first,
+            "a newer version of the like keeps the first stamp",
+        );
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Retraction::sign(
+                    &alice_seed,
+                    pin_engagement::KIND_LIKE,
+                    &subject,
+                    "2026-09-12T00:00:05.000Z",
+                )
+                .expect("sign"),
+            )
+            .unwrap(),
+        );
+        knock(
+            serde_json::to_value(
+                pin_engagement::Retraction::sign_comment_withdrawal(
+                    &alice_seed,
+                    &subject,
+                    "2026-09-12T00:00:05.000Z",
+                    &comment.comment_id(),
+                )
+                .expect("sign"),
+            )
+            .unwrap(),
+        );
+        let withdrawn = pass("2026-09-12T00:00:06.000Z").await;
+        assert_eq!(
+            (withdrawn.retractions_applied, withdrawn.comments.retracted),
+            (1, 1),
+            "both withdrawals land, or the receipts below are gone for another reason",
+        );
+        assert_eq!(
+            receipt(LOG, like_key).await,
+            None,
+            "the like's receipt goes with it"
+        );
+        assert_eq!(
+            receipt(COMMENTS, comment_key).await,
+            None,
+            "and the comment's"
+        );
+    }
+
+    /// AN ENTRY WHOSE BYTES HAVE NOT ARRIVED IS HELD, AND DOES NOT STOP THE PASS.
+    ///
+    /// iroh-docs syncs an entry ahead of its content, so another of john's instances can
+    /// leave him an entry here with nothing behind it yet, and the instance holding the bytes
+    /// may then go away. Two such entries: alice's like, which the pass must rewrite from the
+    /// copy she knocked and stamp with nothing, since the instance that took it in stamped
+    /// it; and the receipt of her comment, which must be left alone rather than replaced,
+    /// being that other instance's stamp. Bounded by a timeout, because the failure this
+    /// guards against could as easily be a wait as an error.
+    #[tokio::test]
+    async fn an_entry_whose_bytes_have_not_arrived_is_held_and_the_pass_goes_on() {
+        use crate::receipts::receipt_of;
+        use pin_derive::{COMMENT_LOG_COLLECTION as COMMENTS, ENGAGEMENT_LOG_COLLECTION as LOG};
+
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let alice_seed = pin_derive::did_dht_seed(&alice.app_key);
+
+        let like = pin_engagement::Endorsement::sign(
+            &alice_seed,
+            pin_engagement::KIND_LIKE,
+            &subject,
+            "version-1",
+            "2026-09-12T00:00:01.000Z",
+            None,
+        )
+        .expect("sign like");
+        let comment = pin_engagement::Endorsement::sign_comment(
+            &alice_seed,
+            &subject,
+            "version-1",
+            "2026-09-12T00:00:01.000Z",
+            None,
+            "a remark",
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("sign comment");
+        let like_key =
+            pin_derive::engagement_log_rkey(&subject, pin_engagement::KIND_LIKE, &alice.did);
+        let comment_key = pin_derive::comment_log_rkey(&subject, &comment.comment_id(), &alice.did);
+        let comment_receipt = pin_derive::receipt_rkey(COMMENTS, &comment_key);
+
+        let missing = iroh_blobs::Hash::new(b"bytes another instance never sent");
+        for (collection, rkey) in [
+            (LOG, like_key.as_str()),
+            (pin_derive::RECEIPT_COLLECTION, comment_receipt.as_str()),
+        ] {
+            john.doc
+                .set_hash(
+                    john.author_id,
+                    pin_derive::record_key(collection, rkey),
+                    missing,
+                    32,
+                )
+                .await
+                .expect("an entry with no content");
+        }
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        for value in [
+            serde_json::to_value(&like).unwrap(),
+            serde_json::to_value(&comment).unwrap(),
+        ] {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::engagement_once(
+                &ctx,
+                &john.did,
+                "2026-09-12T00:00:02.000Z".to_string(),
+                false,
+                false,
+            ),
+        )
+        .await
+        .expect("the pass finishes rather than waiting on bytes")
+        .expect("the pass succeeds");
+
+        assert_eq!(
+            crate::read_record(&john.doc, &john.blobs, john.author_id, LOG, &like_key)
+                .await
+                .expect("the like reads now"),
+            Some(serde_json::to_vec(&like).unwrap()),
+            "rewritten from the copy she knocked",
+        );
+        assert_eq!(
+            receipt_of(&john.doc, &john.blobs, john.author_id, LOG, &like_key).await,
+            None,
+            "and stamped with nothing: the instance that took it in did that",
+        );
+        assert!(
+            crate::read_record(
+                &john.doc,
+                &john.blobs,
+                john.author_id,
+                COMMENTS,
+                &comment_key
+            )
+            .await
+            .expect("read")
+            .is_some(),
+            "her comment is held",
+        );
+        let receipt_entry = john
+            .doc
+            .get_exact(
+                john.author_id,
+                pin_derive::record_key(pin_derive::RECEIPT_COLLECTION, &comment_receipt),
+                false,
+            )
+            .await
+            .expect("read")
+            .expect("a receipt entry");
+        assert_eq!(
+            receipt_entry.content_hash(),
+            missing,
+            "the other instance's receipt is left standing rather than replaced",
         );
     }
 

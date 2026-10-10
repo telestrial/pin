@@ -83,6 +83,7 @@ pub mod members;
 pub mod membership;
 pub mod net;
 mod reading;
+mod receipts;
 mod rendezvous;
 mod repack;
 mod snapshot;
