@@ -18,8 +18,9 @@ import {
 } from '../../core/requests'
 import { ensureWasm } from '../../core/wasm'
 import { useAuthStore } from '../../stores/auth'
-import { getRecord, listRecords, openDocs, subscribeDocChanges } from '../docs'
+import { openDocs, subscribeDocChanges } from '../docs'
 import { readRoster, standingMembers } from '../members'
+import { readAll } from '../records'
 
 type Held = {
   inbox: InboxRequest[]
@@ -27,20 +28,6 @@ type Held = {
   decisions: Map<string, RequestDecision>
   /** Standing members' dids, by channel. */
   members: Map<string, Set<string>>
-}
-
-async function readAll<T>(collection: string): Promise<[string, T][]> {
-  const out: [string, T][] = []
-  for (const rkey of await listRecords(collection)) {
-    const bytes = await getRecord(collection, rkey)
-    if (!bytes) continue
-    try {
-      out.push([rkey, JSON.parse(new TextDecoder().decode(bytes)) as T])
-    } catch {
-      // A record that will not parse is one fewer row, nothing more.
-    }
-  }
-  return out
 }
 
 /** Pending requests per owned private channel, null until read. */

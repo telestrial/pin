@@ -12,17 +12,20 @@ import { IdentityAvatar } from './IdentityAvatar'
  *  profile, which `useIdentityName` reads out of the crawl's index before the network.
  *
  *  `action` sits beside the row rather than inside it, so pressing it does not also open
- *  the person. */
+ *  the person. `onOpen`, when given, is what pressing the row does instead — for a list
+ *  where each row is about something the person did rather than about the person. */
 export function PersonRow({
   didDht,
   via,
   action,
   onHandleClick,
+  onOpen,
 }: {
   didDht: string
   via?: string
   action?: React.ReactNode
   onHandleClick: (handle: string) => void
+  onOpen?: () => void
 }) {
   const name = useIdentityName(didDht)
   const profile = useIdentityProfile(didDht)
@@ -30,7 +33,7 @@ export function PersonRow({
     <div className="flex items-center hover:bg-neutral-50 transition-colors">
       <button
         type="button"
-        onClick={() => onHandleClick(didDht)}
+        onClick={onOpen ?? (() => onHandleClick(didDht))}
         className="flex-1 min-w-0 p-3 flex gap-3 items-center text-left cursor-pointer"
       >
         <IdentityAvatar

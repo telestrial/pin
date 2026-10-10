@@ -10,6 +10,7 @@ import { useFeedStore } from '../stores/feed'
 import { objectIDsReferencedBy, usePinStore } from '../stores/pin'
 import { useReadChannels } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
+import { ActivityView } from './ActivityView'
 import { CommentPage } from './CommentPage'
 import { Compose } from './Compose'
 import { CurateView } from './CurateView'
@@ -101,6 +102,7 @@ export type View =
     }
   | { kind: 'settings' }
   | { kind: 'curate' }
+  | { kind: 'activity' }
   | { kind: 'reading'; entry: FeedEntry; returnTo: View }
   // One comment and its replies. Its own view rather than a mode of `reading`, because
   // what it opens is not an item: a comment has no ItemRef, no channel of its own, and a
@@ -167,6 +169,7 @@ export function Home({
                 })
             : undefined
         }
+        onActivity={() => setView({ kind: 'activity' })}
         onCurate={() => setView({ kind: 'curate' })}
         onSettings={() => setView({ kind: 'settings' })}
         onCreate={gotoCreating}
@@ -181,6 +184,7 @@ export function Home({
         }
         activeHome={activeHome}
         activeProfile={activeProfile}
+        activeActivity={view.kind === 'activity'}
         activeCurate={view.kind === 'curate'}
         activeSettings={view.kind === 'settings'}
         activeChannelID={activeChannelID}
@@ -332,6 +336,28 @@ export function Home({
         rightSidebar={renderPinSidebar()}
       >
         <SettingsView />
+      </FormCard>
+    )
+  }
+
+  if (view.kind === 'activity') {
+    const activityView = view
+    return (
+      <FormCard
+        onBack={() => setView({ kind: 'idle' })}
+        sidebar={renderSidebar()}
+        rightSidebar={renderPinSidebar()}
+      >
+        <ActivityView
+          onOpenEntry={(entry) => setView(opened(entry, activityView))}
+          onHandleClick={(handle) =>
+            setView({
+              kind: 'handle-directory',
+              handle,
+              returnTo: activityView,
+            })
+          }
+        />
       </FormCard>
     )
   }

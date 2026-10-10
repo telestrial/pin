@@ -1,4 +1,5 @@
 import { Plus, RotateCw, X } from 'lucide-react'
+import { useActivity } from '../lib/hooks/useActivity'
 import { usePendingRequests } from '../lib/hooks/usePendingRequests'
 import {
   type Action,
@@ -67,9 +68,45 @@ function SectionHeader({
   )
 }
 
+/** The Activity entry and its unread count. Its own component so the count is read only
+ *  where the entry is drawn. */
+function ActivityEntry({
+  onActivity,
+  active,
+}: {
+  onActivity: () => void
+  active?: boolean
+}) {
+  const unread = useActivity(0)?.unread ?? 0
+  return (
+    <button
+      type="button"
+      onClick={onActivity}
+      className="w-full px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer text-neutral-700 hover:text-neutral-900 hover:bg-neutral-50 flex items-center justify-between gap-2 text-left"
+    >
+      <span className="flex-1">Activity</span>
+      {unread > 0 && (
+        <span
+          title="New since you last looked"
+          className="shrink-0 min-w-4 px-1 text-[10px] font-medium text-center text-white bg-neutral-900 rounded-full"
+        >
+          {unread}
+        </span>
+      )}
+      {active && (
+        <span
+          aria-hidden="true"
+          className="size-1.5 rounded-full bg-neutral-900 shrink-0"
+        />
+      )}
+    </button>
+  )
+}
+
 export function Sidebar({
   onHome,
   onProfile,
+  onActivity,
   onCurate,
   onSettings,
   onCreate,
@@ -78,6 +115,7 @@ export function Sidebar({
   onChannelClick,
   activeHome,
   activeProfile,
+  activeActivity,
   activeCurate,
   activeSettings,
   activeChannelID,
@@ -86,6 +124,9 @@ export function Sidebar({
   // Only wired when the user has an atproto handle (Bluesky signed-in).
   // Just-Reading users see the rest of the sidebar but not this entry.
   onProfile?: () => void
+  // What has happened to you. Optional only so a test drawing the sidebar for something
+  // else need not stand up Activity.
+  onActivity?: () => void
   onCurate: () => void
   onSettings: () => void
   onCreate: () => void
@@ -96,6 +137,7 @@ export function Sidebar({
   onChannelClick: (authorHandle: string, channelID: string) => void
   activeHome?: boolean
   activeProfile?: boolean
+  activeActivity?: boolean
   activeCurate?: boolean
   activeSettings?: boolean
   activeChannelID?: string
@@ -170,6 +212,9 @@ export function Sidebar({
               />
             )}
           </button>
+        )}
+        {onActivity && (
+          <ActivityEntry onActivity={onActivity} active={activeActivity} />
         )}
         <button
           type="button"
