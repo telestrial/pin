@@ -72,7 +72,7 @@ pub(crate) async fn hold(
 }
 
 /// What the doc holds at one key.
-enum Held {
+pub(crate) enum Held {
     Absent,
     Bytes(Vec<u8>),
     /// An entry whose content is not in the local store yet.
@@ -86,7 +86,7 @@ enum Held {
 /// wants the bytes; here the difference decides whether a receipt is written. An error
 /// from the doc itself is still an error — a store that will not answer is the one thing
 /// left that stops a pass, and nothing outside this machine can cause it.
-async fn held_at(
+pub(crate) async fn held_at(
     doc: &Doc,
     blobs: &Store,
     author_id: AuthorId,

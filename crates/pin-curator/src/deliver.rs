@@ -1076,6 +1076,7 @@ mod tests {
         // delivers, so waking on those means a knock schedules the pass that follows it,
         // forever.
         assert!(!deliverable_written(&wrote("deliver/like:abc")));
+        assert!(!deliverable_written(&wrote("seen/a1a1")));
         // And the doc carries every other loop's writes. Tallies alone land on a
         // 30-second cadence, so waking on them is a pass per tally for as long as anyone
         // is endorsing anything.

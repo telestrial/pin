@@ -454,6 +454,17 @@ pub fn receipt_rkey(collection: &str, rkey: &str) -> String {
     format!("{collection}:{rkey}")
 }
 
+/// The collection recording how far this identity has SEEN what each of its instances took
+/// in: one record per instance, keyed by that instance's node id, holding the newest
+/// receipt stamp from it that has been shown.
+///
+/// Per instance because a receipt's stamp is that instance's clock and comparable with
+/// nothing else. One record per instance rather than one map, because the doc keeps one
+/// value per key: two devices marking at once would otherwise drop one device's entry
+/// whole, where this way only a concurrent mark on the same instance can be lost, and
+/// losing one only shows something again.
+pub const SEEN_COLLECTION: &str = "seen";
+
 /// Where this identity's own follow tally lives in its main doc — the count of people who
 /// follow it as a PERSON, one record.
 ///
@@ -1139,6 +1150,10 @@ mod tests {
                 add(JOIN_DECISION_COLLECTION, join_inbox_rkey(ch, did));
                 add(JOIN_DENIAL_DELIVER_COLLECTION, join_inbox_rkey(ch, did));
             }
+        }
+        // Node ids: fixed-length hex, as `EndpointId` displays.
+        for id in ["a1".repeat(32), "b2".repeat(32)] {
+            add(SEEN_COLLECTION, id);
         }
         add(PUBLISHED_COLLECTION, PUBLISHED_SETTINGS_RKEY.into());
         add(PUBLISHED_COLLECTION, "directory".into());

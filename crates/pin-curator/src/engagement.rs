@@ -3165,6 +3165,12 @@ mod tests {
             "published/members-band:chan:0:0;"
         )));
         assert!(!fold_input_moved(&wrote("published/members-top:chan")));
+        // A receipt is written beside the log record it stamps, and a seen mark whenever
+        // somebody opens Activity: neither is anything a fold reads.
+        assert!(!fold_input_moved(&wrote(
+            "receipt/engagement-log:abc:like:did:dht:x"
+        )));
+        assert!(!fold_input_moved(&wrote("seen/a1a1")));
     }
 
     #[test]

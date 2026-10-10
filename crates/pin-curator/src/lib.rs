@@ -86,6 +86,7 @@ mod reading;
 mod receipts;
 mod rendezvous;
 mod repack;
+pub mod seen;
 mod snapshot;
 mod testnet;
 pub use channeldoc::{

@@ -1447,6 +1447,12 @@ mod tests {
         // pass for the write its own pass just made.
         assert!(!directory_moved(&wrote("comment-object/abc:def")));
         assert!(!directory_moved(&wrote("comment-log/abc:def:did:dht:x")));
+        // What Activity keeps: a receipt per held record and a mark per instance. Neither
+        // goes in the directory, and the mark is written whenever somebody opens the page.
+        assert!(!directory_moved(&wrote(
+            "receipt/engagement-log:abc:like:did:dht:x"
+        )));
+        assert!(!directory_moved(&wrote("seen/a1a1")));
     }
 
     #[test]
