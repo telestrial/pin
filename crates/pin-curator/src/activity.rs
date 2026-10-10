@@ -1,0 +1,251 @@
+//! What has happened to this identity, as the Activity page lists it.
+//!
+//! Derived on every read from what the doc already holds — the two engagement logs, their
+//! receipts, and the seen marks — and never stored, so a gesture withdrawn before anyone
+//! looked simply is not there, and no count can drift from the records behind it.
+//!
+//! What counts is anything addressed to this identity or made on something it wrote:
+//! follows of it or its channels, and likes, pins, reposts and comments on its posts and on
+//! its own comments. The logs hold more than that, because a host registers every comment
+//! under its posts as a subject and folds what others do to them — so a record on somebody
+//! ELSE's comment is held here and left out of this list. A reply notifies its immediate
+//! parent's author only, and a post's author is told of the comments on the post itself.
+//! This identity's own records are left out too, and need no test for it: only a record
+//! somebody else made is ever given a receipt.
+//!
+//! Whether an item is unread is asked of its receipt's instance alone (`seen`). An item with
+//! no receipt was held before receipts existed, and counts as read — the receipt is written
+//! before its record, so nothing taken in since can be without one, and treating that
+//! history as new would bury the first look at the page. An item whose receipt has not
+//! finished syncing counts as unread, being the direction that shows too much.
+
+use std::collections::{BTreeMap, HashSet};
+
+use iroh_blobs::api::Store;
+use iroh_docs::{api::Doc, AuthorId};
+use pin_engagement::Endorsement;
+use serde::Serialize;
+
+use crate::receipts::{held_at, Held, Receipt};
+
+/// One thing that happened.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ActivityItem {
+    /// `like`, `pin`, `repost`, `follow` or `comment`.
+    pub kind: String,
+    /// Who did it.
+    pub actor: String,
+    /// What it was done to: a post's subject, a channelID, this identity's did, or the id of
+    /// a comment this identity wrote.
+    pub subject: String,
+    /// When it was first held, by the receiving instance's clock. Absent for an item held
+    /// before receipts existed, and for one whose receipt has not synced yet.
+    #[serde(rename = "receivedAt", skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<String>,
+    /// The instance that first held it, alongside `receivedAt`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    pub unread: bool,
+    /// The signed record, for what a row shows of it — a comment's words, a post's
+    /// coordinates. Absent while its bytes have not arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<Endorsement>,
+}
+
+/// One page of the list, and the totals across all of it.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ActivityPage {
+    pub items: Vec<ActivityItem>,
+    /// Items in the whole list.
+    pub total: usize,
+    /// Unread items in the whole list — what the sidebar shows, and asked for with a limit
+    /// of zero.
+    pub unread: usize,
+}
+
+/// One held record, before it is read.
+struct Entry {
+    collection: &'static str,
+    rkey: String,
+    kind: String,
+    actor: String,
+    subject: String,
+}
+
+/// The page of `limit` items starting at `offset`, newest first.
+///
+/// Newest by when each item was first held, falling back to when its actor says they made
+/// it for an item with no receipt. Stamps from two instances share no clock, so this order
+/// is approximate across devices — which is all a list needs, and why unread is never
+/// decided by it.
+///
+/// Every held record's receipt is read to count the unread, so this costs one doc read per
+/// item in the list. Records themselves are read only for the page, and for items with no
+/// readable receipt to order them by.
+pub async fn activity_page(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    own_did: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<ActivityPage, String> {
+    let entries = entries(doc, author_id, own_did).await?;
+    let seen = crate::seen::read_seen(doc, blobs, author_id).await?;
+
+    struct Ranked {
+        entry: Entry,
+        receipt: Option<Receipt>,
+        unread: bool,
+        order: String,
+        record: Option<Option<Endorsement>>,
+    }
+    let mut ranked = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let key = pin_derive::receipt_rkey(entry.collection, &entry.rkey);
+        let (receipt, unread) =
+            match held_at(doc, blobs, author_id, pin_derive::RECEIPT_COLLECTION, &key).await? {
+                Held::Bytes(bytes) => match serde_json::from_slice::<Receipt>(&bytes) {
+                    Ok(r) => {
+                        let unread = seen.get(&r.instance).is_none_or(|mark| r.at > *mark);
+                        (Some(r), unread)
+                    }
+                    Err(_) => (None, true),
+                },
+                Held::Pending => (None, true),
+                Held::Absent => (None, false),
+            };
+        let (order, record) = match &receipt {
+            Some(r) => (r.at.clone(), None),
+            None => {
+                let record = read(doc, blobs, author_id, &entry).await?;
+                let order = record
+                    .as_ref()
+                    .map(|r| r.created_at.clone())
+                    .unwrap_or_default();
+                (order, Some(record))
+            }
+        };
+        ranked.push(Ranked {
+            entry,
+            receipt,
+            unread,
+            order,
+            record,
+        });
+    }
+    ranked.sort_by(|a, b| {
+        b.order
+            .cmp(&a.order)
+            .then_with(|| a.entry.rkey.cmp(&b.entry.rkey))
+    });
+
+    let total = ranked.len();
+    let unread = ranked.iter().filter(|r| r.unread).count();
+    let mut items = Vec::new();
+    for r in ranked.into_iter().skip(offset).take(limit) {
+        let record = match r.record {
+            Some(record) => record,
+            None => read(doc, blobs, author_id, &r.entry).await?,
+        };
+        items.push(ActivityItem {
+            kind: r.entry.kind,
+            actor: r.entry.actor,
+            subject: r.entry.subject,
+            received_at: r.receipt.as_ref().map(|x| x.at.clone()),
+            instance: r.receipt.map(|x| x.instance),
+            unread: r.unread,
+            record,
+        });
+    }
+    Ok(ActivityPage {
+        items,
+        total,
+        unread,
+    })
+}
+
+/// Every held record that belongs in the list, from the log keys alone.
+///
+/// A key already says whose record it is and what it is about, so the filtering costs two
+/// scans and no reads: a comment's key names its author, which is what decides whether a
+/// record on that comment is about this identity.
+async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<Entry>, String> {
+    let gestures = crate::list_rkeys(doc, author_id, pin_derive::ENGAGEMENT_LOG_COLLECTION).await?;
+    let comments = crate::list_rkeys(doc, author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
+
+    // The comments held here that somebody ELSE wrote. A record on one of those is about
+    // them, however it came to be held. A comment's id is derived from its author, so no
+    // id can belong to two people.
+    let theirs: HashSet<&str> = comments
+        .iter()
+        .filter_map(|k| pin_derive::parse_comment_log_rkey(k))
+        .filter(|(_, _, actor)| *actor != own_did)
+        .map(|(_, id, _)| id)
+        .collect();
+
+    let mut out = Vec::new();
+    for rkey in &gestures {
+        let Some((subject, kind, actor)) = pin_derive::parse_engagement_log_rkey(rkey) else {
+            continue;
+        };
+        if actor == own_did || theirs.contains(subject) {
+            continue;
+        }
+        out.push(Entry {
+            collection: pin_derive::ENGAGEMENT_LOG_COLLECTION,
+            rkey: rkey.clone(),
+            kind: kind.to_string(),
+            actor: actor.to_string(),
+            subject: subject.to_string(),
+        });
+    }
+    for rkey in &comments {
+        let Some((subject, _, actor)) = pin_derive::parse_comment_log_rkey(rkey) else {
+            continue;
+        };
+        if actor == own_did || theirs.contains(subject) {
+            continue;
+        }
+        out.push(Entry {
+            collection: pin_derive::COMMENT_LOG_COLLECTION,
+            rkey: rkey.clone(),
+            kind: pin_engagement::KIND_COMMENT.to_string(),
+            actor: actor.to_string(),
+            subject: subject.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// One held record, or `None` while its bytes have not arrived or if it will not parse.
+async fn read(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    entry: &Entry,
+) -> Result<Option<Endorsement>, String> {
+    Ok(
+        match held_at(doc, blobs, author_id, entry.collection, &entry.rkey).await? {
+            Held::Bytes(bytes) => serde_json::from_slice(&bytes).ok(),
+            Held::Pending | Held::Absent => None,
+        },
+    )
+}
+
+/// The receipts' instances and stamps as `seen::mark_seen` takes them, for the items shown:
+/// each instance's newest stamp among them. What the page passes back when it is opened, so
+/// a mark moves to what was on screen rather than to the time it was looked at.
+pub fn marks_for(items: &[ActivityItem]) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for item in items {
+        let (Some(instance), Some(at)) = (&item.instance, &item.received_at) else {
+            continue;
+        };
+        let newest = out.entry(instance.clone()).or_default();
+        if *at > *newest {
+            *newest = at.clone();
+        }
+    }
+    out
+}

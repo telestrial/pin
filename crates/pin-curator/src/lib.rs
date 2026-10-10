@@ -69,6 +69,7 @@ use pin_derive::{record_key, settings_key};
 use pin_engagement::Aggregate;
 
 pub mod access;
+pub mod activity;
 mod channeldoc;
 mod channelsync;
 mod comments;

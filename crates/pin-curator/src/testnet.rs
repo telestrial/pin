@@ -2611,6 +2611,221 @@ mod visibility {
         );
     }
 
+    /// ACTIVITY LISTS WHAT WAS DONE TO YOU, NEWEST FIRST, AND READS UNREAD OFF THE MARKS.
+    ///
+    /// John posts and comments on his own post. Alice likes the post and comments on it; bob
+    /// likes john's comment and alice's. What reaches john's list is alice's like, alice's
+    /// comment and bob's like of HIS comment — not bob's like of hers, which john holds only
+    /// because he hosts it, and not john's own pin or comment. A like held from before
+    /// receipts existed is listed as read; a receipt still syncing makes its item unread;
+    /// and marking what a page showed reads it all.
+    #[tokio::test]
+    async fn activity_lists_what_was_done_to_you_and_reads_unread_off_the_marks() {
+        use crate::activity::{activity_page, marks_for};
+
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let bob = Identity::new(&world, 3).await;
+        let carol = Identity::new(&world, 4).await;
+        john.follows_and_publishes(&[]).await;
+        let post = own_post_subject(&john);
+        let seed = |who: &Identity| pin_derive::did_dht_seed(&who.app_key);
+
+        let own_pin = pin_engagement::Endorsement::sign(
+            &seed(&john),
+            pin_engagement::KIND_PIN,
+            &post,
+            "version-1",
+            "2026-09-12T00:00:00.000Z",
+            None,
+        )
+        .unwrap();
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::ENDORSE_COLLECTION,
+            &pin_derive::endorse_rkey(pin_engagement::KIND_PIN, &post),
+            serde_json::to_vec(&own_pin).unwrap(),
+        )
+        .await
+        .unwrap();
+        let comment = |who: &Identity, at: &str, body: &str| {
+            pin_engagement::Endorsement::sign_comment(
+                &seed(who),
+                &post,
+                "version-1",
+                at,
+                None,
+                body,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        let johns = comment(&john, "2026-09-12T00:00:00.500Z", "his own remark");
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::COMMENT_COLLECTION,
+            &pin_derive::comment_rkey(&post, &johns.comment_id()),
+            serde_json::to_vec(&johns).unwrap(),
+        )
+        .await
+        .unwrap();
+        let alices = comment(&alice, "2026-09-12T00:00:01.000Z", "a remark");
+        let like = |who: &Identity, subject: &str, at: &str| {
+            pin_engagement::Endorsement::sign(
+                &seed(who),
+                pin_engagement::KIND_LIKE,
+                subject,
+                "version-1",
+                at,
+                None,
+            )
+            .unwrap()
+        };
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        let knock = |value: serde_json::Value| {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        let pass = |at: &'static str| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        let page = |offset: usize, limit: usize| {
+            let john = &john;
+            async move {
+                activity_page(
+                    &john.doc,
+                    &john.blobs,
+                    john.author_id,
+                    &john.did,
+                    offset,
+                    limit,
+                )
+                .await
+                .expect("activity")
+            }
+        };
+
+        knock(serde_json::to_value(like(&alice, &post, "2026-09-12T00:00:01.000Z")).unwrap());
+        knock(serde_json::to_value(&alices).unwrap());
+        pass("2026-09-12T00:00:02.000Z").await;
+        // The comments are subjects now, so the likes on them are taken.
+        knock(
+            serde_json::to_value(like(&bob, &johns.comment_id(), "2026-09-12T00:00:03.000Z"))
+                .unwrap(),
+        );
+        knock(
+            serde_json::to_value(like(&bob, &alices.comment_id(), "2026-09-12T00:00:03.000Z"))
+                .unwrap(),
+        );
+        pass("2026-09-12T00:00:04.000Z").await;
+        // Held from before receipts: written straight into the log, with no receipt.
+        let legacy_key =
+            pin_derive::engagement_log_rkey(&post, pin_engagement::KIND_PIN, &carol.did);
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::ENGAGEMENT_LOG_COLLECTION,
+            &legacy_key,
+            serde_json::to_vec(
+                &pin_engagement::Endorsement::sign(
+                    &seed(&carol),
+                    pin_engagement::KIND_PIN,
+                    &post,
+                    "version-1",
+                    "2026-09-11T00:00:00.000Z",
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let all = page(0, 10).await;
+        let shown: Vec<(&str, &str, &str, bool)> = all
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    i.kind.as_str(),
+                    i.actor.as_str(),
+                    i.subject.as_str(),
+                    i.unread,
+                )
+            })
+            .collect();
+        let johns_id = johns.comment_id();
+        assert_eq!(
+            shown,
+            vec![
+                ("like", bob.did.as_str(), johns_id.as_str(), true),
+                ("comment", alice.did.as_str(), post.as_str(), true),
+                ("like", alice.did.as_str(), post.as_str(), true),
+                ("pin", carol.did.as_str(), post.as_str(), false),
+            ],
+            "newest first; his own records and bob's like of alice's comment left out",
+        );
+        assert_eq!((all.total, all.unread), (4, 3));
+        assert_eq!(
+            all.items[1].record.as_ref().and_then(|r| r.body.as_deref()),
+            Some("a remark"),
+            "a row has the record to draw from",
+        );
+
+        let second = page(1, 1).await;
+        assert_eq!(second.items.len(), 1);
+        assert_eq!(
+            second.items[0], all.items[1],
+            "a page is a slice of the list"
+        );
+        assert_eq!(
+            (second.total, second.unread),
+            (4, 3),
+            "with totals for all of it"
+        );
+
+        crate::seen::mark_seen(
+            &john.doc,
+            &john.blobs,
+            john.author_id,
+            &marks_for(&all.items),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page(0, 0).await.unread,
+            0,
+            "marking what was shown reads it"
+        );
+
+        // A receipt whose bytes have not arrived: the item reads as unread again.
+        john.doc
+            .set_hash(
+                john.author_id,
+                pin_derive::record_key(
+                    pin_derive::RECEIPT_COLLECTION,
+                    &pin_derive::receipt_rkey(pin_derive::ENGAGEMENT_LOG_COLLECTION, &legacy_key),
+                ),
+                iroh_blobs::Hash::new(b"a receipt still on its way"),
+                32,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(0, 0).await.unread, 1);
+    }
+
     /// AN IDENTITY THAT HAS PUBLISHED NOTHING STILL CRAWLS ITS GRAPH.
     ///
     /// It used to return before its crawl, having nothing to fold — so a reader who followed
