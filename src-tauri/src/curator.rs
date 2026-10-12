@@ -1664,6 +1664,7 @@ pub async fn curator_start_deliver(
         author_id: engine.author_id,
         endpoint,
         app_key,
+        sia: Some(sia.session()),
     };
     // After the setup, not before — see `curator_start_engagement` for why.
     if engine.deliver_started() {
@@ -1696,14 +1697,18 @@ pub async fn curator_start_deliver(
                         || o.requests_unreachable > 0
                         || o.denials > 0
                         || o.denials_unreachable > 0
+                        || o.withheld > 0
+                        || o.unconfirmed > 0
                     {
                         log::info!(
-                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {}",
+                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | mentions: withheld {} unconfirmed {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {}",
                             o.delivered,
                             o.already,
                             o.unreachable,
                             o.no_target,
                             o.own,
+                            o.withheld,
+                            o.unconfirmed,
                             o.retracted,
                             o.retract_failed,
                             o.dropped,
@@ -1768,6 +1773,7 @@ pub async fn curator_deliver_probe(
         author_id: engine.author_id,
         endpoint,
         app_key,
+        sia: Some(sia.session()),
     };
     let outcome = sia
         .run(move |_| async move { pin_curator::deliver_once(&ctx, &own_did, &now_iso()).await })

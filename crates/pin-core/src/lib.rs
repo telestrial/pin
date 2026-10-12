@@ -908,6 +908,7 @@ pub async fn start_deliver_loop(
         author_id: eng.author_id,
         endpoint: eng.endpoint.clone(),
         app_key,
+        sia: Some(sia()),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_deliver_loop(
@@ -928,6 +929,8 @@ pub async fn start_deliver_loop(
                         "retracted": o.retracted,
                         "retractFailed": o.retract_failed,
                         "dropped": o.dropped,
+                        "withheld": o.withheld,
+                        "unconfirmed": o.unconfirmed,
                         "invitations": o.invitations,
                         "invitationsUnreachable": o.invitations_unreachable,
                     })

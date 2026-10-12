@@ -39,6 +39,7 @@ function describe(
     const channel = channelNames.get(item.subject)
     return channel ? `followed ${channel}` : 'followed you'
   }
+  if (item.kind === 'mention') return `mentioned you${quote(item.record?.body)}`
   if (item.kind === 'comment') {
     const words = item.record?.body
     return comment
@@ -165,7 +166,7 @@ export function ActivityView({
       ) : page.items.length === 0 ? (
         <p className="text-sm text-neutral-500">
           Nothing yet. Likes, pins, reposts, comments and follows on what you
-          make show up here.
+          make, and mentions of you, show up here.
         </p>
       ) : (
         <div className="divide-y divide-neutral-100 -mx-2">

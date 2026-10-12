@@ -2411,6 +2411,7 @@ mod visibility {
         let first = Some(Receipt {
             instance: TEST_INSTANCE.to_string(),
             at: "2026-09-12T00:00:02.000Z".to_string(),
+            mention: false,
         });
         assert_eq!(
             receipt(LOG, like_key.clone()).await,
@@ -2933,6 +2934,221 @@ mod visibility {
         assert!(listed.contains(&("like", id.as_str())));
         assert!(listed.contains(&("comment", id.as_str())));
         assert_eq!(page.unread, 2);
+    }
+
+    /// A COMMENT THAT NAMES YOU ELSEWHERE IS HELD, LISTED AS A MENTION, AND THE CRAWL OF
+    /// ITS AUTHOR KEEPS IT.
+    ///
+    /// John has a post, which hosts a comment of alice's, and a comment of his own on a post
+    /// of alice's. Carol names john on alice's post and under alice's comment: those are
+    /// mentions. She names him on his own post and in a reply to his comment: those are
+    /// comments TO him, which says more, so they stay comments. A reply under alice's comment
+    /// that does not name him is held, since he hosts it, and not listed. One under a comment
+    /// john has nothing to do with is not his at all.
+    ///
+    /// Carol is in john's graph, so her published comments are crawled — and the crawl has to
+    /// admit a mention by the same rule the knock did, or it reads the comment as taken down
+    /// and deletes it. Once her blob stops carrying it, it goes. Dave, whom no crawl reads,
+    /// takes his back by knock.
+    #[tokio::test]
+    async fn a_comment_naming_you_elsewhere_is_a_mention_and_the_crawl_keeps_it() {
+        use pin_engagement::{Endorsement, Facet, FacetIndex, MentionFeature, Retraction};
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        let dave = Identity::new(&world, 4).await;
+        john.follows_and_publishes(&[&carol.did]).await;
+        let post = own_post_subject(&john);
+        let seed = |who: &Identity| pin_derive::did_dht_seed(&who.app_key);
+        // "@john" opens every body that names him.
+        let naming_john = || {
+            vec![Facet {
+                index: FacetIndex {
+                    byte_start: 0,
+                    byte_end: 5,
+                },
+                features: vec![MentionFeature {
+                    type_: pin_engagement::FEATURE_MENTION.into(),
+                    did: john.did.clone(),
+                    handle: None,
+                }],
+            }]
+        };
+        let comment = |who: &Identity, subject: &str, at: &str, body: &str, facets| {
+            Endorsement::sign_comment(
+                &seed(who),
+                subject,
+                "v1",
+                at,
+                None,
+                body,
+                Vec::new(),
+                facets,
+            )
+            .unwrap()
+        };
+
+        let johns = comment(
+            &john,
+            "alicespost",
+            "2026-10-01T00:00:01.000Z",
+            "mine",
+            vec![],
+        );
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::COMMENT_COLLECTION,
+            &pin_derive::comment_rkey("alicespost", &johns.comment_id()),
+            serde_json::to_vec(&johns).unwrap(),
+        )
+        .await
+        .unwrap();
+        let alices = comment(&alice, &post, "2026-10-01T00:00:02.000Z", "on his", vec![]);
+
+        let at = |n: u8| format!("2026-10-02T00:00:0{n}.000Z");
+        let mention = comment(&carol, "alicespost", &at(1), "@john look", naming_john());
+        let reply = comment(
+            &carol,
+            &johns.comment_id(),
+            &at(2),
+            "@john agreed",
+            naming_john(),
+        );
+        let on_his = comment(&carol, &post, &at(3), "@john yours", naming_john());
+        let under_alices = comment(&carol, &alices.comment_id(), &at(4), "quite", vec![]);
+        let under_alices_naming = comment(
+            &carol,
+            &alices.comment_id(),
+            &at(5),
+            "@john see",
+            naming_john(),
+        );
+        let unnamed = comment(&carol, "somebodyelsescomment", &at(6), "hello", vec![]);
+        let daves = comment(&dave, "bobspost", &at(7), "@john hi", naming_john());
+
+        let ctx = john.engagement_ctx();
+        let knock = |value: serde_json::Value| {
+            assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
+                .accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        let pass = |at: &'static str, crawl: bool| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), crawl, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        let listed = || async {
+            let page = crate::activity::activity_page(
+                &john.doc,
+                &john.blobs,
+                john.author_id,
+                &john.did,
+                0,
+                20,
+            )
+            .await
+            .unwrap();
+            let mut listed: Vec<(String, String, String)> = page
+                .items
+                .iter()
+                .map(|i| (i.kind.clone(), i.subject.clone(), i.actor.clone()))
+                .collect();
+            listed.sort();
+            listed
+        };
+        let row = |kind: &str, subject: &str, actor: &Identity| {
+            (kind.to_string(), subject.to_string(), actor.did.clone())
+        };
+
+        // Alice's first, so john hosts it and a reply under it has somewhere to land.
+        knock(serde_json::to_value(&alices).unwrap());
+        pass("2026-10-02T00:00:00.000Z", false).await;
+        for record in [
+            &mention,
+            &reply,
+            &on_his,
+            &under_alices,
+            &under_alices_naming,
+            &unnamed,
+            &daves,
+        ] {
+            knock(serde_json::to_value(record).unwrap());
+        }
+        let first = pass("2026-10-02T00:00:08.000Z", false).await;
+        assert_eq!(
+            (first.comments.taken, first.comments.not_ours),
+            (6, 2),
+            "all but the one under a stranger's comment; john's own on alice's post is read \
+             every pass and passed over",
+        );
+        let mut expected = vec![
+            row("comment", &post, &alice),
+            row("comment", &post, &carol),
+            row("comment", &johns.comment_id(), &carol),
+            row("mention", "alicespost", &carol),
+            row("mention", &alices.comment_id(), &carol),
+            row("mention", "bobspost", &dave),
+        ];
+        expected.sort();
+        assert_eq!(listed().await, expected);
+
+        // Carol's comments as her blob carries them, then without the mention.
+        let publish = |n: u8, records: &[&Endorsement]| {
+            let comments = format!("sia://carol-comments-{n}");
+            world.publish(
+                &carol.did,
+                &format!("sia://carol-dir-{n}"),
+                serde_json::json!({
+                    "profile": { "$type": "dev.sia.pin.profile", "username": "carol" },
+                    "channels": [],
+                    "commentsURL": comments,
+                }),
+            );
+            world.put_blob(
+                &comments,
+                serde_json::to_vec(&serde_json::json!({ "comments": records })).unwrap(),
+            );
+        };
+        let hers = [&reply, &on_his, &under_alices, &under_alices_naming];
+        publish(1, &[&[&mention][..], &hers[..]].concat());
+        let crawled = pass("2026-10-02T00:00:09.000Z", true).await;
+        assert_eq!(crawled.comments.reached, 1, "carol's comments were read");
+        assert_eq!(
+            crawled.comments.withdrawn, 0,
+            "a mention her blob carries is kept"
+        );
+        assert_eq!(listed().await, expected);
+
+        publish(2, &hers);
+        let crawled = pass("2026-10-02T00:00:10.000Z", true).await;
+        assert_eq!(
+            crawled.comments.withdrawn, 1,
+            "and one it stopped carrying goes"
+        );
+        expected.retain(|r| r != &row("mention", "alicespost", &carol));
+        assert_eq!(listed().await, expected);
+
+        // Dave is read by no crawl, so his withdrawal comes by knock.
+        let withdrawal = Retraction::sign_comment_withdrawal(
+            &seed(&dave),
+            "bobspost",
+            "2026-10-02T00:00:11.000Z",
+            &daves.comment_id(),
+        )
+        .unwrap();
+        knock(serde_json::to_value(&withdrawal).unwrap());
+        let last = pass("2026-10-02T00:00:12.000Z", false).await;
+        assert_eq!(
+            last.comments.retracted, 1,
+            "a held mention is taken back by its author"
+        );
+        expected.retain(|r| r != &row("mention", "bobspost", &dave));
+        assert_eq!(listed().await, expected);
     }
 
     /// AN IDENTITY THAT HAS PUBLISHED NOTHING STILL CRAWLS ITS GRAPH.

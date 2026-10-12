@@ -34,6 +34,7 @@
 //! `engagement` splits them by the one field that says which — anything else would need two
 //! drains over one inbox, and whichever ran second would find the other's knocks gone.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use iroh_blobs::api::Store;
@@ -130,6 +131,38 @@ fn retraction_key(record: &Retraction) -> Option<String> {
         record.target.as_deref()?,
         &record.actor,
     ))
+}
+
+/// Whether a comment is this identity's to hold: about something it publishes or wrote, or
+/// naming it in its words.
+///
+/// ONE rule for every road a comment arrives by — crawled, knocked, withdrawn. A crawl that
+/// filtered a mention out while a knock let it in would read the comment as taken down at
+/// source on the next crawl of its author, and delete it.
+///
+/// A comment held only for naming us sits under a subject absent from the table the fold
+/// publishes by, so it is listed in Activity and counted nowhere — it is the host's to count.
+pub(crate) fn admits(record: &Endorsement, subjects: &SubjectTable, own_did: &str) -> bool {
+    subjects.contains_key(&record.subject)
+        || (record.actor != own_did && record.mentions().contains(own_did))
+}
+
+/// The table a verdict on one record is given: the subjects as they are, or with this one
+/// record's subject added when it is admitted on other grounds. The verdicts ask only
+/// whether the subject is ours.
+fn table_for<'a>(
+    subject: &str,
+    admitted: bool,
+    subjects: &'a SubjectTable,
+    own_did: &str,
+) -> Cow<'a, SubjectTable> {
+    if !admitted || subjects.contains_key(subject) {
+        return Cow::Borrowed(subjects);
+    }
+    Cow::Owned(SubjectTable::from([(
+        subject.to_string(),
+        own_did.to_string(),
+    )]))
 }
 
 /// The timestamp a knock is compared against at one address.
@@ -315,7 +348,7 @@ async fn download<N: crate::net::Network>(
     url: &str,
     keys: &[[u8; 32]],
 ) -> Result<Vec<Endorsement>, String> {
-    let bytes = ctx.sia.download_item(url).await?;
+    let bytes = ctx.net.download(url).await?;
     let doc: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{did}: comments: {e}"))?;
     let Some(list) = doc.get("comments").and_then(|v| v.as_array()) else {
@@ -831,7 +864,7 @@ pub async fn take_in<N: crate::net::Network>(
             outcome.rejected += 1;
             continue;
         }
-        if !subjects.contains_key(&record.subject) {
+        if !admits(&record, subjects, own_did) {
             // Their blob holds every comment they wrote, most of it on other people's posts.
             outcome.not_ours += 1;
             continue;
@@ -846,7 +879,13 @@ pub async fn take_in<N: crate::net::Network>(
             Some(Knocked::Endorse(record)) => {
                 let key = log_key(&record);
                 let held = held_created_at(ctx, &key).await;
-                match knock_verdict(&record, subjects, found.contains_key(&key), held.as_deref()) {
+                let table = table_for(
+                    &record.subject,
+                    admits(&record, subjects, own_did),
+                    subjects,
+                    own_did,
+                );
+                match knock_verdict(&record, &table, found.contains_key(&key), held.as_deref()) {
                     KnockVerdict::Accept => {
                         found.insert(key, record);
                         outcome.taken += 1;
@@ -862,7 +901,10 @@ pub async fn take_in<N: crate::net::Network>(
                     continue;
                 };
                 let held = pending_or_held(&found, &key, held_created_at(ctx, &key).await);
-                match retraction_verdict(&record, subjects, false, held.as_deref()) {
+                // A comment held here was admitted, whatever its subject: the key carries the
+                // actor and the withdrawal is signed by them, so it can only take back theirs.
+                let table = table_for(&record.subject, held.is_some(), subjects, own_did);
+                match retraction_verdict(&record, &table, false, held.as_deref()) {
                     RetractionVerdict::Accept => {
                         // Dropped from this pass's writes first, or the record would be
                         // deleted and then put straight back. Either half counts: a comment
@@ -897,6 +939,21 @@ pub async fn take_in<N: crate::net::Network>(
 
     // Reconcile: a held comment whose actor published a blob this pass and did not include
     // it has been taken down at source.
+    // Comments held here that somebody ELSE wrote. Those under our posts are subjects we
+    // host, so a reply to one is in the table — and is still not on anything of ours.
+    let theirs: BTreeSet<String> = held
+        .iter()
+        .filter_map(|k| pin_derive::parse_comment_log_rkey(k))
+        .filter(|(_, _, actor)| *actor != own_did)
+        .map(|(_, id, _)| id.to_string())
+        .chain(
+            found
+                .values()
+                .filter(|c| c.actor != own_did)
+                .map(|c| c.comment_id()),
+        )
+        .collect();
+
     let found_keys: BTreeSet<String> = found.keys().cloned().collect();
     for rkey in &held {
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
@@ -916,11 +973,13 @@ pub async fn take_in<N: crate::net::Network>(
         }
     }
 
-    let receipt = crate::receipts::Receipt {
-        instance: ctx.instance_id.clone(),
-        at: now_iso.to_string(),
-    };
     for (rkey, record) in &found {
+        let ours = subjects.contains_key(&record.subject) && !theirs.contains(&record.subject);
+        let receipt = crate::receipts::Receipt {
+            instance: ctx.instance_id.clone(),
+            at: now_iso.to_string(),
+            mention: !ours && record.mentions().contains(own_did),
+        };
         let Ok(bytes) = serde_json::to_vec(record) else {
             outcome.rejected += 1;
             continue;

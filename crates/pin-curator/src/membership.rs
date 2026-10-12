@@ -936,6 +936,7 @@ mod tests {
                 .await
                 .expect("bind"),
             app_key: bob.app_key,
+            sia: None,
         };
 
         let subjects = crate::deliver::subscribed_subjects(&ctx, &settings).await;

@@ -19,7 +19,14 @@ import { inTauri } from './openExternal'
 
 /** One thing that happened. Field names are the Rust struct's, verbatim. */
 export type ActivityItem = {
-  kind: 'like' | 'pin' | 'repost' | 'follow' | 'comment' | (string & {})
+  kind:
+    | 'like'
+    | 'pin'
+    | 'repost'
+    | 'follow'
+    | 'comment'
+    | 'mention'
+    | (string & {})
   actor: string
   /** A post's subject, a channelID, this identity's did, or one of its comments' ids. */
   subject: string

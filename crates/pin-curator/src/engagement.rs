@@ -1428,6 +1428,7 @@ pub async fn engagement_once<N: crate::net::Network>(
     let receipt = crate::receipts::Receipt {
         instance: ctx.instance_id.clone(),
         at: now_iso.clone(),
+        mention: false,
     };
     for (rkey, record) in &found {
         let bytes = serde_json::to_vec(record).map_err(|e| format!("encode record: {e}"))?;

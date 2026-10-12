@@ -760,6 +760,11 @@ pub const DELIVER_AUTHOR_COLLECTION: &str = "deliver-author";
 /// of the comment replied to. Keyed like `COMMENT_DELIVER_COLLECTION`.
 pub const COMMENT_DELIVER_AUTHOR_COLLECTION: &str = "comment-deliver-author";
 
+/// The marks recording which of this identity's comments have been knocked through to each
+/// person their words MENTION, keyed `comment_log_rkey(subject, id, mentioned)` — one mark
+/// per person named, since a comment can name several and each is reached on their own.
+pub const COMMENT_DELIVER_MENTION_COLLECTION: &str = "comment-deliver-mention";
+
 /// The collection where each of this identity's live instances registers itself,
 /// keyed by its iroh node id.
 ///
@@ -1191,6 +1196,10 @@ mod tests {
                 add(COMMENT_DELIVER_COLLECTION, comment_rkey(s, id));
                 add(COMMENT_DELIVER_AUTHOR_COLLECTION, comment_rkey(s, id));
                 for actor in &dids {
+                    add(
+                        COMMENT_DELIVER_MENTION_COLLECTION,
+                        comment_log_rkey(s, id, actor),
+                    );
                     let held = comment_log_rkey(s, id, actor);
                     add(
                         RECEIPT_COLLECTION,

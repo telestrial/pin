@@ -5,11 +5,16 @@
 //! looked simply is not there, and no count can drift from the records behind it.
 //!
 //! What counts is anything addressed to this identity or made on something it wrote:
-//! follows of it or its channels, and likes, pins, reposts and comments on its posts and on
-//! its own comments. The logs hold more than that, because a host registers every comment
-//! under its posts as a subject and folds what others do to them — so a record on somebody
-//! ELSE's comment is held here and left out of this list. A reply notifies its immediate
-//! parent's author only, and a post's author is told of the comments on the post itself.
+//! follows of it or its channels, likes, pins, reposts and comments on its posts and on its
+//! own comments, and comments anywhere whose words mention it. The logs hold more than that,
+//! because a host registers every comment under its posts as a subject and folds what others
+//! do to them — so a record on somebody ELSE's comment is held here and left out of this
+//! list unless it mentions this identity. A reply notifies its immediate parent's author
+//! only, and a post's author is told of the comments on the post itself.
+//!
+//! A comment that names this identity somewhere other than on its own post or comment is
+//! listed as a `mention`. One on your own post or comment stays a `comment`, being to you
+//! already. Which is which is read off the receipt, which this page reads anyway.
 //! This identity's own records are left out too, and need no test for it: only a record
 //! somebody else made is ever given a receipt.
 //!
@@ -34,7 +39,7 @@ use crate::receipts::{held_at, Held, Receipt};
 /// a mark moves to what was on screen.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ActivityItem {
-    /// `like`, `pin`, `repost`, `follow` or `comment`.
+    /// `like`, `pin`, `repost`, `follow`, `comment` or `mention`.
     pub kind: String,
     /// Who did it.
     pub actor: String,
@@ -70,6 +75,9 @@ pub struct ActivityPage {
     pub unread: usize,
 }
 
+/// The kind a listed comment takes when its words mention this identity.
+pub const MENTION: &str = "mention";
+
 /// One held record, before it is read.
 struct Entry {
     collection: &'static str,
@@ -77,6 +85,8 @@ struct Entry {
     kind: String,
     actor: String,
     subject: String,
+    /// Listed only if it mentions this identity: a reply under somebody else's comment.
+    mention_only: bool,
 }
 
 /// The page of `limit` items starting at `offset`, newest first.
@@ -87,7 +97,8 @@ struct Entry {
 /// decided by it.
 ///
 /// Every held record's receipt is read to count the unread, so this costs one doc read per
-/// item in the list. Records themselves are read only for the page, and for items with no
+/// item in the list — and per reply held under somebody else's comment, whose receipt is
+/// what says whether it mentions this identity. Records themselves are read only for the page, and for items with no
 /// readable receipt to order them by.
 pub async fn activity_page(
     doc: &Doc,
@@ -108,7 +119,7 @@ pub async fn activity_page(
         record: Option<Option<Endorsement>>,
     }
     let mut ranked = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for mut entry in entries {
         let key = pin_derive::receipt_rkey(entry.collection, &entry.rkey);
         let (receipt, unread) =
             match held_at(doc, blobs, author_id, pin_derive::RECEIPT_COLLECTION, &key).await? {
@@ -122,6 +133,13 @@ pub async fn activity_page(
                 Held::Pending => (None, true),
                 Held::Absent => (None, false),
             };
+        let mention = receipt.as_ref().is_some_and(|r| r.mention);
+        if entry.mention_only && !mention {
+            continue;
+        }
+        if mention {
+            entry.kind = MENTION.to_string();
+        }
         let (order, record) = match &receipt {
             Some(r) => (r.at.clone(), None),
             None => {
@@ -172,11 +190,13 @@ pub async fn activity_page(
     })
 }
 
-/// Every held record that belongs in the list, from the log keys alone.
+/// Every held record that may belong in the list, from the log keys alone.
 ///
 /// A key already says whose record it is and what it is about, so the filtering costs two
 /// scans and no reads: a comment's key names its author, which is what decides whether a
-/// record on that comment is about this identity.
+/// record on that comment is about this identity. A reply under somebody else's comment
+/// can still mention this identity, which no key says, so it comes back marked to be
+/// decided by its receipt.
 async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<Entry>, String> {
     let gestures = crate::list_rkeys(doc, author_id, pin_derive::ENGAGEMENT_LOG_COLLECTION).await?;
     let comments = crate::list_rkeys(doc, author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
@@ -205,13 +225,14 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
             kind: kind.to_string(),
             actor: actor.to_string(),
             subject: subject.to_string(),
+            mention_only: false,
         });
     }
     for rkey in &comments {
         let Some((subject, _, actor)) = pin_derive::parse_comment_log_rkey(rkey) else {
             continue;
         };
-        if actor == own_did || theirs.contains(subject) {
+        if actor == own_did {
             continue;
         }
         out.push(Entry {
@@ -220,6 +241,7 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
             kind: pin_engagement::KIND_COMMENT.to_string(),
             actor: actor.to_string(),
             subject: subject.to_string(),
+            mention_only: theirs.contains(subject),
         });
     }
     Ok(out)

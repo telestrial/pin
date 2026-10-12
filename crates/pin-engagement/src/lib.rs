@@ -66,6 +66,9 @@ pub const KIND_FOLLOW: &str = "follow";
 /// bytes, so a like's signature can never be replayed as a comment's.
 pub const KIND_COMMENT: &str = "comment";
 
+/// The facet feature naming a person, by DID.
+pub const FEATURE_MENTION: &str = "pin.mention";
+
 /// The ceiling on a comment's body, in BYTES rather than characters.
 ///
 /// An allocation bound, not a UX limit — a composer is free to insist on far less. The
@@ -581,6 +584,20 @@ impl Endorsement {
     /// can leave several on one subject.
     pub fn comment_id(&self) -> String {
         pin_crypto::comment_subject(&self.actor, &self.created_at)
+    }
+
+    /// Who a comment's words mention, each once. Empty on anything but a comment, and a
+    /// feature of a type this does not know is skipped, as a reader skips it.
+    pub fn mentions(&self) -> std::collections::BTreeSet<&str> {
+        if self.kind != KIND_COMMENT {
+            return Default::default();
+        }
+        self.facets
+            .iter()
+            .flat_map(|f| &f.features)
+            .filter(|m| m.type_ == FEATURE_MENTION)
+            .map(|m| m.did.as_str())
+            .collect()
     }
 
     /// Whether this record holds up: signed by the identity it claims, and consistent
@@ -1620,6 +1637,32 @@ mod tests {
         let mut redirected = c.clone();
         redirected.facets[0].features[0].did = "did:dht:mallory".into();
         assert!(redirected.verify().is_err());
+    }
+
+    #[test]
+    fn mentions_name_each_person_once_and_only_on_a_comment() {
+        let c = commented_mentioning(
+            "@a @a @b",
+            vec![
+                mention(0, 2, "did:dht:a"),
+                mention(3, 5, "did:dht:a"),
+                mention(6, 8, "did:dht:b"),
+            ],
+        );
+        assert_eq!(
+            c.mentions().into_iter().collect::<Vec<_>>(),
+            ["did:dht:a", "did:dht:b"]
+        );
+        let mut unknown = c.clone();
+        unknown.facets[2].features[0].type_ = "pin.other".into();
+        assert_eq!(
+            unknown.mentions().into_iter().collect::<Vec<_>>(),
+            ["did:dht:a"],
+            "a feature of a type nobody knows names nobody",
+        );
+        let mut gesture = c;
+        gesture.kind = KIND_LIKE.into();
+        assert!(gesture.mentions().is_empty(), "a gesture has no words");
     }
 
     #[test]

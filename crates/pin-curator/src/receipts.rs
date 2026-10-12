@@ -24,6 +24,13 @@ pub struct Receipt {
     /// That instance's clock at the time — comparable only with other stamps from the same
     /// instance, which is all anything reading it asks of it.
     pub at: String,
+    /// Whether this is a MENTION: a comment whose words name this identity, made somewhere
+    /// other than on its own post or comment. One there is a comment to it, which says
+    /// more. Decided when it is taken in, the one point that knows whether it arrived by
+    /// being on something of ours or only by naming us; here rather than read off the
+    /// record because Activity reads every receipt and only a page of records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mention: bool,
 }
 
 /// Hold `bytes` at `rkey` in `collection`. Answers whether anything was written.
