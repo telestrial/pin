@@ -1109,6 +1109,9 @@ pub async fn engagement_once<N: crate::net::Network>(
         &knocked_denials,
     )
     .await;
+    let (mention_knocks, knocks): (Vec<_>, Vec<_>) = knocks
+        .into_iter()
+        .partition(crate::mentions::is_mention_knock);
     let (comment_knocks, knocks): (Vec<_>, Vec<_>) =
         knocks.into_iter().partition(crate::comments::is_comment);
     outcome.requests += crate::access::take_requests(
@@ -1809,6 +1812,17 @@ pub async fn engagement_once<N: crate::net::Network>(
     // cached manifest has not moved is not opened, so a pass with nothing new costs a lookup
     // per channel read.
     outcome.mentions = crate::mentions::reconcile(ctx, &settings, own_did, &now_iso).await;
+    // And those pointed at us from channels we do not read, which cost a read each.
+    crate::mentions::take_pointers(
+        ctx,
+        &settings,
+        own_did,
+        &mention_knocks,
+        crawl,
+        &now_iso,
+        &mut outcome.mentions,
+    )
+    .await;
 
     Ok(outcome)
 }

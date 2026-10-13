@@ -454,6 +454,24 @@ pub async fn point_members(channel_key: &[u8; 32], top_url: &str) -> Result<(), 
     .await
 }
 
+/// The pkarr key a channel's manifest pointer is published under, for a caller that resolves
+/// it by its own route.
+pub fn manifest_locator_key(channel_key: &[u8; 32]) -> Result<String, String> {
+    pin_pkarr::public_key_from_seed(&manifest_pointer(channel_key).seed)
+}
+
+/// The records a manifest pointer to `item_url` publishes: what a test serving the pointer by
+/// another route has to answer with, chunked exactly as the publish chunks it.
+pub fn manifest_records(item_url: &str) -> Vec<pin_pkarr::TxtRecord> {
+    pin_pkarr::chunk_txt(POINTER_PREFIX, item_url)
+}
+
+/// The manifest's URL in a resolved pointer packet, or `None` when it names none.
+pub fn manifest_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
+    let url = pin_pkarr::rejoin_txt(records, POINTER_PREFIX);
+    (!url.is_empty()).then_some(url)
+}
+
 /// Where the top of a channel's member tree currently is, without fetching it.
 pub async fn resolve_members_url(channel_key: &[u8; 32]) -> Result<Option<String>, String> {
     resolve_pointer(members_pointer(channel_key)).await

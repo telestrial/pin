@@ -413,6 +413,19 @@ pub fn parse_mention_rkey(rkey: &str) -> Option<(&str, &str, &str)> {
 /// its content hash, so a pass whose `sub/` record has not moved opens nothing.
 pub const MENTION_SCAN_COLLECTION: &str = "mention-scan";
 
+/// The collection holding pointers knocked at this identity to posts said to mention it,
+/// that have not been settled yet — keyed like `MENTION_COLLECTION`, each holding the post's
+/// coordinates. A pointer is checked once when it arrives and again on every crawling pass
+/// until the post's manifest has been read: kept while that cannot be done, since a channel
+/// that will not resolve cannot be told from one that does not exist.
+pub const MENTION_PENDING_COLLECTION: &str = "mention-pending";
+
+/// The marks recording which mentions in this identity's own posts have been knocked through
+/// to the person mentioned, keyed `mention_rkey(channel, post subject, mentioned did)` and
+/// holding the post's coordinates — which outlive the post, and are what the knock telling
+/// them to look again carries once the mention is gone.
+pub const MENTION_DELIVER_COLLECTION: &str = "mention-deliver";
+
 /// The collection holding ONE record, `MENTION_SWEEP_RKEY`: a fingerprint of the whole of
 /// `sub/` as the last complete mention scan found it. What lets a pass with nothing new skip
 /// the scan before working out which channels it reads — that costs a read per person
@@ -1205,6 +1218,8 @@ mod tests {
                     let held = mention_rkey(ch, h, author);
                     add(RECEIPT_COLLECTION, receipt_rkey(MENTION_COLLECTION, &held));
                     add(MENTION_COLLECTION, held);
+                    add(MENTION_PENDING_COLLECTION, mention_rkey(ch, h, author));
+                    add(MENTION_DELIVER_COLLECTION, mention_rkey(ch, h, author));
                 }
             }
             add(AUDIENCE_COLLECTION, ch.clone());

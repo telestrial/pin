@@ -931,6 +931,10 @@ pub async fn start_deliver_loop(
                         "dropped": o.dropped,
                         "withheld": o.withheld,
                         "unconfirmed": o.unconfirmed,
+                        "mentions": o.mentions,
+                        "mentionsUnreachable": o.mentions_unreachable,
+                        "mentionsRecalled": o.mentions_recalled,
+                        "mentionsRecallFailed": o.mentions_recall_failed,
                         "invitations": o.invitations,
                         "invitationsUnreachable": o.invitations_unreachable,
                     })

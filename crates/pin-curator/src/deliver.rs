@@ -51,6 +51,9 @@ use crate::{read_record, read_settings, InstanceAddr, SettingsView};
 /// us from trying the tab that is actually awake.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Where this identity's own manifests are kept, each under its channel's id.
+const OWN_CHANNEL_COLLECTION: &str = "channel";
+
 /// How long the whole knock gets once a connection is open.
 const KNOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -224,6 +227,14 @@ pub struct DeliverOutcome {
     /// People a sealed comment mentions whose place in its audience could not be read this
     /// pass. Not marked, so the next pass asks again.
     pub unconfirmed: usize,
+    /// People this identity's posts mention, pointed at the post this pass.
+    pub mentions: usize,
+    /// People a post mentions who could not be reached. Tried again next pass.
+    pub mentions_unreachable: usize,
+    /// People told to look again at a post that no longer mentions them.
+    pub mentions_recalled: usize,
+    /// People to tell that who could not be reached. The mark stays, so it is tried again.
+    pub mentions_recall_failed: usize,
     /// One entry per endorsement considered, for when the counts aren't enough to say
     /// what went wrong.
     pub steps: Vec<DeliverStep>,
@@ -740,10 +751,201 @@ pub async fn deliver_once(
         )
         .await;
     }
+    deliver_mentions(ctx, own_did, &settings, &mut outcome).await;
     deliver_invitations(ctx, own_did, &mut outcome).await;
     deliver_requests(ctx, &mut outcome).await;
     deliver_denials(ctx, &mut outcome).await;
     Ok(outcome)
+}
+
+/// Point everybody this identity's own posts mention at the post, and tell them to look
+/// again once a mention is gone.
+///
+/// A pointer rather than the post: the post is already published, signed under its channel's
+/// author, and the person mentioned reads it from there — so nothing here has to be trusted,
+/// and the same knock serves for "you were mentioned" and "look again". Who is pointed at a
+/// post in a members-only channel is limited to its standing members, or the pointer would
+/// tell somebody outside it that the channel exists.
+///
+/// A recall goes out only on sight of the mention being gone: the channel's manifest read and
+/// the mention absent from it, or the channel gone from this identity's own. A manifest that
+/// will not open says nothing about what is in it.
+async fn deliver_mentions(
+    ctx: &DeliverContext,
+    own_did: &str,
+    settings: &SettingsView,
+    outcome: &mut DeliverOutcome,
+) {
+    let mut wanted: BTreeMap<String, (String, pin_engagement::SubjectRef)> = BTreeMap::new();
+    let mut read: HashSet<&str> = HashSet::new();
+    for owned in &settings.my_channels {
+        let Some(manifest) = own_manifest(ctx, &owned.channel_id, &owned.channel_key).await else {
+            continue;
+        };
+        let members = if crate::members_only(settings, &owned.channel_id) {
+            match crate::members::roster(&ctx.doc, &ctx.blobs, ctx.author_id, &owned.channel_id)
+                .await
+            {
+                Ok(seats) => Some(
+                    seats
+                        .into_iter()
+                        .filter(|s| s.removed_at.is_none())
+                        .map(|s| s.did)
+                        .collect::<HashSet<_>>(),
+                ),
+                // A roster that will not read decides nobody's place, so this channel is
+                // neither pointed at nor recalled this pass.
+                Err(_) => continue,
+            }
+        } else {
+            None
+        };
+        read.insert(owned.channel_id.as_str());
+        for item in &manifest.items {
+            let subject = pin_crypto::engagement_subject(&owned.channel_id, &item.published_at);
+            let named = item
+                .facets
+                .iter()
+                .flatten()
+                .flat_map(|f| &f.features)
+                .filter(|m| m.type_ == pin_engagement::FEATURE_MENTION)
+                .map(|m| m.did.as_str());
+            for did in named {
+                if did == own_did || members.as_ref().is_some_and(|m| !m.contains(did)) {
+                    continue;
+                }
+                wanted.insert(
+                    pin_derive::mention_rkey(&owned.channel_id, &subject, did),
+                    (
+                        did.to_string(),
+                        pin_engagement::SubjectRef {
+                            did_dht: own_did.to_string(),
+                            channel_id: owned.channel_id.clone(),
+                            published_at: Some(item.published_at.clone()),
+                            attachment: None,
+                        },
+                    ),
+                );
+            }
+        }
+    }
+
+    for (key, (did, post)) in &wanted {
+        let sent = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::MENTION_DELIVER_COLLECTION,
+            key,
+        )
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+        if sent {
+            continue;
+        }
+        let reached = reach_target(ctx, did, &crate::mentions::pointer_knock(post)).await;
+        let mut step = DeliverStep::new(
+            key,
+            Some(did.clone()),
+            if reached.sent {
+                "delivered"
+            } else {
+                "unreachable"
+            },
+        );
+        step.endpoints = reached.endpoints;
+        step.dialable = reached.dialable;
+        step.endpoints_from = reached.from;
+        outcome.steps.push(step);
+        if !reached.sent {
+            outcome.mentions_unreachable += 1;
+            continue;
+        }
+        if let Ok(bytes) = serde_json::to_vec(post) {
+            let _ = crate::write_record(
+                &ctx.doc,
+                ctx.author_id,
+                pin_derive::MENTION_DELIVER_COLLECTION,
+                key,
+                bytes,
+            )
+            .await;
+        }
+        outcome.mentions += 1;
+    }
+
+    let owned: HashSet<&str> = settings
+        .my_channels
+        .iter()
+        .map(|c| c.channel_id.as_str())
+        .collect();
+    let marks = crate::list_rkeys(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::MENTION_DELIVER_COLLECTION,
+    )
+    .await
+    .unwrap_or_default();
+    for key in marks {
+        if wanted.contains_key(&key) {
+            continue;
+        }
+        let Some((channel, _, did)) = pin_derive::parse_mention_rkey(&key) else {
+            let _ = forget_mark(ctx, pin_derive::MENTION_DELIVER_COLLECTION, &key).await;
+            continue;
+        };
+        if owned.contains(channel) && !read.contains(channel) {
+            continue;
+        }
+        let Some(post) = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::MENTION_DELIVER_COLLECTION,
+            &key,
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<pin_engagement::SubjectRef>(&b).ok()) else {
+            let _ = forget_mark(ctx, pin_derive::MENTION_DELIVER_COLLECTION, &key).await;
+            continue;
+        };
+        if reach_target(ctx, did, &crate::mentions::pointer_knock(&post))
+            .await
+            .sent
+            && forget_mark(ctx, pin_derive::MENTION_DELIVER_COLLECTION, &key).await
+        {
+            outcome.mentions_recalled += 1;
+        } else {
+            outcome.mentions_recall_failed += 1;
+        }
+    }
+}
+
+/// One of this identity's own manifests, opened as its author. `None` for one not yet
+/// published or that will not open.
+async fn own_manifest(
+    ctx: &DeliverContext,
+    channel_id: &str,
+    channel_key: &str,
+) -> Option<pin_manifest::ChannelManifest> {
+    let k = pin_crypto::channel_key_from_base64(channel_key)?;
+    let sealed = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        OWN_CHANNEL_COLLECTION,
+        channel_id,
+    )
+    .await
+    .ok()??;
+    let blob = String::from_utf8(sealed).ok()?;
+    let (json, _) =
+        pin_channel::open_as_author(&ctx.app_key, &k, &blob, pin_channel::Kind::Manifest).ok()?;
+    serde_json::from_slice(&json).ok()
 }
 
 /// An invitation still to be knocked through: where its mark goes, who it is for, the box.
@@ -1257,6 +1459,8 @@ fn deliverable_written(event: &LiveEvent) -> bool {
         || key.starts_with(&pin_derive::collection_prefix(
             pin_derive::JOIN_DECISION_COLLECTION,
         ))
+        // A post published or edited: who it mentions is pointed at it.
+        || key.starts_with(&pin_derive::collection_prefix(OWN_CHANNEL_COLLECTION))
 }
 
 /// What ended a wait.
@@ -1450,6 +1654,12 @@ mod tests {
         assert!(deliverable_written(&wrote("members/chan:seat")));
         assert!(!deliverable_written(&wrote("invite-deliver/chan:seat")));
         assert!(!deliverable_written(&wrote("invite-box/chan:seat")));
+        // A post published: who it names is pointed at it now, not a cadence from now. Its
+        // marks are its own and must not wake the loop that writes them.
+        assert!(deliverable_written(&wrote("channel/chan")));
+        assert!(!deliverable_written(&wrote(
+            "mention-deliver/chan:abc:did:dht:x"
+        )));
 
         // The one that would feed the loop itself: a pass writes a mark for everything it
         // delivers, so waking on those means a knock schedules the pass that follows it,
@@ -2171,6 +2381,185 @@ mod tests {
             fourth.retract_failed, 3,
             "the withdrawn comment is taken back from carol and eve, and from alice, whose \
              mention was marked",
+        );
+    }
+
+    /// A POST POINTS EVERYBODY IT NAMES AT ITSELF, A MEMBERS-ONLY ONE ITS MEMBERS ONLY, AND
+    /// THEY ARE TOLD TO LOOK AGAIN ONLY ON SIGHT OF THE MENTION GONE.
+    ///
+    /// Bob posts in a public channel naming carol and himself, and in a private one naming
+    /// dave, a member, and eve, who is not. Carol and dave are pointed at their posts; bob is
+    /// nobody to tell, and eve would learn the private channel exists. Once carol's mention is
+    /// edited out she is told to look again — and when the private channel's manifest will
+    /// not open, dave is not, since that says nothing about what is in it.
+    #[tokio::test]
+    async fn a_post_points_whom_it_names_at_itself_and_recalls_on_sight() {
+        const CAROL: &str = "did:dht:carol";
+        const DAVE: &str = "did:dht:dave";
+        const EVE: &str = "did:dht:eve";
+        const PUB: [u8; 32] = [11u8; 32];
+        const PRIV: [u8; 32] = [12u8; 32];
+        const AT: &str = "2026-10-01T00:00:01.000Z";
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 1).await;
+        let owned = |k: &[u8; 32], visibility: &str| {
+            serde_json::json!({
+                "channelID": pin_crypto::channel_id(k),
+                "channelKey": pin_crypto::channel_key_to_base64(k),
+                "name": "mine",
+                "createdAt": AT,
+                "visibility": visibility,
+            })
+        };
+        bob.set_settings(serde_json::json!({
+            "myChannels": [owned(&PUB, "public"), owned(&PRIV, "private")],
+        }))
+        .await;
+        let seat = pin_channel::tree::Seat {
+            id: "0d2563529303cbd20a35eb16da1e4c0a".into(),
+            did: DAVE.into(),
+            enc_key: "key".into(),
+            leaf: 0,
+            added_at: AT.into(),
+            removed_at: None,
+        };
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::MEMBERS_COLLECTION,
+            &pin_derive::member_rkey(&pin_crypto::channel_id(&PRIV), &seat.id),
+            serde_json::to_vec(&seat).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let publish = |k: [u8; 32], named: Vec<&'static str>| {
+            let doc = bob.doc.clone();
+            let author = bob.author_id;
+            let app_key = bob.app_key;
+            async move {
+                let facets: Vec<_> = named
+                    .iter()
+                    .map(|did| {
+                        serde_json::json!({
+                            "index": { "byteStart": 0, "byteEnd": 1 },
+                            "features": [{ "$type": "pin.mention", "did": did }],
+                        })
+                    })
+                    .collect();
+                let json = serde_json::json!({
+                    "version": 1,
+                    "name": "mine",
+                    "description": "",
+                    "authorPubkey": "",
+                    "publishedAt": AT,
+                    "items": [{
+                        "id": "obj", "itemURL": "sia://post", "type": "text", "title": "",
+                        "summary": "x", "publishedAt": AT, "mimeType": "text/plain",
+                        "byteSize": 1, "facets": facets,
+                    }],
+                })
+                .to_string();
+                let blob = pin_channel::seal(
+                    &pin_channel::author_sealing(&app_key, &k),
+                    pin_channel::Kind::Manifest,
+                    json.as_bytes(),
+                )
+                .unwrap();
+                crate::write_record(
+                    &doc,
+                    author,
+                    OWN_CHANNEL_COLLECTION,
+                    &pin_crypto::channel_id(&k),
+                    blob.into_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+        };
+        // "SELF" stands in for bob's own did: the pass is run as "SELF" below, so a post
+        // naming it names bob.
+        publish(PUB, vec![CAROL, "SELF"]).await;
+        publish(PRIV, vec![DAVE, EVE]).await;
+        let ctx = DeliverContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: bob.app_key,
+            sia: None,
+        };
+        let key = |k: &[u8; 32], did: &str| {
+            let channel = pin_crypto::channel_id(k);
+            pin_derive::mention_rkey(&channel, &pin_crypto::engagement_subject(&channel, AT), did)
+        };
+        let tried = |outcome: &DeliverOutcome| -> Vec<(String, String)> {
+            let mut out: Vec<_> = outcome
+                .steps
+                .iter()
+                .filter(|s| s.result == "unreachable")
+                .map(|s| (s.rkey.clone(), s.target.clone().unwrap_or_default()))
+                .collect();
+            out.sort();
+            out
+        };
+
+        let first = deliver_once(&ctx, "SELF", "2026-10-02T00:00:01.000Z")
+            .await
+            .unwrap();
+        let mut expected = vec![
+            (key(&PUB, CAROL), CAROL.to_string()),
+            (key(&PRIV, DAVE), DAVE.to_string()),
+        ];
+        expected.sort();
+        assert_eq!(tried(&first), expected, "carol and dave; not bob, not eve");
+        assert_eq!(first.mentions_unreachable, 2);
+
+        // As if both had landed.
+        for (k, did) in [(&PUB, CAROL), (&PRIV, DAVE)] {
+            let post = pin_engagement::SubjectRef {
+                did_dht: "SELF".into(),
+                channel_id: pin_crypto::channel_id(k),
+                published_at: Some(AT.into()),
+                attachment: None,
+            };
+            crate::write_record(
+                &bob.doc,
+                bob.author_id,
+                pin_derive::MENTION_DELIVER_COLLECTION,
+                &key(k, did),
+                serde_json::to_vec(&post).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        let settled = deliver_once(&ctx, "SELF", "2026-10-02T00:00:02.000Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            (settled.mentions_unreachable, settled.mentions_recall_failed),
+            (0, 0),
+            "nobody is pointed twice"
+        );
+
+        publish(PUB, vec![]).await;
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            OWN_CHANNEL_COLLECTION,
+            &pin_crypto::channel_id(&PRIV),
+            b"will not open".to_vec(),
+        )
+        .await
+        .unwrap();
+        let edited = deliver_once(&ctx, "SELF", "2026-10-02T00:00:03.000Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            edited.mentions_recall_failed, 1,
+            "carol is told to look again; dave is not, his channel's manifest unread",
         );
     }
 }

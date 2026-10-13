@@ -12,6 +12,11 @@
 //! stops being read leaves its mentions where they are — no manifest is then held to say
 //! otherwise, and a mention that happened did happen.
 //!
+//! A post in a channel this identity does NOT read reaches it by knock instead: its author's
+//! Curator sends a POINTER to the post, and this side goes and reads the post to see whether
+//! it does name us (`take_pointers`). The same records either way, so Activity cannot tell
+//! which road a mention came by.
+//!
 //! Cheap when nothing moved, at two grains. A fingerprint of all of `sub/`, taken from
 //! entry metadata alone, skips the whole scan when nothing there has moved since the last
 //! complete one — before the channels read are worked out, which costs a read per person
@@ -36,6 +41,13 @@ pub struct MentionsOutcome {
     pub held: usize,
     /// Mentions let go: the post is gone or no longer names anybody here.
     pub released: usize,
+    /// Pointers knocked at this identity this pass.
+    pub pointed: usize,
+    /// Pointers whose post could not be read this pass, left to be checked again.
+    pub pending: usize,
+    /// Pointers settled without holding anything: the post does not name us, or its channel
+    /// is not one this identity can read.
+    pub dismissed: usize,
 }
 
 /// The scan mark's prefix, so a change to what a scan reads can make every channel be read
@@ -285,9 +297,277 @@ async fn open<N: crate::net::Network>(
     serde_json::from_str(&json).ok()
 }
 
+/// Whether a knock is a pointer to a post said to mention its receiver.
+pub(crate) fn is_mention_knock(value: &serde_json::Value) -> bool {
+    value.get("mention").is_some()
+}
+
+/// The knock that points somebody at a post of this identity's that names them — sent when
+/// the post is published, and again once the mention is gone, as a hint to look again.
+pub(crate) fn pointer_knock(post: &SubjectRef) -> serde_json::Value {
+    serde_json::json!({ "mention": post })
+}
+
+/// What reading the post a pointer names settled.
+#[derive(Debug, PartialEq, Eq)]
+enum Checked {
+    /// The post is there and names us.
+    Names,
+    /// The manifest was read and the post is not in it, or does not name us.
+    DoesNot,
+    /// Nothing about the post can ever be read from here: its channel is not one we hold a
+    /// key for and its author does not advertise it, or its manifest will not open for us.
+    Unreadable,
+    /// Not read this pass. Kept, to be read again.
+    Unknown,
+}
+
+/// Take the pointers knocked this pass, and check them — and on a crawling pass every
+/// pointer still pending as well.
+///
+/// THIS COSTS A NETWORK READ PER POINTER, AT THE BIDDING OF WHOEVER KNOCKS, and nothing
+/// bounds it. Left that way on purpose (John, 2026-10-11): a stranger's knock is the only
+/// road a mention from a channel nobody here reads can take, and trust is what will bound
+/// how much attention one gets — not a rule invented here first. The one bound in place is
+/// the cadence: a pointer is read once on arrival, and after that only on a crawling pass.
+pub(crate) async fn take_pointers<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    settings: &SettingsView,
+    own_did: &str,
+    knocks: &[serde_json::Value],
+    crawl: bool,
+    now_iso: &str,
+    outcome: &mut MentionsOutcome,
+) {
+    let mut to_check: BTreeSet<String> = BTreeSet::new();
+    for knock in knocks {
+        let Some(post) = knock
+            .get("mention")
+            .and_then(|v| serde_json::from_value::<SubjectRef>(v.clone()).ok())
+        else {
+            continue;
+        };
+        let Some(at) = post.published_at.as_deref() else {
+            continue;
+        };
+        if post.did_dht == own_did
+            || !post.did_dht.starts_with("did:")
+            || post.channel_id.is_empty()
+        {
+            continue;
+        }
+        let subject = pin_crypto::engagement_subject(&post.channel_id, at);
+        let rkey = pin_derive::mention_rkey(&post.channel_id, &subject, &post.did_dht);
+        let Ok(bytes) = serde_json::to_vec(&post) else {
+            continue;
+        };
+        if crate::write_record(
+            &ctx.doc,
+            ctx.author_id,
+            pin_derive::MENTION_PENDING_COLLECTION,
+            &rkey,
+            bytes,
+        )
+        .await
+        .is_ok()
+        {
+            outcome.pointed += 1;
+            to_check.insert(rkey);
+        }
+    }
+    if crawl {
+        to_check.extend(
+            crate::list_rkeys(
+                &ctx.doc,
+                ctx.author_id,
+                pin_derive::MENTION_PENDING_COLLECTION,
+            )
+            .await
+            .unwrap_or_default(),
+        );
+    }
+
+    let receipt = crate::receipts::Receipt {
+        instance: ctx.instance_id.clone(),
+        at: now_iso.to_string(),
+        mention: true,
+    };
+    for rkey in to_check {
+        let Some(post) = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::MENTION_PENDING_COLLECTION,
+            &rkey,
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<SubjectRef>(&b).ok()) else {
+            continue;
+        };
+        let settled = match check(ctx, settings, own_did, &post).await {
+            Checked::Names => {
+                let Ok(bytes) = serde_json::to_vec(&post) else {
+                    continue;
+                };
+                match crate::receipts::hold(
+                    &ctx.doc,
+                    &ctx.blobs,
+                    ctx.author_id,
+                    pin_derive::MENTION_COLLECTION,
+                    &rkey,
+                    bytes,
+                    Some(&receipt),
+                )
+                .await
+                {
+                    Ok(wrote) => {
+                        outcome.held += usize::from(wrote);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Checked::DoesNot => {
+                // Seen, so whatever was held for it goes too: the hint that brought this was
+                // as likely the author telling us the mention is gone.
+                if crate::receipts::release(
+                    &ctx.doc,
+                    ctx.author_id,
+                    pin_derive::MENTION_COLLECTION,
+                    &rkey,
+                )
+                .await
+                .is_ok()
+                {
+                    outcome.dismissed += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            // Never readable from here, so never worth asking about again. What is already
+            // held is kept: this says nothing about the post.
+            Checked::Unreadable => {
+                outcome.dismissed += 1;
+                true
+            }
+            Checked::Unknown => {
+                outcome.pending += 1;
+                false
+            }
+        };
+        if settled {
+            let _ = crate::delete_record(
+                &ctx.doc,
+                ctx.author_id,
+                pin_derive::MENTION_PENDING_COLLECTION,
+                &rkey,
+            )
+            .await;
+        }
+    }
+}
+
+/// Read the post a pointer names, and say whether it mentions `own_did`.
+async fn check<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    settings: &SettingsView,
+    own_did: &str,
+    post: &SubjectRef,
+) -> Checked {
+    let Some(at) = post.published_at.as_deref() else {
+        return Checked::Unreadable;
+    };
+    // K from a channel this identity reads first — a members-only channel's only route —
+    // then from what its author advertises.
+    let held = settings
+        .subscriptions
+        .iter()
+        .find(|s| s.channel_id == post.channel_id)
+        .and_then(|s| pin_crypto::channel_key_from_base64(&s.channel_key));
+    let k = match held {
+        Some(k) => k,
+        None => {
+            let Ok(found) = crate::discover::resolve_directory(&ctx.net, &post.did_dht).await
+            else {
+                return Checked::Unknown;
+            };
+            let Ok(directory) =
+                crate::discover::download_directory_blob(&ctx.net, &post.did_dht, &found.url).await
+            else {
+                return Checked::Unknown;
+            };
+            let advertised = directory
+                .get("channels")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+                .find(|c| c.get("channelID").and_then(|v| v.as_str()) == Some(&post.channel_id))
+                .and_then(|c| c.get("key").and_then(|v| v.as_str()))
+                .and_then(pin_crypto::channel_key_from_base64);
+            match advertised {
+                Some(k) => k,
+                None => return Checked::Unreadable,
+            }
+        }
+    };
+    if pin_crypto::channel_id(&k) != post.channel_id {
+        return Checked::Unreadable;
+    }
+
+    let Ok(locator) = pin_channel::manifest_locator_key(&k) else {
+        return Checked::Unreadable;
+    };
+    // An empty answer is not "nothing published": a relay that refused or could not reach
+    // the DHT answers exactly the same, so it is read again rather than believed.
+    let Ok(records) = ctx.net.resolve(&locator).await else {
+        return Checked::Unknown;
+    };
+    let Some(url) = pin_channel::manifest_url_in(&records) else {
+        return Checked::Unknown;
+    };
+    let Ok(bytes) = ctx.net.download(&url).await else {
+        return Checked::Unknown;
+    };
+    let Ok(blob) = String::from_utf8(bytes) else {
+        return Checked::Unreadable;
+    };
+    let holdings = crate::Holdings {
+        doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
+        app_key: Some(&ctx.app_key),
+    };
+    // Checked against the author the pointer names: a head anybody holding K could have made
+    // proves nothing about what the author wrote.
+    let Ok((json, _)) = crate::open_channel_object(
+        &holdings,
+        &k,
+        &blob,
+        pin_channel::Kind::Manifest,
+        &post.did_dht,
+    )
+    .await
+    else {
+        return Checked::Unreadable;
+    };
+    let Ok(manifest) = serde_json::from_str::<pin_manifest::ChannelManifest>(&json) else {
+        return Checked::Unreadable;
+    };
+    let names = mentions_in(&manifest, &post.channel_id, &post.did_dht, own_did)
+        .iter()
+        .any(|(_, p)| p.published_at.as_deref() == Some(at));
+    if names {
+        Checked::Names
+    } else {
+        Checked::DoesNot
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::testnet::{Identity, World};
+    use pin_engagement::SubjectRef;
 
     /// Whose channel it is, and its K.
     const AUTHOR: [u8; 32] = [9u8; 32];
@@ -458,5 +738,135 @@ mod tests {
         let edited = pass(&john, "2026-10-02T00:00:03.000Z").await;
         assert_eq!(edited.released, 1, "the post no longer names him");
         assert!(listed(&john).await.is_empty());
+    }
+
+    /// A POINTER FROM A CHANNEL YOU DO NOT READ IS CHECKED AGAINST THE POST, AND ONLY THEN HELD.
+    ///
+    /// The author's channels are public and advertised in their directory; john reads none of
+    /// them. A pointer to a post naming him is held. One to a post that does not is dismissed.
+    /// One whose channel will not resolve waits, is not read again until a crawling pass, and
+    /// is held once it can be. One into a channel the author does not advertise can never be
+    /// read from here, so it is dismissed. And the same pointer knocked again after the
+    /// mention is gone lets it go.
+    #[tokio::test]
+    async fn a_pointer_is_held_only_once_the_post_is_read_and_names_you() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        john.follows(&[]).await;
+        let author = crate::own_did(&AUTHOR);
+        const SLOW: [u8; 32] = [7u8; 32];
+        const HIDDEN: [u8; 32] = [8u8; 32];
+        let advertised = |k: &[u8; 32]| {
+            serde_json::json!({
+                "channelID": pin_crypto::channel_id(k),
+                "key": pin_crypto::channel_key_to_base64(k),
+                "name": "theirs",
+            })
+        };
+        world.publish(
+            &author,
+            "sia://author-dir",
+            serde_json::json!({
+                "profile": { "$type": "dev.sia.pin.profile", "username": "author" },
+                "channels": [advertised(&K), advertised(&SLOW)],
+            }),
+        );
+        let serve = |k: &[u8; 32], url: &str, json: &str| {
+            let sealing = pin_channel::author_sealing(&AUTHOR, k);
+            let blob = pin_channel::seal(&sealing, pin_channel::Kind::Manifest, json.as_bytes())
+                .expect("seal");
+            world.put_blob(url, blob.into_bytes());
+            world.put_packet(
+                &pin_channel::manifest_locator_key(k).unwrap(),
+                pin_channel::manifest_records(url),
+            );
+        };
+        let naming = "2026-10-01T00:00:01.000Z";
+        let other = "2026-10-01T00:00:02.000Z";
+        serve(
+            &K,
+            "sia://m1",
+            &manifest(&[(naming, Some(&john.did)), (other, None)]),
+        );
+
+        // The slow channel's pointer answers EMPTY — what a relay that could not reach the DHT
+        // answers — which must read as not yet known rather than as nothing published.
+        world.put_packet(
+            &pin_channel::manifest_locator_key(&SLOW).unwrap(),
+            Vec::new(),
+        );
+
+        let ctx = john.engagement_ctx();
+        let knock = |k: &[u8; 32], at: &str| {
+            let post = SubjectRef {
+                did_dht: author.clone(),
+                channel_id: pin_crypto::channel_id(k),
+                published_at: Some(at.to_string()),
+                attachment: None,
+            };
+            assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
+                .accept_knock(&pin_rpc::hey_request(&super::pointer_knock(&post))));
+        };
+        let pass = |at: &'static str, crawl: bool| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), crawl, false)
+                    .await
+                    .expect("engagement pass")
+                    .mentions
+            }
+        };
+        let pending = || async {
+            crate::list_rkeys(
+                &john.doc,
+                john.author_id,
+                pin_derive::MENTION_PENDING_COLLECTION,
+            )
+            .await
+            .unwrap()
+            .len()
+        };
+
+        knock(&K, naming);
+        knock(&K, other);
+        knock(&SLOW, naming);
+        knock(&HIDDEN, naming);
+        let first = pass("2026-10-02T00:00:00.000Z", false).await;
+        assert_eq!(
+            (first.pointed, first.held, first.dismissed, first.pending),
+            (4, 1, 2, 1),
+            "held the one naming him; dismissed the one that does not and the unadvertised \
+             channel; the one that will not resolve waits",
+        );
+        let items = listed(&john).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].kind.as_str(), items[0].actor.as_str()),
+            ("mention", author.as_str())
+        );
+        assert_eq!(pending().await, 1);
+
+        let quiet = pass("2026-10-02T00:00:01.000Z", false).await;
+        assert_eq!(
+            (quiet.pointed, quiet.pending, quiet.held),
+            (0, 0, 0),
+            "a waiting pointer is not read again on an ordinary pass"
+        );
+
+        serve(&SLOW, "sia://slow", &manifest(&[(naming, Some(&john.did))]));
+        let crawled = pass("2026-10-02T00:00:02.000Z", true).await;
+        assert_eq!(
+            crawled.held, 1,
+            "a crawling pass reads it again, and now it can"
+        );
+        assert_eq!(pending().await, 0);
+        assert_eq!(listed(&john).await.len(), 2);
+
+        serve(&K, "sia://m2", &manifest(&[(naming, None), (other, None)]));
+        knock(&K, naming);
+        let recalled = pass("2026-10-02T00:00:03.000Z", false).await;
+        assert_eq!(recalled.dismissed, 1, "the post no longer names him");
+        assert_eq!(listed(&john).await.len(), 1);
     }
 }

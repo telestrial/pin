@@ -1710,9 +1710,13 @@ pub async fn curator_start_deliver(
                         || o.denials_unreachable > 0
                         || o.withheld > 0
                         || o.unconfirmed > 0
+                        || o.mentions > 0
+                        || o.mentions_unreachable > 0
+                        || o.mentions_recalled > 0
+                        || o.mentions_recall_failed > 0
                     {
                         log::info!(
-                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | mentions: withheld {} unconfirmed {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {}",
+                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | mentions: withheld {} unconfirmed {} | post mentions: pointed {} unreachable {} recalled {} recall-failed {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {}",
                             o.delivered,
                             o.already,
                             o.unreachable,
@@ -1720,6 +1724,10 @@ pub async fn curator_start_deliver(
                             o.own,
                             o.withheld,
                             o.unconfirmed,
+                            o.mentions,
+                            o.mentions_unreachable,
+                            o.mentions_recalled,
+                            o.mentions_recall_failed,
                             o.retracted,
                             o.retract_failed,
                             o.dropped,
