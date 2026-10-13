@@ -3,8 +3,9 @@
 // What the list holds and whether each item is unread is the Curator's — Rust, tested in
 // pin-curator and through the browser in the sync tier — so this tier stubs the seam and
 // covers what the page does with an answer: the words each row says, where pressing it
-// goes, that arriving marks what was shown and only that, that the rows new on arrival
-// stay marked new, and the count on the sidebar entry.
+// goes — a comment or a mention to that comment's own page, never to whoever wrote it — that
+// arriving marks what was shown and only that, that the rows new on arrival stay marked
+// new, and the count on the sidebar entry.
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -140,11 +141,17 @@ describe('integration: the Activity page', () => {
   })
   afterEach(cleanup)
 
-  it('says who did what, opens the post, and marks what it showed', async () => {
+  it('says who did what, opens what it was done to, and marks what it showed', async () => {
     const like = item('like', ALICE, post, true)
     const follow = item('follow', BOB, CHANNEL, false)
+    const replyRecord = {
+      actor: CAROL,
+      createdAt: '2026-10-09T00:00:00.000Z',
+      sig: 'carols',
+      body: 'agreed',
+    }
     const reply = item('comment', CAROL, myComment, true, {
-      record: { createdAt: '2026-10-09T00:00:00.000Z', body: 'agreed' },
+      record: replyRecord,
     })
     const onComment = item('pin', BOB, myComment, false)
     pages.push({ items: [like, follow, reply, onComment], total: 4, unread: 2 })
@@ -174,14 +181,92 @@ describe('integration: the Activity page', () => {
     await user.click(screen.getByText('liked your post · “hello world”'))
     expect(onOpenEntry).toHaveBeenCalledWith(entry)
     await user.click(screen.getByText('replied to your comment · “agreed”'))
-    expect(
-      onOpenEntry,
-      'a reply to my comment opens the post it is on',
-    ).toHaveBeenCalledTimes(2)
-    expect(onOpenEntry).toHaveBeenLastCalledWith(entry)
+    await waitFor(() =>
+      expect(
+        onOpenEntry,
+        'a reply opens on its own page, under the post it is on',
+      ).toHaveBeenLastCalledWith({
+        item: entry.item,
+        channel: entry.channel,
+        comment: expect.objectContaining({ actor: CAROL, body: 'agreed' }),
+      }),
+    )
+    await user.click(screen.getByText('pinned your comment · “my aside”'))
+    await waitFor(() =>
+      expect(
+        onOpenEntry,
+        'what is done to my comment opens my comment',
+      ).toHaveBeenLastCalledWith({
+        item: entry.item,
+        channel: entry.channel,
+        comment: expect.objectContaining({ actor: ME, body: 'my aside' }),
+      }),
+    )
     expect(onHandleClick).not.toHaveBeenCalled()
     await user.click(screen.getByText('followed Notes'))
     expect(onHandleClick).toHaveBeenCalledWith(BOB)
+  })
+
+  it('opens a mention at the comment it was made in, wherever that is', async () => {
+    // Somebody else's post, which this identity reads.
+    const theirs: FeedEntry = {
+      item: {
+        ...entry.item,
+        id: 'item-2',
+        publishedAt: '2026-10-03T00:00:00.000Z',
+      },
+      channel: {
+        authorHandle: '',
+        authorDidDht: ALICE,
+        channelID: 'alicechannel0001',
+        name: 'Alice',
+      },
+    }
+    useFeedStore.setState({ entries: [entry, theirs] })
+    const mention = item('mention', CAROL, 'alicespostsubject', true, {
+      record: {
+        actor: CAROL,
+        createdAt: '2026-10-09T00:00:00.000Z',
+        sig: 'carols',
+        body: '@me look',
+        post: {
+          didDht: ALICE,
+          channelID: theirs.channel.channelID,
+          publishedAt: theirs.item.publishedAt,
+        },
+      },
+    })
+    // A comment signed before comments named their post: nowhere to go.
+    const lost = item('mention', BOB, 'somewhere', true, {
+      record: {
+        actor: BOB,
+        createdAt: '2026-10-08T00:00:00.000Z',
+        sig: 'bobs',
+        body: '@me old',
+      },
+    })
+    pages.push({ items: [mention, lost], total: 2, unread: 2 })
+    const onOpenEntry = vi.fn()
+    const onHandleClick = vi.fn()
+    render(
+      <ActivityView onOpenEntry={onOpenEntry} onHandleClick={onHandleClick} />,
+    )
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByText('mentioned you · “@me look”'))
+    await waitFor(() =>
+      expect(onOpenEntry).toHaveBeenCalledWith({
+        item: theirs.item,
+        channel: theirs.channel,
+        comment: expect.objectContaining({ actor: CAROL, body: '@me look' }),
+      }),
+    )
+    await user.click(screen.getByText('mentioned you · “@me old”'))
+    expect(onOpenEntry).toHaveBeenCalledTimes(1)
+    expect(
+      onHandleClick,
+      'a mention never opens the person who made it',
+    ).not.toHaveBeenCalled()
   })
 
   it('keeps what was new on arrival marked, and marks only what Show more adds', async () => {

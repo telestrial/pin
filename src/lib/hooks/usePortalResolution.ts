@@ -34,7 +34,7 @@ import { type HeldChannels, makePortalResolver } from '../repost'
  *  what a directory read goes looking for — so a portal into a channel this reader already
  *  follows needs no network, and cannot be reported as unavailable by a directory that has
  *  merely gone stale. */
-function heldChannels(): HeldChannels {
+export function heldChannels(): HeldChannels {
   const auth = useAuthStore.getState()
   const manifests = useFeedStore.getState().manifests
   return ({ channelID }) => {

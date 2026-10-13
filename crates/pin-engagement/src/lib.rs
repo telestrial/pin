@@ -121,6 +121,9 @@ const TAG_ATTACHMENTS: &str = "attachments";
 /// The signed-bytes tag for a comment's facets.
 const TAG_FACETS: &str = "facets";
 
+/// The signed-bytes tag for the post a comment sits under.
+const TAG_POST: &str = "post";
+
 /// The signed-bytes tag for the record a retraction names.
 const TAG_TARGET: &str = "target";
 
@@ -246,6 +249,20 @@ pub struct Endorsement {
     /// that resolves to nobody.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<Facet>,
+    /// The post a comment sits under: its channel's author, the channel, and when it was
+    /// published — on a reply too, whose subject names only the comment it answers.
+    ///
+    /// What lets whoever a comment reaches go to where it was said. A reply's subject is
+    /// derived from its parent's author and time, so nothing about it leads back to the
+    /// post, and a comment on a post that is not public carries no `ref`. The whole record is
+    /// sealed under the channel's key whenever the post is not public, so naming the channel
+    /// here tells nobody anything the post did not.
+    ///
+    /// SIGNED, where `ref` self-checks: a reply's post cannot be checked against anything
+    /// the record carries, and nothing here moves — a post keeps its author, channel and
+    /// `publishedAt` for life. On a comment that has a `ref`, the two must agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<SubjectRef>,
 }
 
 /// A file a comment carries, which the commenter goes on carrying.
@@ -391,6 +408,16 @@ fn attachments_signing_value(attachments: &[CommentAttachment]) -> Option<String
     Some(pin_crypto::b64_encode(&out))
 }
 
+/// What the post a comment sits under contributes to its signature, or `None` for none.
+fn post_signing_value(post: Option<&SubjectRef>) -> Option<String> {
+    let post = post?;
+    let mut out = Vec::with_capacity(128);
+    push_field(&mut out, &post.did_dht);
+    push_field(&mut out, &post.channel_id);
+    push_field(&mut out, post.published_at.as_deref().unwrap_or_default());
+    Some(pin_crypto::b64_encode(&out))
+}
+
 /// What a comment's facets contribute to its signature, or `None` when there are none.
 ///
 /// EVERYTHING, unlike an attachment where the url is left out: there is no repack here to
@@ -457,6 +484,11 @@ impl Endorsement {
             TAG_FACETS,
             facets_signing_value(&self.facets).as_deref(),
         );
+        push_tagged(
+            &mut out,
+            TAG_POST,
+            post_signing_value(self.post.as_ref()).as_deref(),
+        );
         out
     }
 
@@ -479,6 +511,7 @@ impl Endorsement {
             None,
             Vec::new(),
             Vec::new(),
+            None,
         )
     }
 
@@ -544,6 +577,35 @@ impl Endorsement {
             Some(body),
             attachments,
             facets,
+            None,
+        )
+    }
+
+    /// Build and sign a comment that names the post it sits under — every comment the app
+    /// writes, so that wherever it reaches, it leads back to where it was said.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_comment_under(
+        did_dht_seed: &[u8],
+        post: SubjectRef,
+        subject: &str,
+        version: &str,
+        created_at: &str,
+        reference: Option<SubjectRef>,
+        body: &str,
+        attachments: Vec<CommentAttachment>,
+        facets: Vec<Facet>,
+    ) -> Result<Self, String> {
+        Self::signed(
+            did_dht_seed,
+            KIND_COMMENT,
+            subject,
+            version,
+            created_at,
+            reference,
+            Some(body),
+            attachments,
+            facets,
+            Some(post),
         )
     }
 
@@ -558,6 +620,7 @@ impl Endorsement {
         body: Option<&str>,
         attachments: Vec<CommentAttachment>,
         facets: Vec<Facet>,
+        post: Option<SubjectRef>,
     ) -> Result<Self, String> {
         let mut record = Endorsement {
             kind: kind.to_string(),
@@ -571,6 +634,7 @@ impl Endorsement {
             body_url: None,
             attachments,
             facets,
+            post,
         };
         record.sig = pin_pkarr::sign_detached(did_dht_seed, &record.signing_bytes())?;
         Ok(record)
@@ -657,7 +721,8 @@ impl Endorsement {
                     Some(_) => {}
                 }
                 self.check_attachments()?;
-                self.check_facets()
+                self.check_facets()?;
+                self.check_post()
             }
             KIND_LIKE | KIND_PIN | KIND_REPOST | KIND_FOLLOW if self.body.is_some() => {
                 Err(format!("a {} carries a body", self.kind))
@@ -671,6 +736,11 @@ impl Endorsement {
             // A gesture has no body, so it has nothing for a facet to annotate.
             KIND_LIKE | KIND_PIN | KIND_REPOST | KIND_FOLLOW if !self.facets.is_empty() => {
                 Err(format!("a {} carries facets", self.kind))
+            }
+            // A gesture already names what it is about, and a post it "sits under" would be
+            // a second, unchecked claim beside the subject.
+            KIND_LIKE | KIND_PIN | KIND_REPOST | KIND_FOLLOW if self.post.is_some() => {
+                Err(format!("a {} names a post it sits under", self.kind))
             }
             // A follow names a channel by its coordinates or a person by their did, and
             // nothing else: a follow of a post is not a thing, and a person-follow carrying
@@ -734,6 +804,26 @@ impl Endorsement {
                 if feature.did.is_empty() {
                     return Err("a mention names no identity".into());
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the post a comment names is a post, and the one its `ref` names when it has
+    /// one. A reply's cannot be checked further: its subject is its parent comment.
+    fn check_post(&self) -> Result<(), String> {
+        let Some(post) = &self.post else {
+            return Ok(());
+        };
+        if post.published_at.is_none() || post.attachment.is_some() {
+            return Err("a comment's post is not a post".into());
+        }
+        if let Some(r) = &self.reference {
+            if r.did_dht != post.did_dht
+                || r.channel_id != post.channel_id
+                || r.published_at != post.published_at
+            {
+                return Err("a comment's post is not the one its reference names".into());
             }
         }
         Ok(())
@@ -1265,6 +1355,7 @@ mod tests {
             body_url: None,
             attachments: Vec::new(),
             facets: Vec::new(),
+            post: None,
         };
         let hex: String = e
             .signing_bytes()
@@ -1300,6 +1391,7 @@ mod tests {
             body_url: None,
             attachments: Vec::new(),
             facets: Vec::new(),
+            post: None,
         };
         let hex: String = c
             .signing_bytes()
@@ -1590,6 +1682,7 @@ mod tests {
             None,
             vec![carried("bafkreione")],
             Vec::new(),
+            None,
         )
         .unwrap();
         assert!(fat_like.check_shape().is_err());
@@ -1637,6 +1730,98 @@ mod tests {
         let mut redirected = c.clone();
         redirected.facets[0].features[0].did = "did:dht:mallory".into();
         assert!(redirected.verify().is_err());
+    }
+
+    fn post_at(did: &str, channel: &str, at: &str) -> SubjectRef {
+        SubjectRef {
+            did_dht: did.into(),
+            channel_id: channel.into(),
+            published_at: Some(at.into()),
+            attachment: None,
+        }
+    }
+
+    fn reply_under(post: SubjectRef) -> Result<Endorsement, String> {
+        Endorsement::sign_comment_under(
+            &SEED,
+            post,
+            "aparentcommentsid",
+            VERSION,
+            WHEN,
+            None,
+            "agreed",
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn a_comment_names_the_post_it_sits_under_inside_its_signature() {
+        let reply = reply_under(post_at("did:dht:host", "chan", WHEN)).unwrap();
+        assert!(reply.verify().is_ok());
+        assert_eq!(reply.post.as_ref().unwrap().channel_id, "chan");
+
+        // Pointed at another post after signing, the signature no longer holds.
+        let mut moved = reply.clone();
+        moved.post.as_mut().unwrap().channel_id = "elsewhere".into();
+        assert!(moved.verify().is_err());
+        let mut dropped = reply;
+        dropped.post = None;
+        assert!(dropped.verify().is_err(), "nor can it be taken off");
+    }
+
+    #[test]
+    fn a_comment_whose_post_is_not_its_references_is_refused() {
+        let subject = pin_crypto::engagement_subject("chan", WHEN);
+        let reference = post_at("did:dht:host", "chan", WHEN);
+        let sign = |post: SubjectRef| {
+            Endorsement::sign_comment_under(
+                &SEED,
+                post,
+                &subject,
+                VERSION,
+                WHEN,
+                Some(reference.clone()),
+                "hi",
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        assert!(sign(reference.clone()).verify().is_ok());
+        assert!(sign(post_at("did:dht:other", "chan", WHEN))
+            .check_shape()
+            .is_err());
+        assert!(
+            sign(post_at("did:dht:host", "chan", "2020-01-01T00:00:00Z"))
+                .check_shape()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_post_that_is_not_a_post_is_refused_and_a_gesture_names_none() {
+        let mut channel_only = post_at("did:dht:host", "chan", WHEN);
+        channel_only.published_at = None;
+        assert!(reply_under(channel_only).unwrap().check_shape().is_err());
+        let mut a_file = post_at("did:dht:host", "chan", WHEN);
+        a_file.attachment = Some("bafkreione".into());
+        assert!(reply_under(a_file).unwrap().check_shape().is_err());
+
+        let like_under = Endorsement::signed(
+            &SEED,
+            KIND_LIKE,
+            SUBJECT,
+            VERSION,
+            WHEN,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Some(post_at("did:dht:host", "chan", WHEN)),
+        )
+        .unwrap();
+        assert!(like_under.check_shape().is_err());
     }
 
     #[test]
@@ -1759,6 +1944,7 @@ mod tests {
             None,
             Vec::new(),
             vec![mention(0, 0, "did:dht:alice")],
+            None,
         )
         .unwrap();
         assert!(fat_like.check_shape().is_err());
@@ -1812,6 +1998,7 @@ mod tests {
             Some("smuggled"),
             Vec::new(),
             Vec::new(),
+            None,
         )
         .unwrap();
         assert!(fat_like.check_shape().is_err());
@@ -1829,6 +2016,7 @@ mod tests {
             Some("allowed"),
             Vec::new(),
             Vec::new(),
+            None,
         )
         .unwrap();
         assert!(future.check_shape().is_ok());
@@ -2003,6 +2191,7 @@ mod tests {
             body_url: None,
             attachments: Vec::new(),
             facets: Vec::new(),
+            post: None,
         };
         let mut b = a.clone();
         b.kind = "a".into();
@@ -2755,6 +2944,7 @@ mod cost {
             body_url: None,
             attachments: Vec::new(),
             facets: Vec::new(),
+            post: None,
         }
     }
 

@@ -7,8 +7,17 @@ import {
 import type { FeedEntry } from '../core/feed'
 import { ensureWasm } from '../core/wasm'
 import { type ActivityItem, markActivityShown } from '../lib/activity'
+import {
+  type CommentRecord,
+  commentEntry,
+  type PostCoords,
+  postAt,
+  postOf,
+} from '../lib/activityTarget'
 import { useActivity } from '../lib/hooks/useActivity'
+import { heldChannels } from '../lib/hooks/usePortalResolution'
 import { readAll } from '../lib/records'
+import { makePortalResolver } from '../lib/repost'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { PersonRow } from './PersonRow'
@@ -23,8 +32,9 @@ import { PersonRow } from './PersonRow'
 
 const PAGE = 30
 
-/** A comment of yours, as far as a row needs it: what it was said under, and its words. */
-type OwnComment = { postSubject: string; body?: string }
+/** A comment of yours, as far as a row needs it: what it was said under, its words, and the
+ *  record, which is what opening it shows. */
+type OwnComment = { postSubject: string; body?: string; record: CommentRecord }
 
 /** Who did what, in a row's second line. */
 function describe(
@@ -71,6 +81,7 @@ export function ActivityView({
   onHandleClick: (handle: string) => void
 }) {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
+  const client = useAuthStore((s) => s.client)
   const myChannels = useAuthStore((s) => s.myChannels)
   const entries = useFeedStore((s) => s.entries)
   const [limit, setLimit] = useState(PAGE)
@@ -108,18 +119,14 @@ export function ActivityView({
         }
       }
       const mine = new Map<string, OwnComment>()
-      type Held = {
-        actor: string
-        subject: string
-        createdAt: string
-        body?: string
-      }
+      type Held = CommentRecord & { subject: string }
       for (const [, c] of await readAll<Held>(comment_collection()).catch(
         () => [] as [string, Held][],
       )) {
         mine.set(comment_subject(c.actor, c.createdAt), {
           postSubject: c.subject,
           body: c.body,
+          record: c,
         })
       }
       if (!cancelled) {
@@ -151,11 +158,46 @@ export function ActivityView({
     })
   }, [page, storedKeyHex])
 
+  // A comment opens on its own page under its post, wherever the post is: out of the feed
+  // when it is there, otherwise resolved the way a repost resolves its source.
+  const openComment = (
+    record: CommentRecord,
+    at: PostCoords | null,
+    onOwnPost: FeedEntry | undefined,
+  ) => {
+    void (async () => {
+      const post =
+        onOwnPost ??
+        (at && client
+          ? await postAt(at, entries, (t) =>
+              makePortalResolver(client, heldChannels()).resolve(t),
+            )
+          : null)
+      if (post) onOpenEntry(commentEntry(post, record))
+    })().catch((e) => console.warn('could not open the comment:', e))
+  }
+
+  // Where pressing a row goes. A follow is about the person, so it opens them; everything
+  // else opens what it was done to — the comment, for a comment or a mention or anything
+  // done to one of yours — and never the person, even when that thing cannot be found.
   const open = (item: ActivityItem): (() => void) | undefined => {
     if (item.kind === 'follow') return undefined
-    const comment = comments.get(item.subject)
-    const entry = posts.get(comment ? comment.postSubject : item.subject)
-    return entry ? () => onOpenEntry(entry) : undefined
+    const mine = comments.get(item.subject)
+    if (item.kind === 'comment' || item.kind === 'mention') {
+      const record = item.record as CommentRecord | undefined
+      if (!record) return () => {}
+      // A record that names its post says where it was. One that does not is old, and is
+      // found the way it always was: on your own post, or under your own comment.
+      const at = postOf(record) ?? (mine ? postOf(mine.record) : null)
+      const onOwnPost = posts.get(mine ? mine.postSubject : item.subject)
+      return () => openComment(record, at, onOwnPost)
+    }
+    if (mine) {
+      const onOwnPost = posts.get(mine.postSubject)
+      return () => openComment(mine.record, postOf(mine.record), onOwnPost)
+    }
+    const entry = posts.get(item.subject)
+    return entry ? () => onOpenEntry(entry) : () => {}
   }
 
   return (

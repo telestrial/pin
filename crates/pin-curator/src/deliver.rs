@@ -1491,6 +1491,7 @@ mod tests {
             body_url: None,
             attachments: Vec::new(),
             facets: Vec::new(),
+            post: None,
         }
     }
 

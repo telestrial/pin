@@ -2689,10 +2689,12 @@ pub fn sign_comment(
     body: &str,
     carried_json: Option<String>,
     facets_json: Option<String>,
+    post_author_did: Option<String>,
     now: &str,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(app_key_hex)
         .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let post = post_under(post_author_did, channel_id, published_at);
     let reference = reference_did_dht.map(|did_dht| pin_engagement::SubjectRef {
         did_dht,
         channel_id: channel_id.to_string(),
@@ -2704,8 +2706,9 @@ pub fn sign_comment(
         Some(json) => serde_json::from_str(json)
             .map_err(|e| JsValue::from_str(&format!("attachments: {e}")))?,
     };
-    let record = pin_engagement::Endorsement::sign_comment(
+    let record = signed_comment(
         &pin_derive::did_dht_seed(&app_key),
+        post,
         &subject_for(channel_id, published_at, attachment.as_deref()),
         version,
         now,
@@ -2713,8 +2716,7 @@ pub fn sign_comment(
         body,
         carried,
         facets_in(facets_json)?,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
+    )?;
     // Checked before it is handed back rather than trusted: `verify` is what applies the
     // body limit, and a record that would be refused on arrival is one to refuse here.
     record.verify().map_err(|e| JsValue::from_str(&e))?;
@@ -2722,6 +2724,45 @@ pub fn sign_comment(
         "record": serde_json::to_value(&record).map_err(je)?,
         "commentID": record.comment_id(),
     }))
+}
+
+/// The post a comment sits under, for its record: named whenever the post's author is
+/// known, which is what lets anybody the comment reaches go to where it was said.
+fn post_under(
+    author: Option<String>,
+    channel_id: &str,
+    published_at: &str,
+) -> Option<pin_engagement::SubjectRef> {
+    Some(pin_engagement::SubjectRef {
+        did_dht: author.filter(|a| !a.is_empty())?,
+        channel_id: channel_id.to_string(),
+        published_at: Some(published_at.to_string()),
+        attachment: None,
+    })
+}
+
+/// Sign a comment, naming its post when there is one to name.
+#[allow(clippy::too_many_arguments)]
+fn signed_comment(
+    seed: &[u8],
+    post: Option<pin_engagement::SubjectRef>,
+    subject: &str,
+    version: &str,
+    now: &str,
+    reference: Option<pin_engagement::SubjectRef>,
+    body: &str,
+    carried: Vec<pin_engagement::CommentAttachment>,
+    facets: Vec<pin_engagement::Facet>,
+) -> Result<pin_engagement::Endorsement, JsValue> {
+    match post {
+        Some(post) => pin_engagement::Endorsement::sign_comment_under(
+            seed, post, subject, version, now, reference, body, carried, facets,
+        ),
+        None => pin_engagement::Endorsement::sign_comment(
+            seed, subject, version, now, reference, body, carried, facets,
+        ),
+    }
+    .map_err(|e| JsValue::from_str(&e))
 }
 
 /// A comment's facets, as JSON from the composer. Parsed into the record's own type so the
@@ -2748,6 +2789,7 @@ fn facets_in(json: Option<String>) -> Result<Vec<pin_engagement::Facet>, JsValue
 /// nor a channel, so coordinates here would not reproduce it and the self-check would reject
 /// them.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn sign_reply(
     app_key_hex: &str,
     parent_actor: &str,
@@ -2756,6 +2798,9 @@ pub fn sign_reply(
     body: &str,
     carried_json: Option<String>,
     facets_json: Option<String>,
+    post_author_did: Option<String>,
+    post_channel_id: &str,
+    post_published_at: &str,
     now: &str,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(app_key_hex)
@@ -2765,8 +2810,9 @@ pub fn sign_reply(
         Some(json) => serde_json::from_str(json)
             .map_err(|e| JsValue::from_str(&format!("attachments: {e}")))?,
     };
-    let record = pin_engagement::Endorsement::sign_comment(
+    let record = signed_comment(
         &pin_derive::did_dht_seed(&app_key),
+        post_under(post_author_did, post_channel_id, post_published_at),
         &pin_crypto::comment_subject(parent_actor, parent_created_at),
         version,
         now,
@@ -2774,8 +2820,7 @@ pub fn sign_reply(
         body,
         carried,
         facets_in(facets_json)?,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
+    )?;
     record.verify().map_err(|e| JsValue::from_str(&e))?;
     out(&serde_json::json!({
         "record": serde_json::to_value(&record).map_err(je)?,

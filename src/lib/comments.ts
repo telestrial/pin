@@ -197,6 +197,14 @@ export async function sealChannelFor(
   return manifest?.visibility === 'public' ? null : channelID
 }
 
+/** Whose channel a post is on, from the manifest this identity holds — at any visibility,
+ *  unlike `referenceAuthorFor`. Undefined when the manifest has not loaded, which leaves
+ *  the comment naming no post: it still says what it says, and only its way back is lost. */
+async function postAuthorFor(channelID: string): Promise<string | undefined> {
+  const { useFeedStore } = await import('../stores/feed')
+  return useFeedStore.getState().manifests[channelID]?.authorDidDht || undefined
+}
+
 /** Sign and store one comment, answering with its id.
  *
  *  A fresh record every time, unlike a gesture: a gesture is a singleton at its address, so
@@ -228,6 +236,12 @@ export async function writeComment(
   // No reference on a reply, at any tier: a `SubjectRef` describes a post, and a comment's
   // subject is derived from neither an author nor a channel, so coordinates would not
   // reproduce it and the record's own self-check would reject them.
+  //
+  // Every comment names the POST it sits under, a reply included, which is what lets
+  // whoever it reaches go to where it was said. At any visibility: on a post that is not
+  // public the record is sealed under the channel's key, so this tells nobody anything the
+  // post does not.
+  const postAuthor = await postAuthorFor(item.channelID)
   const { record, commentID } = JSON.parse(
     item.comment
       ? sign_reply(
@@ -239,6 +253,9 @@ export async function writeComment(
           body,
           files,
           marks,
+          postAuthor,
+          item.channelID,
+          item.publishedAt,
           now,
         )
       : sign_comment(
@@ -251,6 +268,7 @@ export async function writeComment(
           body,
           files,
           marks,
+          postAuthor,
           now,
         ),
   ) as { record: unknown; commentID: string }

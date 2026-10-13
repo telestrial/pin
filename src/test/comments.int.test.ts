@@ -186,6 +186,50 @@ describe('integration: writing a comment', () => {
     })
   })
 
+  it('names the post it sits under, on a post that is not public and on a reply', async () => {
+    // What lets anybody the comment reaches go to where it was said. The manifest is where
+    // the post's author is read from, whatever the channel's visibility. Set directly
+    // rather than through `setManifest`, which goes on to warm the channel.
+    const { useFeedStore } = await import('../stores/feed')
+    useFeedStore.setState({
+      manifests: {
+        [ITEM.channelID]: {
+          channelID: ITEM.channelID,
+          name: 'a channel',
+          items: [],
+          publishedAt: ITEM.publishedAt,
+          visibility: 'secret',
+          authorDidDht: 'did:dht:host',
+        } as never,
+      },
+    })
+    const post = {
+      didDht: 'did:dht:host',
+      channelID: ITEM.channelID,
+      publishedAt: ITEM.publishedAt,
+    }
+
+    await writeComment(FAKE_APP_KEY_HEX, ITEM, null, 'on the post')
+    await writeComment(
+      FAKE_APP_KEY_HEX,
+      {
+        ...ITEM,
+        contentHash: 'theparentssig',
+        comment: { actor: 'did:dht:parent', createdAt: ITEM.publishedAt },
+      },
+      null,
+      'a reply',
+    )
+    const records = []
+    for (const rkey of await held()) {
+      records.push(
+        decode((await getStored(rkey)) as Uint8Array) as { post?: unknown },
+      )
+    }
+    expect(records).toHaveLength(2)
+    for (const record of records) expect(record.post).toEqual(post)
+  })
+
   it('refuses a body over the limit rather than signing one nobody would take', async () => {
     // The host refuses it on arrival, so signing it is work nobody can use.
     const max = await maxCommentBytes()
