@@ -23,17 +23,17 @@ describe('renderPostBody', () => {
     const html = renderPostBody('hi @alice!', [
       mention(3, 9, 'did:plc:alice', 'alice.bsky.social'),
     ])
-    expect(html).toContain('data-mention-handle="alice.bsky.social"')
+    expect(html).toContain('data-mention-handle="did:plc:alice"')
     expect(html).toContain('class="mention"')
     expect(html).toContain('>@alice</a>')
     expect(html).toContain('hi ')
     expect(html).not.toContain('⟦m:') // sentinel fully swapped out
   })
 
-  it('escapes the surface text and the handle (no markup injection)', () => {
+  it('escapes the surface text and what the anchor carries (no markup injection)', () => {
     // '@a<b' occupies bytes 2..6 of 'x @a<b'.
-    const html = renderPostBody('x @a<b', [mention(2, 6, 'did:x', 'h"&<>')])
-    expect(html).toContain('data-mention-handle="h&quot;&amp;&lt;&gt;"')
+    const html = renderPostBody('x @a<b', [mention(2, 6, 'd"&<>', 'h')])
+    expect(html).toContain('data-mention-handle="d&quot;&amp;&lt;&gt;"')
     expect(html).toContain('@a&lt;b')
   })
 

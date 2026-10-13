@@ -547,9 +547,10 @@ describe('integration: a post’s conversation', () => {
     render(<CommentThread item={ITEM} onHandleClick={(h) => opened.push(h)} />)
 
     const link = await screen.findByText('@alice')
-    expect(link.getAttribute('data-mention-handle')).toBe('alice')
+    // By the DID, never the name: a name is self-asserted, and no directory is found by one.
+    expect(link.getAttribute('data-mention-handle')).toBe('did:dht:alice')
     await userEvent.click(link)
-    expect(opened).toEqual(['alice'])
+    expect(opened).toEqual(['did:dht:alice'])
   })
 
   it('gives a comment the same gestures a post has', async () => {

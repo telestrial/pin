@@ -5,8 +5,8 @@ import { renderPostBody } from '../lib/markdown'
 // Words with mentions in them, wherever they were written.
 //
 // Shared by a post's body and a comment's, because a mention has to look and behave the
-// same in both: the anchor a reader clicks carries the handle, and what it resolves to is
-// the DID the facet named. A comment carries facets exactly as a post does, so rendering
+// same in both: the anchor a reader clicks carries the DID the facet named, which is what
+// it resolves to. A comment carries facets exactly as a post does, so rendering
 // them twice would be two chances for one surface to show an @name that goes nowhere.
 
 export function RichBody({

@@ -47,7 +47,9 @@ export function renderPostBody(body: string, facets?: Facet[]): string {
     const ce = byteToChar(body, f.index.byteEnd)
     const surface = body.slice(cs, ce)
     const idx = tokens.length
-    tokens.push({ handle: m.handle ?? '', surface })
+    // The DID, which is what a mention resolves by: a handle is a self-asserted name, and
+    // a directory cannot be found from one. The handle only for a facet with no DID.
+    tokens.push({ handle: m.did || (m.handle ?? ''), surface })
     src = `${src.slice(0, cs)}⟦m:${idx}⟧${src.slice(ce)}`
   }
 
