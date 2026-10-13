@@ -3,6 +3,7 @@ import type { ItemRef } from '../core/types'
 import type { PublishedComment } from '../lib/channelConversations'
 import { retractChannel } from '../lib/channelWrites'
 import { flushSettingsBestEffort } from '../lib/hooks/useSettingsSync'
+import { opened } from '../lib/openedView'
 import { objectIDsInManifests } from '../lib/scopeRefs'
 import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
@@ -33,36 +34,6 @@ import { ReadVideo } from './read/ReadVideo'
 import { SettingsView } from './SettingsView'
 import { Sidebar } from './Sidebar'
 import { FormCard } from './ui/FormCard'
-
-/** Where opening a feed row goes.
- *
- *  A circulated COMMENT opens the comment, not the post it was made under — what the row
- *  showed is the remark, and opening a row has to land on the thing the row was. */
-function opened(entry: FeedEntry, returnTo: View): View {
-  if (!entry.comment) return { kind: 'reading', entry, returnTo }
-  return {
-    kind: 'reading-comment',
-    // A feed entry carries only what a row needs; a comment page shows the whole record, so
-    // the parts a row never used are filled in as absent rather than guessed at.
-    comment: {
-      kind: 'comment',
-      actor: entry.comment.actor,
-      subject: '',
-      version: '',
-      createdAt: entry.comment.createdAt,
-      sig: entry.comment.sig,
-      body: entry.comment.body,
-      bodyURL: entry.comment.bodyURL,
-      attachments: entry.comment.attachments,
-    },
-    post: {
-      channelID: entry.channel.channelID,
-      publishedAt: entry.item.publishedAt,
-    },
-    channel: entry.channel,
-    returnTo,
-  }
-}
 
 export type View =
   | { kind: 'idle' }
