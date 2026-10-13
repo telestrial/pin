@@ -1479,6 +1479,17 @@ pub async fn curator_start_engagement(
                     for line in &o.members_pointed {
                         log::info!("curator members: {line}");
                     }
+                    // Only when one was taken in or let go: a scan that found its channels
+                    // unchanged is the steady state.
+                    if o.mentions.held > 0 || o.mentions.released > 0 {
+                        log::info!(
+                            "curator mentions: held {} released {} scanned {} unchanged {}",
+                            o.mentions.held,
+                            o.mentions.released,
+                            o.mentions.scanned,
+                            o.mentions.skipped
+                        );
+                    }
                     if o.added > 0
                         || o.withdrawn > 0
                         || o.unreachable > 0

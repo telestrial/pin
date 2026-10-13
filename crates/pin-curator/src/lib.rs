@@ -82,6 +82,7 @@ mod instance;
 mod keepalive;
 pub mod members;
 pub mod membership;
+mod mentions;
 pub mod net;
 mod reading;
 mod receipts;
@@ -523,7 +524,7 @@ async fn cached_tally_rkeys(ctx: &PullContext, channel_id: &str) -> Vec<String> 
 ///
 /// Entry metadata only — enough to tell whether a cached blob is still the one we put
 /// there, which is all the skip needs.
-async fn record_content_hash(
+pub(crate) async fn record_content_hash(
     doc: &Doc,
     author_id: AuthorId,
     collection: &str,
@@ -1191,7 +1192,7 @@ pub(crate) async fn read_settings(
 /// Each with its author's did, which every object read from it must be signed by. A channel
 /// with no did — only a legacy link that named nobody makes one — cannot be verified, so it
 /// is not read at all.
-fn wanted_channels<'a>(
+pub(crate) fn wanted_channels<'a>(
     settings: &SettingsView,
     reading: &'a Reading,
 ) -> Vec<(&'a str, &'a str, &'a str)> {

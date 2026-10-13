@@ -39,6 +39,8 @@ export type ActivityItem = {
     body?: string
     ref?: { didDht: string; channelID: string; publishedAt?: string }
   } & Record<string, unknown>
+  /** For a mention in a POST: where the post is. There is no signed record of its own. */
+  post?: { didDht: string; channelID: string; publishedAt?: string }
 }
 
 export type ActivityPage = {

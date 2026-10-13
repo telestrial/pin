@@ -49,6 +49,8 @@ function describe(
     const channel = channelNames.get(item.subject)
     return channel ? `followed ${channel}` : 'followed you'
   }
+  if (item.kind === 'mention' && item.post)
+    return `mentioned you in a post${quote(postText)}`
   if (item.kind === 'mention') return `mentioned you${quote(item.record?.body)}`
   if (item.kind === 'comment') {
     const words = item.record?.body
@@ -177,11 +179,41 @@ export function ActivityView({
     })().catch((e) => console.warn('could not open the comment:', e))
   }
 
+  // A post that mentioned you: out of the feed when it holds it, else resolved.
+  const openPost = (at: PostCoords) => {
+    void (async () => {
+      const post = client
+        ? await postAt(at, entries, (t) =>
+            makePortalResolver(client, heldChannels()).resolve(t),
+          )
+        : null
+      if (post) onOpenEntry(post)
+    })().catch((e) => console.warn('could not open the post:', e))
+  }
+
+  // The post a mention in a post names, as the feed holds it, for what the row quotes.
+  const mentioningPost = (item: ActivityItem): FeedEntry | undefined =>
+    item.post
+      ? entries.find(
+          (e) =>
+            !e.repost &&
+            !e.comment &&
+            e.channel.channelID === item.post?.channelID &&
+            e.item.publishedAt === item.post?.publishedAt,
+        )
+      : undefined
+
   // Where pressing a row goes. A follow is about the person, so it opens them; everything
   // else opens what it was done to — the comment, for a comment or a mention or anything
   // done to one of yours — and never the person, even when that thing cannot be found.
   const open = (item: ActivityItem): (() => void) | undefined => {
     if (item.kind === 'follow') return undefined
+    if (item.kind === 'mention' && item.post) {
+      const { didDht, channelID, publishedAt } = item.post
+      return publishedAt
+        ? () => openPost({ didDht, channelID, publishedAt })
+        : () => {}
+    }
     const mine = comments.get(item.subject)
     if (item.kind === 'comment' || item.kind === 'mention') {
       const record = item.record as CommentRecord | undefined
@@ -221,7 +253,8 @@ export function ActivityView({
                   didDht={item.actor}
                   via={describe(
                     item,
-                    posts.get(comment ? comment.postSubject : item.subject),
+                    mentioningPost(item) ??
+                      posts.get(comment ? comment.postSubject : item.subject),
                     comment,
                     channelNames,
                   )}

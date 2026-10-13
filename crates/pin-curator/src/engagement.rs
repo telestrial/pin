@@ -204,6 +204,8 @@ pub struct EngagementOutcome {
     pub members_pointed: Vec<String>,
     /// What the comment lane did with its half of the same drain.
     pub comments: crate::comments::CommentsOutcome,
+    /// What the scan for posts mentioning this identity did.
+    pub mentions: crate::mentions::MentionsOutcome,
 }
 
 /// Where a subject lives, so its tally reaches the right channel's doc.
@@ -1802,6 +1804,11 @@ pub async fn engagement_once<N: crate::net::Network>(
             }
         }
     }
+
+    // Posts in the channels this identity reads that name it. Local, and a channel whose
+    // cached manifest has not moved is not opened, so a pass with nothing new costs a lookup
+    // per channel read.
+    outcome.mentions = crate::mentions::reconcile(ctx, &settings, own_did, &now_iso).await;
 
     Ok(outcome)
 }

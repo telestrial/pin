@@ -382,6 +382,46 @@ pub fn parse_comment_log_rkey(rkey: &str) -> Option<(&str, &str, &str)> {
     Some((subject, id, actor))
 }
 
+/// The collection holding every post, in a channel this identity reads, whose words mention
+/// it. DERIVED, with one writer: the engagement pass, from the manifests cached in `sub/`.
+/// No record is published or knocked for these — the post's own facets, signed under its
+/// channel's author, are the assertion, and this only remembers having seen it so Activity
+/// can say when.
+pub const MENTION_COLLECTION: &str = "mention";
+
+/// The rkey for one post that mentions this identity: its channel, the post's subject, then
+/// whose channel it is.
+///
+/// Channel first so one channel's mentions are a prefix, which is what lets a scan of that
+/// channel's manifest find what it has to take back. The author last for the reason a held
+/// comment's actor is last: a `did:dht:…` carries colons, and the other two are base32.
+pub fn mention_rkey(channel_id: &str, subject: &str, author: &str) -> String {
+    format!("{channel_id}:{subject}:{author}")
+}
+
+/// Split a mention's key back into its channel, the post's subject and the author.
+pub fn parse_mention_rkey(rkey: &str) -> Option<(&str, &str, &str)> {
+    let (channel, rest) = rkey.split_once(':')?;
+    let (subject, author) = rest.split_once(':')?;
+    if channel.is_empty() || subject.is_empty() || !author.starts_with("did:") {
+        return None;
+    }
+    Some((channel, subject, author))
+}
+
+/// The collection recording, by channel, which cached manifest the mention scan last read —
+/// its content hash, so a pass whose `sub/` record has not moved opens nothing.
+pub const MENTION_SCAN_COLLECTION: &str = "mention-scan";
+
+/// The collection holding ONE record, `MENTION_SWEEP_RKEY`: a fingerprint of the whole of
+/// `sub/` as the last complete mention scan found it. What lets a pass with nothing new skip
+/// the scan before working out which channels it reads — that costs a read per person
+/// followed, which a pass on a 30-second cadence must not pay for nothing.
+pub const MENTION_SWEEP_COLLECTION: &str = "mention-sweep";
+
+/// The one key in `MENTION_SWEEP_COLLECTION`.
+pub const MENTION_SWEEP_RKEY: &str = "self";
+
 /// The collection holding comments OTHERS have written on this identity's items — the
 /// signed records the published conversation is folded from.
 ///
@@ -1159,6 +1199,14 @@ mod tests {
                 );
             }
             add(FOLLOW_SEAL_COLLECTION, endorse_rkey("follow", ch));
+            add(MENTION_SCAN_COLLECTION, ch.clone());
+            for h in &hashes {
+                for author in &dids {
+                    let held = mention_rkey(ch, h, author);
+                    add(RECEIPT_COLLECTION, receipt_rkey(MENTION_COLLECTION, &held));
+                    add(MENTION_COLLECTION, held);
+                }
+            }
             add(AUDIENCE_COLLECTION, ch.clone());
             add(MEMBERSHIP_COLLECTION, ch.clone());
             add(JOIN_REQUEST_COLLECTION, ch.clone());
@@ -1174,6 +1222,7 @@ mod tests {
         for id in ["a1".repeat(32), "b2".repeat(32)] {
             add(SEEN_COLLECTION, id);
         }
+        add(MENTION_SWEEP_COLLECTION, MENTION_SWEEP_RKEY.into());
         add(PUBLISHED_COLLECTION, PUBLISHED_SETTINGS_RKEY.into());
         add(PUBLISHED_COLLECTION, "directory".into());
         add(PUBLISHED_COLLECTION, "comments".into());

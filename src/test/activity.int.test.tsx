@@ -245,7 +245,16 @@ describe('integration: the Activity page', () => {
         body: '@me old',
       },
     })
-    pages.push({ items: [mention, lost], total: 2, unread: 2 })
+    // And a POST of hers that names me, which has no record of its own — only where it is.
+    const inPost = item('mention', ALICE, 'hersubject', true, {
+      record: undefined,
+      post: {
+        didDht: ALICE,
+        channelID: theirs.channel.channelID,
+        publishedAt: theirs.item.publishedAt,
+      },
+    })
+    pages.push({ items: [mention, lost, inPost], total: 3, unread: 3 })
     const onOpenEntry = vi.fn()
     const onHandleClick = vi.fn()
     render(
@@ -263,6 +272,15 @@ describe('integration: the Activity page', () => {
     )
     await user.click(screen.getByText('mentioned you · “@me old”'))
     expect(onOpenEntry).toHaveBeenCalledTimes(1)
+    await user.click(
+      screen.getByText('mentioned you in a post · “hello world”'),
+    )
+    await waitFor(() =>
+      expect(onOpenEntry).toHaveBeenLastCalledWith({
+        item: theirs.item,
+        channel: theirs.channel,
+      }),
+    )
     expect(
       onHandleClick,
       'a mention never opens the person who made it',

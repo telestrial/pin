@@ -2230,6 +2230,7 @@ pub fn activity_collections() -> String {
     serde_json::json!([
         pin_derive::ENGAGEMENT_LOG_COLLECTION,
         pin_derive::COMMENT_LOG_COLLECTION,
+        pin_derive::MENTION_COLLECTION,
         pin_derive::RECEIPT_COLLECTION,
         pin_derive::SEEN_COLLECTION,
     ])

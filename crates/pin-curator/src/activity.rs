@@ -12,6 +12,9 @@
 //! list unless it mentions this identity. A reply notifies its immediate parent's author
 //! only, and a post's author is told of the comments on the post itself.
 //!
+//! So is a POST that names it, in a channel it reads — held by `mentions` from the cached
+//! manifests, with the post's coordinates and no signed record of its own.
+//!
 //! A comment that names this identity somewhere other than on its own post or comment is
 //! listed as a `mention`. One on your own post or comment stays a `comment`, being to you
 //! already. Which is which is read off the receipt, which this page reads anyway.
@@ -28,7 +31,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
-use pin_engagement::Endorsement;
+use pin_engagement::{Endorsement, SubjectRef};
 use serde::{Deserialize, Serialize};
 
 use crate::receipts::{held_at, Held, Receipt};
@@ -59,9 +62,13 @@ pub struct ActivityItem {
     pub instance: Option<String>,
     pub unread: bool,
     /// The signed record, for what a row shows of it — a comment's words, a post's
-    /// coordinates. Absent while its bytes have not arrived.
+    /// coordinates. Absent while its bytes have not arrived, and on a mention in a post.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Endorsement>,
+    /// For a mention in a POST: where the post is. The post itself is the record, and it is
+    /// in its channel's manifest rather than here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<SubjectRef>,
 }
 
 /// One page of the list, and the totals across all of it.
@@ -118,6 +125,7 @@ pub async fn activity_page(
         order: String,
         record: Option<Option<Endorsement>>,
     }
+    let in_post = |entry: &Entry| entry.collection == pin_derive::MENTION_COLLECTION;
     let mut ranked = Vec::with_capacity(entries.len());
     for mut entry in entries {
         let key = pin_derive::receipt_rkey(entry.collection, &entry.rkey);
@@ -142,6 +150,8 @@ pub async fn activity_page(
         }
         let (order, record) = match &receipt {
             Some(r) => (r.at.clone(), None),
+            // A mention in a post has no signed record here to order it by.
+            None if in_post(&entry) => (String::new(), Some(None)),
             None => {
                 let record = read(doc, blobs, author_id, &entry).await?;
                 let order = record
@@ -169,6 +179,14 @@ pub async fn activity_page(
     let unread = ranked.iter().filter(|r| r.unread).count();
     let mut items = Vec::new();
     for r in ranked.into_iter().skip(offset).take(limit) {
+        let post = if in_post(&r.entry) {
+            match held_at(doc, blobs, author_id, r.entry.collection, &r.entry.rkey).await? {
+                Held::Bytes(bytes) => serde_json::from_slice(&bytes).ok(),
+                Held::Pending | Held::Absent => None,
+            }
+        } else {
+            None
+        };
         let record = match r.record {
             Some(record) => record,
             None => read(doc, blobs, author_id, &r.entry).await?,
@@ -181,6 +199,7 @@ pub async fn activity_page(
             instance: r.receipt.map(|x| x.instance),
             unread: r.unread,
             record,
+            post,
         });
     }
     Ok(ActivityPage {
@@ -200,6 +219,7 @@ pub async fn activity_page(
 async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<Entry>, String> {
     let gestures = crate::list_rkeys(doc, author_id, pin_derive::ENGAGEMENT_LOG_COLLECTION).await?;
     let comments = crate::list_rkeys(doc, author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
+    let in_posts = crate::list_rkeys(doc, author_id, pin_derive::MENTION_COLLECTION).await?;
 
     // The comments held here that somebody ELSE wrote. A record on one of those is about
     // them, however it came to be held. A comment's id is derived from its author, so no
@@ -242,6 +262,19 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
             actor: actor.to_string(),
             subject: subject.to_string(),
             mention_only: theirs.contains(subject),
+        });
+    }
+    for rkey in &in_posts {
+        let Some((_, subject, author)) = pin_derive::parse_mention_rkey(rkey) else {
+            continue;
+        };
+        out.push(Entry {
+            collection: pin_derive::MENTION_COLLECTION,
+            rkey: rkey.clone(),
+            kind: MENTION.to_string(),
+            actor: author.to_string(),
+            subject: subject.to_string(),
+            mention_only: false,
         });
     }
     Ok(out)
