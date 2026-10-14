@@ -204,6 +204,7 @@ export function Compose({
       submitLabel={editing ? 'Save' : 'Publish'}
       limit={{ unit: 'chars', max: NOTE_CHAR_LIMIT }}
       onSubmit={handleSubmit}
+      mentionTarget={{ channelID: channel.channelID }}
       onCancel={editing?.onCancel}
       startExpanded={!!editing}
       initialBody={editing?.item.summary ?? ''}

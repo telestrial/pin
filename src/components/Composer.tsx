@@ -4,6 +4,10 @@ import { useRef, useState } from 'react'
 import type { Facet } from '../core/types'
 import { buildMentionFacets, type DraftMention } from '../lib/facets'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
+import {
+  type MentionTarget,
+  useMentionAudience,
+} from '../lib/hooks/useMentionAudience'
 import { useMentionBox } from '../lib/hooks/useMentionBox'
 import { useComposeStore } from '../stores/compose'
 import {
@@ -113,6 +117,7 @@ export function Composer({
   initialBody = '',
   initialAttachments,
   initialMentions,
+  mentionTarget,
   startExpanded = false,
   bodyTextClass = 'text-lg',
 }: {
@@ -139,6 +144,8 @@ export function Composer({
   initialBody?: string
   initialAttachments?: () => AttachmentDraft[]
   initialMentions?: () => DraftMention[]
+  /** What is being written into, which decides who may be mentioned in it. */
+  mentionTarget?: MentionTarget
   startExpanded?: boolean
   bodyTextClass?: string
 }) {
@@ -162,11 +169,13 @@ export function Composer({
   // What an `@` does lives in `useMentionBox`, shared by both callers — a mention is only a
   // mention by virtue of the DID underneath it, and two implementations of the anchoring is
   // two chances for one of them to resolve to nobody.
+  const audience = useMentionAudience(mentionTarget)
   const mentionBox = useMentionBox({
     value: body,
     setValue: setBody,
     textarea: textareaRef,
     initial: initialMentions,
+    audience,
   })
 
   const trimmed = body.trim()

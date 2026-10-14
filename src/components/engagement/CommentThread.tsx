@@ -269,6 +269,10 @@ export function CommentThread({
         attachmentCapMessage={`A comment can carry at most ${fileCap} files`}
         bodyTextClass="text-sm"
         onSubmit={submit}
+        mentionTarget={{
+          channelID: item.channelID,
+          publishedAt: item.publishedAt,
+        }}
       />
 
       {comments.length > 0 && (

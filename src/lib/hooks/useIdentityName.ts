@@ -102,6 +102,14 @@ function resolve(
   return p
 }
 
+/** One person's profile outside a render, by the same route and cache a row uses. */
+export function identityProfile(
+  didDht: string,
+): Promise<IdentityProfile | null> {
+  const { client, storedKeyHex } = useAuthStore.getState()
+  return resolve(client, storedKeyHex, didDht)
+}
+
 /** Everything a row needs to render a person, or null until it resolves.
  *
  *  Your own identity never resolves over the network: the profile in settings is the truth,

@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReachablePerson } from '../../core/network'
 import type { DraftMention } from '../facets'
+import { identityProfile } from './useIdentityName'
 import {
   filterMentionCandidates,
   useMentionCandidates,
@@ -49,6 +50,7 @@ export function useMentionBox({
   setValue,
   textarea,
   initial,
+  audience,
 }: {
   value: string
   setValue: (next: string) => void
@@ -57,12 +59,42 @@ export function useMentionBox({
   /** What the box starts with, for editing something that already carries facets — read
    *  once, so a re-render cannot resurrect a mention the author has since deleted. */
   initial?: () => DraftMention[]
+  /** The only people who may be mentioned here, or absent for anyone — see
+   *  `useMentionAudience`. When set they are the whole pool, rather than the reachable
+   *  people narrowed to them: a member of a channel is mentionable there whether or not the
+   *  graph reaches them. */
+  audience?: Set<string> | null
 }): MentionBox {
   const {
     candidates,
     loading,
     ensureLoaded: ensureCandidates,
   } = useMentionCandidates()
+  // The audience as people a picker can show, named as a row names them.
+  const [audiencePeople, setAudiencePeople] = useState<ReachablePerson[]>([])
+  useEffect(() => {
+    if (!audience) return
+    let cancelled = false
+    void Promise.all(
+      [...audience].map(async (did) => {
+        const profile = await identityProfile(did).catch(() => null)
+        return {
+          did,
+          handle: did,
+          username: profile?.username ?? undefined,
+          avatarURL: profile?.avatarURL ?? undefined,
+          distance: 0,
+        } satisfies ReachablePerson
+      }),
+    ).then((people) => {
+      if (!cancelled) setAudiencePeople(people)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [audience])
+  const pool = audience ? audiencePeople : candidates
+
   const [mentions, setMentions] = useState<DraftMention[]>(
     () => initial?.() ?? [],
   )
@@ -108,7 +140,7 @@ export function useMentionBox({
     })
   }
 
-  const filtered = query ? filterMentionCandidates(candidates, query.text) : []
+  const filtered = query ? filterMentionCandidates(pool, query.text) : []
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!query) return false
