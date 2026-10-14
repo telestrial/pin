@@ -252,13 +252,15 @@ async fn own_subjects<N: crate::net::Network>(
     // at one that has never posted, and has to be taken rather than dropped as not ours.
     table.insert(own_did.to_string(), own_did.to_string());
     for owned in &settings.my_channels {
-        // A public or private channel is a subject of its own, because it can be followed —
-        // and a follow names the channel, not any post in it, so its tally sits beside the
-        // posts' in the channel's doc. Those two only: they are the tiers listed in the
-        // author's directory, a private one being followed by its members, and unknown
-        // visibility is neither. Before the manifest check, since a channel with no posts
-        // yet is still one somebody can follow.
-        if matches!(owned.visibility.as_deref(), Some("public" | "private")) {
+        // A channel is a subject of its own, because it can be followed — and a follow
+        // names the channel, not any post in it, so its tally sits beside the posts' in the
+        // channel's doc. Every known tier: a public one by anybody, a private or secret one
+        // by its members. Unknown visibility is none of them. Before the manifest check,
+        // since a channel with no posts yet is still one somebody can follow.
+        if matches!(
+            owned.visibility.as_deref(),
+            Some("public" | "private" | "secret")
+        ) {
             table.insert(owned.channel_id.clone(), owned.channel_id.clone());
         }
         let Some(k) = pin_crypto::channel_key_from_base64(&owned.channel_key) else {
@@ -373,14 +375,11 @@ fn object_id_of(url: &str) -> &str {
         .unwrap_or(url)
 }
 
-/// Whether a withdrawal is a member leaving one of this identity's private channels: a
-/// follow, of a channel it owns that is private, where following and membership are one.
-fn leaves_private_channel(record: &Retraction, settings: &SettingsView) -> bool {
-    record.kind == pin_engagement::KIND_FOLLOW
-        && settings
-            .my_channels
-            .iter()
-            .any(|c| c.channel_id == record.subject && c.visibility.as_deref() == Some("private"))
+/// Whether a withdrawal is a member leaving one of this identity's members-only channels: a
+/// follow, of a channel it owns that is private or secret, where following and membership
+/// are one.
+fn leaves_members_channel(record: &Retraction, settings: &SettingsView) -> bool {
+    record.kind == pin_engagement::KIND_FOLLOW && crate::members_only(settings, &record.subject)
 }
 
 /// A fingerprint of a channel's standing members.
@@ -1342,7 +1341,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                         {
                             retracted.insert(key, record.subject.clone());
                             outcome.retractions_applied += 1;
-                            if leaves_private_channel(&record, &settings) {
+                            if leaves_members_channel(&record, &settings) {
                                 match crate::members::remove(
                                     &ctx.doc,
                                     &ctx.blobs,
@@ -2442,6 +2441,32 @@ mod tests {
             super::head_followers(&settings("secret"), "chan", &follows(7)),
             None
         );
+    }
+
+    #[test]
+    fn withdrawing_a_follow_of_a_members_only_channel_is_leaving_it() {
+        // On Private and Secret alike, following and membership are one, so the follow
+        // going is the seat going. On a public channel it is only an unfollow.
+        let settings = |visibility: &str| -> SettingsView {
+            serde_json::from_value(serde_json::json!({
+                "myChannels": [{ "channelID": "chan", "channelKey": "", "visibility": visibility }],
+            }))
+            .unwrap()
+        };
+        let unfollow =
+            Retraction::sign(&[3u8; 32], pin_engagement::KIND_FOLLOW, "chan", "now").unwrap();
+        assert!(super::leaves_members_channel(
+            &unfollow,
+            &settings("private")
+        ));
+        assert!(super::leaves_members_channel(
+            &unfollow,
+            &settings("secret")
+        ));
+        assert!(!super::leaves_members_channel(
+            &unfollow,
+            &settings("public")
+        ));
     }
 
     use super::*;

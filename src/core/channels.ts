@@ -452,3 +452,10 @@ export function advertisedChannels(
       (c.visibility === 'public' || c.visibility === 'private'),
   )
 }
+
+/** Whether a channel is one only its members read — private or secret — where being let in
+ *  and watching IS following, and its members see each other (John, 2026-10-13). An unknown
+ *  visibility is not: it is the caller's to decide which way unknown should fall. */
+export function isMembersOnly(visibility: string | undefined): boolean {
+  return visibility === 'private' || visibility === 'secret'
+}

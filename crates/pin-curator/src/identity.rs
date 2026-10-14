@@ -304,7 +304,7 @@ async fn reconcile_follows(
     enum Follow<'a> {
         Channel { author: &'a str, channel: &'a str },
         Person(&'a str),
-        Private(PrivateFollow),
+        Member(MemberFollow),
     }
 
     let mut wanted: BTreeMap<String, Follow> = BTreeMap::new();
@@ -328,7 +328,7 @@ async fn reconcile_follows(
     }
     // After the public edges, so a private channel's follow is the sealed one whatever a
     // stale edge says.
-    let (private, unsettled) = match private_follows(ctx, settings).await {
+    let (private, unsettled) = match member_follows(ctx, settings).await {
         Ok((private, unsettled)) => (private, Some(unsettled)),
         // Memberships that will not list say nothing about which follows are private, so
         // nothing is withdrawn on this pass at all.
@@ -337,7 +337,7 @@ async fn reconcile_follows(
     for follow in private {
         wanted.insert(
             pin_derive::endorse_rkey(KIND_FOLLOW, &follow.channel),
-            Follow::Private(follow),
+            Follow::Member(follow),
         );
     }
 
@@ -358,7 +358,7 @@ async fn reconcile_follows(
         if held.contains(rkey) {
             // Held already. A private one still needs its seal, which a pass that stopped
             // between the two writes would have left missing.
-            if let Follow::Private(follow) = follow {
+            if let Follow::Member(follow) = follow {
                 ensure_follow_seal(ctx, rkey, follow).await;
             }
             continue;
@@ -368,7 +368,7 @@ async fn reconcile_follows(
                 Endorsement::sign_channel_follow(&seed, author, channel, now_iso)
             }
             Follow::Person(did) => Endorsement::sign_person_follow(&seed, did, now_iso),
-            Follow::Private(f) => {
+            Follow::Member(f) => {
                 Endorsement::sign_channel_follow(&seed, &f.author, &f.channel, now_iso)
             }
         };
@@ -377,7 +377,7 @@ async fn reconcile_follows(
             continue;
         };
         // The seal before the record, so a private follow is never published in the clear.
-        if let Follow::Private(follow) = follow {
+        if let Follow::Member(follow) = follow {
             if write_follow_seal(ctx, rkey, follow, &record.sig, &bytes)
                 .await
                 .is_err()
@@ -443,32 +443,33 @@ async fn reconcile_follows(
     (written, withdrawn, unsettled_count)
 }
 
-/// A private channel this identity follows: whose channel it is, and the key its follow is
-/// sealed to.
-struct PrivateFollow {
+/// A members-only channel this identity follows: whose channel it is, and the key its follow
+/// is sealed to.
+struct MemberFollow {
     channel: String,
     author: String,
     author_enc_key: [u8; 32],
 }
 
-/// The private channels this identity follows — every one it is seated in and watches —
+/// The members-only channels this identity follows — every one it is seated in and watches —
 /// and the channels whose standing this pass could not settle.
 ///
-/// Private rather than secret is read from the author-signed head of the manifest cached for
-/// it: a private manifest puts its profile there, a secret one does not. A channel with no
-/// cached manifest yet, or one that will not open, is UNSETTLED rather than not followed,
-/// since withdrawing its follow would be leaving it.
-async fn private_follows(
+/// Private and Secret alike: a seat exists only in a members-only channel, and on both a
+/// member's follow is visible to every member (John, 2026-10-13), so being seated and watching
+/// IS following and nothing about the channel has to be read to say so. A membership whose
+/// author's key will not decode is UNSETTLED rather than not followed, since withdrawing its
+/// follow would be leaving it.
+async fn member_follows(
     ctx: &IdentityContext,
     settings: &SettingsView,
-) -> Result<(Vec<PrivateFollow>, std::collections::BTreeSet<String>), String> {
+) -> Result<(Vec<MemberFollow>, std::collections::BTreeSet<String>), String> {
     let mut follows = Vec::new();
     let mut unsettled = std::collections::BTreeSet::new();
     for (channel, membership) in
         crate::membership::memberships(&ctx.doc, &ctx.blobs, ctx.author_id).await?
     {
-        // Not watched is positively not followed: on a private channel, stopping watching
-        // is leaving it.
+        // Not watched is positively not followed: on a members-only channel, stopping
+        // watching is leaving it.
         if !settings
             .subscriptions
             .iter()
@@ -476,56 +477,19 @@ async fn private_follows(
         {
             continue;
         }
-        match is_private(ctx, &channel, &membership).await {
-            Some(true) => {}
-            Some(false) => continue,
-            None => {
-                unsettled.insert(channel);
-                continue;
-            }
-        }
         let Some(author_enc_key) = pin_crypto::b64_decode(&membership.author_enc_key)
             .and_then(|k| <[u8; 32]>::try_from(k).ok())
         else {
             unsettled.insert(channel);
             continue;
         };
-        follows.push(PrivateFollow {
+        follows.push(MemberFollow {
             channel,
             author: membership.author,
             author_enc_key,
         });
     }
     Ok((follows, unsettled))
-}
-
-/// Whether a channel this identity is a member of is private, from its cached manifest's
-/// verified head. `None` when that cannot be read.
-async fn is_private(
-    ctx: &IdentityContext,
-    channel: &str,
-    membership: &crate::membership::Membership,
-) -> Option<bool> {
-    let k = pin_crypto::channel_key_from_base64(&membership.channel_key)?;
-    let raw = read_record(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        crate::SUB_COLLECTION,
-        channel,
-    )
-    .await
-    .ok()??;
-    let blob = String::from_utf8(raw).ok()?;
-    let profile =
-        pin_channel::open_profile(&k, &blob, pin_channel::Signer::Author(&membership.author))
-            .ok()?;
-    // A head with no profile is a secret channel's, which nobody follows.
-    let Some(profile) = profile else {
-        return Some(false);
-    };
-    let profile: serde_json::Value = serde_json::from_str(&profile).ok()?;
-    Some(profile.get("visibility").and_then(|v| v.as_str()) == Some("private"))
 }
 
 /// The sealed form of a private follow, as kept beside it.
@@ -550,7 +514,7 @@ pub(crate) const BOXED_FIELD: &str = "box";
 async fn write_follow_seal(
     ctx: &IdentityContext,
     rkey: &str,
-    follow: &PrivateFollow,
+    follow: &MemberFollow,
     record_sig: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
@@ -603,7 +567,7 @@ async fn follow_seal_of(ctx: &IdentityContext, rkey: &str, record_sig: &str) -> 
 }
 
 /// Make sure a held private follow has a seal naming it.
-async fn ensure_follow_seal(ctx: &IdentityContext, rkey: &str, follow: &PrivateFollow) {
+async fn ensure_follow_seal(ctx: &IdentityContext, rkey: &str, follow: &MemberFollow) {
     let Ok(Some(bytes)) = read_record(
         &ctx.doc,
         &ctx.blobs,
@@ -1747,8 +1711,11 @@ mod tests {
         assert_eq!(directory_endorsements(&me).await, published);
     }
 
+    /// A SECRET CHANNEL'S MEMBER FOLLOWS IT, as a private one's does; one not watched is not
+    /// followed. Secret works like Private inside — membership visible to its members — and
+    /// differs only in not being advertised (John, 2026-10-13).
     #[tokio::test]
-    async fn a_secret_channel_or_one_not_watched_is_not_followed() {
+    async fn a_watched_secret_channel_is_followed_and_an_unwatched_one_is_not() {
         let world = crate::testnet::World::new();
         let me = crate::testnet::Identity::new(&world, 1).await;
         let alice = crate::testnet::Identity::new(&world, 2).await;
@@ -1759,8 +1726,15 @@ mod tests {
         me.set_settings(watching(&[(&secret, &secret_k)], &alice.did))
             .await;
 
-        assert_eq!(reconcile(&me, "2026-10-05T10:00:00.000Z").await, (0, 0));
-        assert!(follow_records(&me).await.is_empty());
+        assert_eq!(reconcile(&me, "2026-10-05T10:00:00.000Z").await, (1, 0));
+        let held = follow_records(&me).await;
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].1.subject, secret);
+        assert_eq!(
+            directory_endorsements(&me).await[0].get("sig"),
+            None,
+            "sealed to the author, as a private follow is"
+        );
     }
 
     #[tokio::test]
@@ -1786,9 +1760,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_private_follow_whose_channel_cannot_be_read_is_kept_rather_than_withdrawn() {
-        // Withdrawing it is leaving: the author takes the seat away when the follow goes. So
-        // a pass that cannot tell whether the channel is private must not act.
+    async fn a_members_follow_does_not_wait_on_reading_the_channel() {
+        // Being seated and watching IS following, so a channel whose manifest is not cached
+        // — never pulled yet, or swept — neither withdraws the follow nor holds it unsettled.
         let world = crate::testnet::World::new();
         let me = crate::testnet::Identity::new(&world, 1).await;
         let alice = crate::testnet::Identity::new(&world, 2).await;
@@ -1801,6 +1775,40 @@ mod tests {
         crate::delete_record(&me.doc, me.author_id, crate::SUB_COLLECTION, &channel)
             .await
             .unwrap();
+        assert_eq!(
+            reconcile_with_unsettled(&me, "2026-10-05T11:00:00.000Z").await,
+            (0, 0, 0)
+        );
+        assert_eq!(follow_records(&me).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_follow_whose_author_key_will_not_read_is_kept_rather_than_withdrawn() {
+        // Withdrawing it is leaving: the author takes the seat away when the follow goes. So
+        // a membership this pass cannot seal a follow for must not lose the one it has.
+        let world = crate::testnet::World::new();
+        let me = crate::testnet::Identity::new(&world, 1).await;
+        let alice = crate::testnet::Identity::new(&world, 2).await;
+        let k = alice.channel_key();
+        let channel = member_of(&me, &alice, &k, "private").await;
+        me.set_settings(watching(&[(&channel, &k)], &alice.did))
+            .await;
+        reconcile(&me, "2026-10-05T10:00:00.000Z").await;
+
+        crate::membership::join(
+            &me.doc,
+            me.author_id,
+            &channel,
+            &crate::membership::Membership {
+                channel_key: pin_crypto::channel_key_to_base64(&k),
+                author: alice.did.clone(),
+                author_enc_key: "not a key".into(),
+                leaf: 0,
+                seat_id: "seat".into(),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             reconcile_with_unsettled(&me, "2026-10-05T11:00:00.000Z").await,
             (0, 0, 1),

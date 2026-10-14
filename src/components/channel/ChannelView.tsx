@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { content_key_collection } from '../../../crates/pin-core/pkg/pin_core.js'
-import { buildSubscribeURL } from '../../core/channels'
+import { buildSubscribeURL, isMembersOnly } from '../../core/channels'
 import {
   contributingChannelOf,
   entriesForChannel,
@@ -286,9 +286,10 @@ export function ChannelView({
     profileOnly ? watchKey : undefined,
     author,
   )
-  // Who follows a private channel you can read — as a member, or as its author: the list
-  // its author published for its members, checked here before it is shown.
-  const readsPrivate = manifest?.visibility === 'private' && !profileOnly
+  // Who follows a members-only channel you can read — as a member, or as its author: the
+  // list its author published for its members, checked here before it is shown. Private and
+  // Secret alike: on both, membership is visible to the members.
+  const readsPrivate = isMembersOnly(manifest?.visibility) && !profileOnly
   const audit = useFollowerAudit(
     channelID,
     readsPrivate ? (owned?.channelKey ?? watchKey) : undefined,
@@ -631,7 +632,7 @@ export function ChannelView({
                                 channelKey={watchKey}
                                 channelName={channelName}
                                 manifest={manifest ?? undefined}
-                                member={manifest?.visibility === 'private'}
+                                member={isMembersOnly(manifest?.visibility)}
                               />
                             )}
                           {((isPublic && manifest?.authorDidDht) ||

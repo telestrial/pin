@@ -2078,6 +2078,53 @@ mod visibility {
         );
     }
 
+    /// A SECRET CHANNEL COUNTS ITS MEMBERS' FOLLOWS, AND PUBLISHES WHO FOLLOWS FOR THEM.
+    ///
+    /// Secret works like Private inside (John, 2026-10-13): a member's follow is counted, and
+    /// the signed set is published under the channel's content key so every member sees the
+    /// others. A follow from somebody not seated is not from its audience.
+    #[tokio::test]
+    async fn a_secret_channel_counts_its_members_follows_and_publishes_them() {
+        let world = World::new();
+        let alice = Identity::new(&world, 1).await;
+        let bob = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        alice
+            .publishing_as(serde_json::json!({}), 1, "secret")
+            .await;
+        seat(&alice, &bob).await;
+
+        let ctx = alice.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        for who in [&bob, &carol] {
+            let record = follow_of(&alice, who, "2026-10-05T00:00:01.000Z");
+            assert!(handler.accept_knock(&pin_rpc::hey_request(
+                &serde_json::to_value(&record).expect("encode")
+            )));
+        }
+        crate::engagement_once(
+            &ctx,
+            &alice.did,
+            "2026-10-05T00:00:02.000Z".to_string(),
+            false,
+            false,
+        )
+        .await
+        .expect("engagement pass");
+        assert_eq!(channel_follows(&alice).await, Some(1), "only bob is seated");
+        let set = channel_tally(&alice, &pin_crypto::channel_id(&alice.channel_key()))
+            .await
+            .unwrap()
+            .kinds[pin_engagement::KIND_FOLLOW]
+            .records
+            .clone()
+            .expect("published for its members to see each other");
+        assert_eq!(
+            set.iter().map(|r| r.actor.as_str()).collect::<Vec<_>>(),
+            vec![bob.did.as_str()]
+        );
+    }
+
     /// A MEMBER-TREE POINTER JUST SIGNED IS READ BACK, AND THE LOG SAYS WHAT CAME BACK.
     ///
     /// A new member waits on this pointer and nothing else, and the one live failure seen

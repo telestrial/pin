@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildSubscribeURL,
+  isMembersOnly,
   parsePinAddress,
   parseSubscribeURL,
   removeRepostFromChannel,
@@ -163,5 +164,14 @@ describe('reposting through the wasm transforms', () => {
       repostedAt: '2026-08-02T10:00:00.000Z',
     })
     expect(after.items).toEqual([])
+  })
+})
+
+describe('isMembersOnly', () => {
+  it('is private and secret alike, and nothing else', () => {
+    expect(isMembersOnly('private')).toBe(true)
+    expect(isMembersOnly('secret')).toBe(true)
+    expect(isMembersOnly('public')).toBe(false)
+    expect(isMembersOnly(undefined)).toBe(false)
   })
 })

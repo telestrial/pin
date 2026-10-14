@@ -101,23 +101,30 @@ describe('integration: the sidebar lists what reaches you', () => {
     expect(marks[0].closest('li')).toHaveTextContent('Watched')
   })
 
-  it('marks a private channel this identity reads as followed, not watched', async () => {
-    // Reading a private channel means being let in, and a member who watches it is its
-    // follower — a follow that is never an edge in the directory, because that would
-    // publish who belongs to it. So no edge, and still no Watching mark.
-    signedInWith([sub('c-private', 'Back room'), sub('c-watched', 'Watched')])
+  it('marks a members-only channel this identity reads as followed, not watched', async () => {
+    // Reading a private or secret channel means being let in, and a member who watches it
+    // is its follower — a follow that is never an edge in the directory, because that
+    // would publish who belongs to it. So no edge, and still no Watching mark.
+    signedInWith([
+      sub('c-private', 'Back room'),
+      sub('c-secret', 'Cellar'),
+      sub('c-watched', 'Watched'),
+    ])
+    const members = (name: string, visibility: 'private' | 'secret') =>
+      ({
+        version: 1,
+        name,
+        description: '',
+        authorPubkey: 'ed25519:aa',
+        authorDidDht: THEM,
+        publishedAt: '2026-10-07T00:00:00.000Z',
+        visibility,
+        items: [],
+      }) as ChannelManifest
     useFeedStore.setState({
       manifests: {
-        'c-private': {
-          version: 1,
-          name: 'Back room',
-          description: '',
-          authorPubkey: 'ed25519:aa',
-          authorDidDht: THEM,
-          publishedAt: '2026-10-07T00:00:00.000Z',
-          visibility: 'private',
-          items: [],
-        } as ChannelManifest,
+        'c-private': members('Back room', 'private'),
+        'c-secret': members('Cellar', 'secret'),
       },
     })
 

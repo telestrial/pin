@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isMembersOnly } from '../../core/channels'
 import { channelKeyFromBase64 } from '../../core/crypto'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
@@ -71,11 +72,7 @@ export function useMentionAudience(target?: MentionTarget): Set<string> | null {
         const key = readChannels().find(
           (c) => c.channelID === channelID,
         )?.channelKey
-        if (
-          (visibility === 'private' || visibility === 'secret') &&
-          author &&
-          key
-        ) {
+        if (isMembersOnly(visibility) && author && key) {
           const audit = await auditFollowers(
             channelKeyFromBase64(key),
             author,
