@@ -1,0 +1,301 @@
+//! Who this identity has muted and blocked.
+//!
+//! A mute hides a person, or one of their channels, from this identity's own view. A block
+//! is a person muted and also left out of what this identity's channels publish, with
+//! nothing they do while it stands taken in. Both are private: only this identity's own
+//! Curator acts on them, so publishing either list would buy nothing and make a
+//! surveillance surface of it. They live in the doc, which syncs to this identity's other
+//! instances and is mirrored to Sia whole, and never in the directory.
+//!
+//! One record per person or channel rather than one list, because the doc keeps one value
+//! per key: a block made on the phone and a mute made on the desktop at the same moment
+//! would otherwise lose one of the two.
+//!
+//! WHAT A RECORD SAYS IS ITS PRESENCE. The value carries only when it was made, so an
+//! entry whose bytes have not arrived, or will not read, still counts — a block that came
+//! undone because its value was unreadable would let in everything it was keeping out.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use iroh_blobs::api::Store;
+use iroh_docs::{api::Doc, AuthorId};
+use serde::{Deserialize, Serialize};
+
+use crate::receipts::{held_at, Held};
+
+/// When a mute or block was made.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+struct Made {
+    at: String,
+}
+
+/// Everything muted and blocked, as this instance's doc holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moderation {
+    /// Blocked people, did to when the block was made. `None` when the record's value has
+    /// not arrived or will not read: still blocked, at a time this instance cannot see.
+    pub blocked: BTreeMap<String, Option<String>>,
+    pub muted_people: BTreeSet<String>,
+    pub muted_channels: BTreeSet<String>,
+}
+
+/// Block `did`, as of `at`. Answers whether anything was written.
+///
+/// A block already standing is left as it is, because when it was made is the line between
+/// what an unblock restores and what was dropped while it stood: blocking again must not
+/// move that line forward and quietly lose what came before it.
+pub async fn block(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    did: &str,
+    at: &str,
+) -> Result<bool, String> {
+    person(did)?;
+    make(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, did, at).await
+}
+
+/// Lift the block on `did`.
+pub async fn unblock(doc: &Doc, author_id: AuthorId, did: &str) -> Result<(), String> {
+    person(did)?;
+    crate::delete_record(doc, author_id, pin_derive::BLOCK_COLLECTION, did).await
+}
+
+/// Mute `did`, as of `at`. Answers whether anything was written.
+pub async fn mute_person(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    did: &str,
+    at: &str,
+) -> Result<bool, String> {
+    person(did)?;
+    make(
+        doc,
+        blobs,
+        author_id,
+        pin_derive::MUTE_PERSON_COLLECTION,
+        did,
+        at,
+    )
+    .await
+}
+
+/// Unmute `did`.
+pub async fn unmute_person(doc: &Doc, author_id: AuthorId, did: &str) -> Result<(), String> {
+    person(did)?;
+    crate::delete_record(doc, author_id, pin_derive::MUTE_PERSON_COLLECTION, did).await
+}
+
+/// Mute the channel `channel_id`, as of `at`. Answers whether anything was written.
+pub async fn mute_channel(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    channel_id: &str,
+    at: &str,
+) -> Result<bool, String> {
+    channel(channel_id)?;
+    make(
+        doc,
+        blobs,
+        author_id,
+        pin_derive::MUTE_CHANNEL_COLLECTION,
+        channel_id,
+        at,
+    )
+    .await
+}
+
+/// Unmute the channel `channel_id`.
+pub async fn unmute_channel(
+    doc: &Doc,
+    author_id: AuthorId,
+    channel_id: &str,
+) -> Result<(), String> {
+    channel(channel_id)?;
+    crate::delete_record(
+        doc,
+        author_id,
+        pin_derive::MUTE_CHANNEL_COLLECTION,
+        channel_id,
+    )
+    .await
+}
+
+/// Everything muted and blocked.
+pub async fn read_moderation(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+) -> Result<Moderation, String> {
+    let mut out = Moderation::default();
+    for did in crate::list_rkeys(doc, author_id, pin_derive::BLOCK_COLLECTION).await? {
+        let at = match held_at(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, &did).await? {
+            Held::Bytes(bytes) => serde_json::from_slice::<Made>(&bytes).ok().map(|m| m.at),
+            Held::Absent | Held::Pending => None,
+        };
+        out.blocked.insert(did, at);
+    }
+    out.muted_people = crate::list_rkeys(doc, author_id, pin_derive::MUTE_PERSON_COLLECTION)
+        .await?
+        .into_iter()
+        .collect();
+    out.muted_channels = crate::list_rkeys(doc, author_id, pin_derive::MUTE_CHANNEL_COLLECTION)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(out)
+}
+
+/// Write a mute or block record unless one stands at `rkey` already.
+async fn make(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    collection: &str,
+    rkey: &str,
+    at: &str,
+) -> Result<bool, String> {
+    if !matches!(
+        held_at(doc, blobs, author_id, collection, rkey).await?,
+        Held::Absent
+    ) {
+        return Ok(false);
+    }
+    let value = serde_json::to_vec(&Made { at: at.to_string() })
+        .map_err(|e| format!("encode {collection}: {e}"))?;
+    crate::write_record(doc, author_id, collection, rkey, value).await?;
+    Ok(true)
+}
+
+/// A did:dht, refused otherwise: it is a record key, and a key that could carry a
+/// separator, or be cut short, could land on or under somebody else's.
+fn person(did: &str) -> Result<(), String> {
+    let id = did
+        .strip_prefix("did:dht:")
+        .ok_or_else(|| format!("not a did:dht: {did}"))?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("not a did:dht: {did}"));
+    }
+    Ok(())
+}
+
+/// A channelID, for the same reason.
+fn channel(channel_id: &str) -> Result<(), String> {
+    if channel_id.is_empty() || !channel_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("not a channelID: {channel_id}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testnet::{Identity, World};
+
+    const ALICE: &str = "did:dht:alicealicealicealicealicealicealicealicealicealic";
+    const BOB: &str = "did:dht:bobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbob";
+    const CHANNEL: &str = "chanchanchanchan";
+    const EARLY: &str = "2026-10-14T10:00:00.000Z";
+    const LATE: &str = "2026-10-14T11:00:00.000Z";
+
+    async fn read(who: &Identity) -> Moderation {
+        read_moderation(&who.doc, &who.blobs, who.author_id)
+            .await
+            .expect("read")
+    }
+
+    /// EACH LIST HOLDS WHAT WAS PUT IN IT AND LETS GO OF WHAT WAS TAKEN OUT.
+    #[tokio::test]
+    async fn mutes_and_blocks_come_and_go() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        assert_eq!(read(&john).await, Moderation::default(), "nothing yet");
+
+        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
+        assert!(block(doc, blobs, me, ALICE, EARLY).await.expect("block"));
+        assert!(mute_person(doc, blobs, me, BOB, EARLY).await.expect("mute"));
+        assert!(mute_channel(doc, blobs, me, CHANNEL, EARLY)
+            .await
+            .expect("mute channel"));
+        let held = read(&john).await;
+        assert_eq!(
+            held.blocked,
+            BTreeMap::from([(ALICE.to_string(), Some(EARLY.to_string()))])
+        );
+        assert_eq!(held.muted_people, BTreeSet::from([BOB.to_string()]));
+        assert_eq!(held.muted_channels, BTreeSet::from([CHANNEL.to_string()]));
+
+        unblock(doc, me, ALICE).await.expect("unblock");
+        unmute_person(doc, me, BOB).await.expect("unmute");
+        unmute_channel(doc, me, CHANNEL)
+            .await
+            .expect("unmute channel");
+        assert_eq!(read(&john).await, Moderation::default(), "all lifted");
+    }
+
+    /// BLOCKING AGAIN KEEPS WHEN THE BLOCK WAS FIRST MADE.
+    ///
+    /// That moment decides what an unblock brings back, so a second press must not move it.
+    #[tokio::test]
+    async fn blocking_again_keeps_the_first_moment() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
+        assert!(block(doc, blobs, me, ALICE, EARLY).await.expect("block"));
+        assert!(!block(doc, blobs, me, ALICE, LATE).await.expect("again"));
+        assert_eq!(read(&john).await.blocked[ALICE], Some(EARLY.to_string()));
+    }
+
+    /// A BLOCK WHOSE BYTES HAVE NOT ARRIVED STILL STANDS.
+    ///
+    /// Another instance's block syncs its entry ahead of its content. Reading that as no
+    /// block would let in everything it keeps out until the bytes turned up.
+    #[tokio::test]
+    async fn a_block_with_no_bytes_still_stands() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        john.doc
+            .set_hash(
+                john.author_id,
+                pin_derive::record_key(pin_derive::BLOCK_COLLECTION, ALICE),
+                iroh_blobs::Hash::new(b"a block another instance never sent"),
+                32,
+            )
+            .await
+            .expect("an entry with no content");
+        assert_eq!(
+            read(&john).await.blocked,
+            BTreeMap::from([(ALICE.to_string(), None)])
+        );
+        assert!(
+            !block(&john.doc, &john.blobs, john.author_id, ALICE, LATE)
+                .await
+                .expect("block"),
+            "a pending block is not overwritten with a later moment",
+        );
+    }
+
+    /// ONLY A WELL-FORMED KEY IS WRITTEN.
+    #[tokio::test]
+    async fn a_malformed_key_is_refused() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
+        for bad in ["", "did:dht:", "did:web:x", "did:dht:a/b", "alice"] {
+            assert!(block(doc, blobs, me, bad, EARLY).await.is_err(), "{bad}");
+            assert!(
+                mute_person(doc, blobs, me, bad, EARLY).await.is_err(),
+                "{bad}"
+            );
+        }
+        for bad in ["", "a/b", "a:b"] {
+            assert!(
+                mute_channel(doc, blobs, me, bad, EARLY).await.is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(read(&john).await, Moderation::default());
+    }
+}

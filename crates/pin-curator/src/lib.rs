@@ -83,6 +83,7 @@ mod keepalive;
 pub mod members;
 pub mod membership;
 mod mentions;
+pub mod moderation;
 pub mod net;
 mod reading;
 mod receipts;

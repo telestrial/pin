@@ -518,6 +518,16 @@ pub fn receipt_rkey(collection: &str, rkey: &str) -> String {
 /// losing one only shows something again.
 pub const SEEN_COLLECTION: &str = "seen";
 
+/// The people this identity has blocked, one record per did:dht, holding when the block
+/// was made. Private, and never published: see `pin_curator::moderation`.
+pub const BLOCK_COLLECTION: &str = "block";
+
+/// The people this identity has muted, one record per did:dht.
+pub const MUTE_PERSON_COLLECTION: &str = "mute-person";
+
+/// The channels this identity has muted, one record per channelID.
+pub const MUTE_CHANNEL_COLLECTION: &str = "mute-channel";
+
 /// Where this identity's own follow tally lives in its main doc — the count of people who
 /// follow it as a PERSON, one record.
 ///
@@ -1236,6 +1246,13 @@ mod tests {
         // Node ids: fixed-length hex, as `EndpointId` displays.
         for id in ["a1".repeat(32), "b2".repeat(32)] {
             add(SEEN_COLLECTION, id);
+        }
+        for did in &dids {
+            add(BLOCK_COLLECTION, did.clone());
+            add(MUTE_PERSON_COLLECTION, did.clone());
+        }
+        for ch in &channels {
+            add(MUTE_CHANNEL_COLLECTION, ch.clone());
         }
         add(MENTION_SWEEP_COLLECTION, MENTION_SWEEP_RKEY.into());
         add(PUBLISHED_COLLECTION, PUBLISHED_SETTINGS_RKEY.into());
