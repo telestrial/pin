@@ -1526,8 +1526,11 @@ pub async fn curator_start_engagement(
                             o.mentions.skipped
                         );
                     }
+                    // From somebody blocked, in every lane: proof in the log that a block holds.
+                    let held_back = o.held_back + c.held_back + o.mentions.held_back;
                     if o.added > 0
                         || o.withdrawn > 0
+                        || held_back > 0
                         || o.unreachable > 0
                         || o.rejected > 0
                         || knocks > 0
@@ -1545,11 +1548,11 @@ pub async fn curator_start_engagement(
                         || !o.problems.is_empty()
                     {
                         log::info!(
-                            "curator engagement: reached {} unreachable {} added {} withdrawn {} folded {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
+                            "curator engagement: reached {} unreachable {} added {} withdrawn {} folded {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
                             o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.tallies,
                             o.cleared, o.rejected, o.not_ours, o.published,
                             o.publish_failed, o.members_published, o.members_failed,
-                            o.invitations, o.requests, o.denials, o.members_left,
+                            o.invitations, o.requests, o.denials, o.members_left, held_back,
                             o.knocked, o.knocks_rejected,
                             o.knocks_not_ours, o.stale_knocks, o.knocks_refused,
                             o.retractions_applied,

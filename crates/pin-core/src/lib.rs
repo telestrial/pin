@@ -779,6 +779,7 @@ pub async fn start_engagement_loop(
                         "unreachable": o.unreachable,
                         "added": o.added,
                         "withdrawn": o.withdrawn,
+                        "heldBack": o.held_back + o.comments.held_back + o.mentions.held_back,
                         "knocked": o.knocked,
                         "knocksRejected": o.knocks_rejected,
                         "knocksNotOurs": o.knocks_not_ours,

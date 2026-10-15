@@ -77,6 +77,9 @@ pub struct CommentsOutcome {
     pub unreachable: usize,
     /// Comments removed because the actor who wrote them no longer publishes them.
     pub withdrawn: usize,
+    /// Comments from somebody this identity has blocked, not taken in. Local only, like
+    /// `withheld`.
+    pub held_back: usize,
     /// Subjects whose conversation was republished.
     pub published: usize,
     /// Comments held but left out of what was published, the subject having more than one
@@ -839,6 +842,7 @@ pub async fn take_in<N: crate::net::Network>(
     subjects: &SubjectTable,
     knocks: Vec<serde_json::Value>,
     at: &BTreeMap<String, CommentsAt>,
+    blocked: &BTreeSet<String>,
     keys: &[[u8; 32]],
     now_iso: &str,
 ) -> (CommentsOutcome, BTreeSet<String>, BTreeSet<String>) {
@@ -974,6 +978,12 @@ pub async fn take_in<N: crate::net::Network>(
     }
 
     for (rkey, record) in &found {
+        // As in the gesture lane: nothing from a blocked person is taken in, and what was
+        // read from them still decides above whether a held comment has been taken down.
+        if blocked.contains(&record.actor) {
+            outcome.held_back += 1;
+            continue;
+        }
         let ours = subjects.contains_key(&record.subject) && !theirs.contains(&record.subject);
         let receipt = crate::receipts::Receipt {
             instance: ctx.instance_id.clone(),

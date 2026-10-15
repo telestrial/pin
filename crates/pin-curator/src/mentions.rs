@@ -48,6 +48,8 @@ pub struct MentionsOutcome {
     /// Pointers settled without holding anything: the post does not name us, or its channel
     /// is not one this identity can read.
     pub dismissed: usize,
+    /// Pointers naming a post by somebody this identity has blocked, dropped unread.
+    pub held_back: usize,
 }
 
 /// The scan mark's prefix, so a change to what a scan reads can make every channel be read
@@ -335,6 +337,7 @@ pub(crate) async fn take_pointers<N: crate::net::Network>(
     settings: &SettingsView,
     own_did: &str,
     knocks: &[serde_json::Value],
+    blocked: &BTreeSet<String>,
     crawl: bool,
     now_iso: &str,
     outcome: &mut MentionsOutcome,
@@ -354,6 +357,14 @@ pub(crate) async fn take_pointers<N: crate::net::Network>(
             || !post.did_dht.starts_with("did:")
             || post.channel_id.is_empty()
         {
+            continue;
+        }
+        // Dropped before anything is written or fetched, which makes a blocked person's
+        // pointers cost nothing. The author named here is not yet checked — the post is what
+        // would check it — so this cannot stop somebody pointing at a post under another
+        // identity's name, only make one that names a blocked author free.
+        if blocked.contains(&post.did_dht) {
+            outcome.held_back += 1;
             continue;
         }
         let subject = pin_crypto::engagement_subject(&post.channel_id, at);

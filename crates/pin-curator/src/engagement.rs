@@ -113,6 +113,9 @@ pub struct EngagementOutcome {
     pub added: usize,
     /// Records withdrawn — gone from an actor's directory that we DID read.
     pub withdrawn: usize,
+    /// Records from somebody this identity has blocked, not taken in. A local diagnostic,
+    /// published nowhere, for the same reason as `CommentsOutcome::withheld`.
+    pub held_back: usize,
     /// Subjects re-folded this pass, whether or not their tally then moved. The work a pass
     /// did, where `tallies` is what it changed: a fold-only pass folds what moved, and a
     /// crawling pass folds everything this identity holds a record for.
@@ -1429,6 +1432,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         &intake,
         comment_knocks,
         &comments_at,
+        &blocked,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
         &now_iso,
     )
@@ -1479,6 +1483,14 @@ pub async fn engagement_once<N: crate::net::Network>(
         mention: false,
     };
     for (rkey, record) in &found {
+        // Nothing a blocked person does is taken in while the block stands, so an unblock
+        // brings back what was held when it was made and nothing from after. Here rather
+        // than where records are gathered: what was read from them still stands in `found`,
+        // so a record they have since taken down is withdrawn above like anybody's.
+        if blocked.contains(&record.actor) {
+            outcome.held_back += 1;
+            continue;
+        }
         let bytes = serde_json::to_vec(record).map_err(|e| format!("encode record: {e}"))?;
         // Compared before writing, inside `hold`: a pass that found the same records must
         // not rewrite them, because every write here is a change announced to every
@@ -1890,6 +1902,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         &settings,
         own_did,
         &mention_knocks,
+        &blocked,
         crawl,
         &now_iso,
         &mut outcome.mentions,

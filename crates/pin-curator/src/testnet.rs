@@ -2501,6 +2501,176 @@ mod visibility {
         );
     }
 
+    /// WHILE A BLOCK STANDS NOTHING ITS PERSON ADDS IS TAKEN IN, BUT WHAT THEY TAKE BACK IS.
+    ///
+    /// Alice likes john's post, and he blocks her. Her comment, her follow and a pointer at a
+    /// post of hers are then dropped unwritten — so an unblock brings back what was held when
+    /// the block was made and nothing from after. Her withdrawal of the like does land: it
+    /// only shrinks what an unblock would bring back, and ignoring it would return a like she
+    /// had taken back.
+    #[tokio::test]
+    async fn a_block_drops_what_its_person_adds_and_keeps_what_they_withdraw() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let alice_seed = pin_derive::did_dht_seed(&alice.app_key);
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        let knock = |value: serde_json::Value| {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        let pass = |at: &'static str| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        let held = |collection: &'static str| {
+            let john = &john;
+            let alice = alice.did.clone();
+            async move {
+                crate::list_rkeys(&john.doc, john.author_id, collection)
+                    .await
+                    .expect("list")
+                    .into_iter()
+                    .filter(|k| k.contains(alice.as_str()))
+                    .count()
+            }
+        };
+        let likes = || {
+            let (ctx, john, subject) = (&ctx, &john, &subject);
+            async move {
+                let channel_id = pin_crypto::channel_id(&john.channel_key());
+                let channel_doc = crate::engagement::open_channel_doc(ctx, &channel_id)
+                    .await
+                    .expect("channel doc");
+                let k = john.channel_key();
+                let sealing = crate::doc_sealing(pin_channel::author_sealing(&john.app_key, &k));
+                crate::engagement::read_tally(ctx, &channel_doc, &sealing, subject)
+                    .await
+                    .and_then(|t| t.kinds.get(pin_engagement::KIND_LIKE).map(|k| k.count))
+                    .unwrap_or(0)
+            }
+        };
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign(
+                    &alice_seed,
+                    pin_engagement::KIND_LIKE,
+                    &subject,
+                    "version-1",
+                    "2026-09-12T00:00:01.000Z",
+                    None,
+                )
+                .expect("sign like"),
+            )
+            .unwrap(),
+        );
+        pass("2026-09-12T00:00:02.000Z").await;
+        assert_eq!(held(pin_derive::ENGAGEMENT_LOG_COLLECTION).await, 1);
+
+        crate::moderation::block(
+            &john.doc,
+            &john.blobs,
+            john.author_id,
+            &alice.did,
+            "2026-09-12T00:00:03.000Z",
+        )
+        .await
+        .expect("block");
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign_comment(
+                    &alice_seed,
+                    &subject,
+                    "version-1",
+                    "2026-09-12T00:00:04.000Z",
+                    None,
+                    "a remark",
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .expect("sign comment"),
+            )
+            .unwrap(),
+        );
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign_person_follow(
+                    &alice_seed,
+                    &john.did,
+                    "2026-09-12T00:00:04.000Z",
+                )
+                .expect("sign follow"),
+            )
+            .unwrap(),
+        );
+        knock(crate::mentions::pointer_knock(
+            &pin_engagement::SubjectRef {
+                did_dht: alice.did.clone(),
+                channel_id: pin_crypto::channel_id(&alice.channel_key()),
+                published_at: Some("2026-09-12T00:00:04.000Z".to_string()),
+                attachment: None,
+            },
+        ));
+        let during = pass("2026-09-12T00:00:05.000Z").await;
+        assert_eq!(during.held_back, 1, "her follow");
+        assert_eq!(during.comments.held_back, 1, "her comment");
+        assert_eq!(during.mentions.held_back, 1, "her pointer");
+        assert_eq!(
+            held(pin_derive::ENGAGEMENT_LOG_COLLECTION).await,
+            1,
+            "only the like from before the block"
+        );
+        assert_eq!(held(pin_derive::COMMENT_LOG_COLLECTION).await, 0);
+        assert!(
+            crate::list_rkeys(
+                &john.doc,
+                john.author_id,
+                pin_derive::MENTION_PENDING_COLLECTION
+            )
+            .await
+            .expect("list")
+            .is_empty(),
+            "the pointer is not even parked"
+        );
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Retraction::sign(
+                    &alice_seed,
+                    pin_engagement::KIND_LIKE,
+                    &subject,
+                    "2026-09-12T00:00:06.000Z",
+                )
+                .expect("sign withdrawal"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            pass("2026-09-12T00:00:07.000Z").await.retractions_applied,
+            1,
+            "her withdrawal lands through the block"
+        );
+        assert_eq!(held(pin_derive::ENGAGEMENT_LOG_COLLECTION).await, 0);
+
+        crate::moderation::unblock(&john.doc, john.author_id, &alice.did)
+            .await
+            .expect("unblock");
+        pass("2026-09-12T00:00:08.000Z").await;
+        assert_eq!(likes().await, 0, "the like she took back stays gone");
+        assert_eq!(held(pin_derive::COMMENT_LOG_COLLECTION).await, 0);
+        assert_eq!(held(pin_derive::ENGAGEMENT_LOG_COLLECTION).await, 0);
+    }
+
     /// A RECORD SOMEBODY ELSE MADE IS STAMPED ONCE, WHEN AND WHERE IT WAS FIRST HELD.
     ///
     /// Both lanes, because both decide what Activity will show: a like and a comment knocked
