@@ -382,6 +382,46 @@ fn leaves_members_channel(record: &Retraction, settings: &SettingsView) -> bool 
     record.kind == pin_engagement::KIND_FOLLOW && crate::members_only(settings, &record.subject)
 }
 
+/// Who this identity has blocked, whose records no count it publishes may include.
+///
+/// Never itself: a count without its own author's records would say this identity was not
+/// keeping its own posts.
+async fn blocked_actors<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    own_did: &str,
+) -> Result<BTreeSet<String>, String> {
+    let held = crate::moderation::read_moderation(&ctx.doc, &ctx.blobs, ctx.author_id).await?;
+    Ok(held
+        .blocked
+        .into_keys()
+        .filter(|did| did != own_did)
+        .collect())
+}
+
+/// A fingerprint of the block list. Nobody blocked has the same one as no mark at all, so
+/// an identity that has never blocked anybody neither re-folds nor writes a mark for it.
+fn blocked_fingerprint(blocked: &BTreeSet<String>) -> Option<String> {
+    if blocked.is_empty() {
+        return None;
+    }
+    let joined: Vec<&str> = blocked.iter().map(String::as_str).collect();
+    Some(pin_crypto::content_hash(joined.join("\n").as_bytes()))
+}
+
+/// The block-list fingerprint the counts were last folded under.
+async fn read_block_mark<N: crate::net::Network>(ctx: &EngagementContext<N>) -> Option<String> {
+    let raw = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::BLOCK_MARK_COLLECTION,
+        pin_derive::BLOCK_MARK_RKEY,
+    )
+    .await
+    .ok()??;
+    String::from_utf8(raw).ok().filter(|s| !s.is_empty())
+}
+
 /// A fingerprint of a channel's standing members.
 fn audience_fingerprint(members: &BTreeSet<String>) -> String {
     let joined: Vec<&str> = members.iter().map(String::as_str).collect();
@@ -463,6 +503,7 @@ async fn fold_person<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
     log_rkeys: &[String],
     own_did: &str,
+    blocked: &BTreeSet<String>,
     reached: &BTreeSet<String>,
     now_iso: &str,
     outcome: &mut EngagementOutcome,
@@ -470,7 +511,7 @@ async fn fold_person<N: crate::net::Network>(
     let follows: Vec<Endorsement> = log_records_for(ctx, log_rkeys, own_did)
         .await
         .into_iter()
-        .filter(|r| r.kind == pin_engagement::KIND_FOLLOW)
+        .filter(|r| r.kind == pin_engagement::KIND_FOLLOW && !blocked.contains(&r.actor))
         .collect();
     let held = read_person_tally(&ctx.doc, &ctx.blobs, ctx.author_id).await;
     if follows.is_empty() {
@@ -1074,6 +1115,9 @@ pub async fn engagement_once<N: crate::net::Network>(
     let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
     let subjects = own_subjects(ctx, &settings, own_did).await?;
     let intake = with_own_comments(ctx, &subjects, own_did).await;
+    // A list that will not read fails the pass, leaving every count as it was published:
+    // folding without it would put back somebody this identity has blocked.
+    let blocked = blocked_actors(ctx, own_did).await?;
     let mut outcome = EngagementOutcome::default();
     let unread = if newcomers && !crawl {
         unread_follows(ctx, &settings).await
@@ -1535,11 +1579,29 @@ pub async fn engagement_once<N: crate::net::Network>(
         audiences.insert(owned.channel_id.clone(), audience);
     }
 
+    // A block made or lifted: like a roster change, it moves counts without moving a
+    // record, and here in every channel at once and in the person tally too.
+    let block_fingerprint = blocked_fingerprint(&blocked);
+    let blocks_moved = read_block_mark(ctx).await != block_fingerprint;
+    if blocks_moved {
+        touched.extend(subjects.keys().cloned());
+        touched.insert(own_did.to_string());
+    }
+
     // Republish every tally that moved.
     for subject in &touched {
         if subject == own_did {
             outcome.folded += 1;
-            fold_person(ctx, &log_rkeys, own_did, &reached, &now_iso, &mut outcome).await?;
+            fold_person(
+                ctx,
+                &log_rkeys,
+                own_did,
+                &blocked,
+                &reached,
+                &now_iso,
+                &mut outcome,
+            )
+            .await?;
             continue;
         }
         let Some(channel_id) = subjects.get(subject) else {
@@ -1577,7 +1639,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         let gestures: Vec<Endorsement> = log_records_for(ctx, &log_rkeys, subject)
             .await
             .into_iter()
-            .filter(|r| audience.admits(&r.actor, own_did))
+            .filter(|r| audience.admits(&r.actor, own_did) && !blocked.contains(&r.actor))
             .collect();
         // Comments are counted by the same fold: `kind` drives it, so a `comment` tally
         // appears beside the others with its own set and its own root, and a row reads one
@@ -1588,7 +1650,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         let held: Vec<Endorsement> = crate::comments::held_for(ctx, &comment_rkeys, subject)
             .await
             .into_iter()
-            .filter(|c| audience.admits(&c.actor, own_did))
+            .filter(|c| audience.admits(&c.actor, own_did) && !blocked.contains(&c.actor))
             .collect();
         let before = held.len();
         let allowed: Vec<Endorsement> = held
@@ -1743,6 +1805,17 @@ pub async fn engagement_once<N: crate::net::Network>(
         )
         .await;
     }
+    if blocks_moved {
+        // Everybody unblocked writes an empty mark, which reads as none.
+        let _ = crate::write_record(
+            &ctx.doc,
+            ctx.author_id,
+            pin_derive::BLOCK_MARK_COLLECTION,
+            pin_derive::BLOCK_MARK_RKEY,
+            block_fingerprint.unwrap_or_default().into_bytes(),
+        )
+        .await;
+    }
 
     // Then the floor, for every owned channel rather than only the ones that moved.
     // Each call is a local read and a fingerprint compare, and doing it unconditionally
@@ -1894,7 +1967,7 @@ fn retention_of(held: Option<&Aggregate>) -> Option<String> {
 
 /// The conversation a subject already publishes, if any. `read_tally`'s shape, for the
 /// entry beside it.
-async fn read_conversation<N: crate::net::Network>(
+pub(crate) async fn read_conversation<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
     channel_doc: &Doc,
     sealing: &pin_channel::Sealing<'_>,
@@ -2306,6 +2379,8 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
         pin_derive::COMMENT_COLLECTION,
         crate::SETTINGS_COLLECTION,
         pin_derive::MEMBERS_COLLECTION,
+        // A block made or lifted, here or on another instance, moves every count at once.
+        pin_derive::BLOCK_COLLECTION,
     ]
     .iter()
     .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
@@ -3240,6 +3315,11 @@ mod tests {
             "receipt/engagement-log:abc:like:did:dht:x"
         )));
         assert!(!fold_input_moved(&wrote("seen/a1a1")));
+        // A block moves every count; the mark recording it is written by the fold itself,
+        // and a mute changes nothing anybody else sees.
+        assert!(fold_input_moved(&wrote("block/did:dht:x")));
+        assert!(!fold_input_moved(&wrote("block-mark/self")));
+        assert!(!fold_input_moved(&wrote("mute-person/did:dht:x")));
     }
 
     #[test]

@@ -528,6 +528,12 @@ pub const MUTE_PERSON_COLLECTION: &str = "mute-person";
 /// The channels this identity has muted, one record per channelID.
 pub const MUTE_CHANNEL_COLLECTION: &str = "mute-channel";
 
+/// The block list this identity's counts were last folded under, as a fingerprint, one
+/// record at `BLOCK_MARK_RKEY`. A block moves every count without moving any record, so
+/// the engagement pass compares this to tell that it has to fold everything again.
+pub const BLOCK_MARK_COLLECTION: &str = "block-mark";
+pub const BLOCK_MARK_RKEY: &str = "self";
+
 /// Where this identity's own follow tally lives in its main doc — the count of people who
 /// follow it as a PERSON, one record.
 ///
@@ -1254,6 +1260,7 @@ mod tests {
         for ch in &channels {
             add(MUTE_CHANNEL_COLLECTION, ch.clone());
         }
+        add(BLOCK_MARK_COLLECTION, BLOCK_MARK_RKEY.into());
         add(MENTION_SWEEP_COLLECTION, MENTION_SWEEP_RKEY.into());
         add(PUBLISHED_COLLECTION, PUBLISHED_SETTINGS_RKEY.into());
         add(PUBLISHED_COLLECTION, "directory".into());

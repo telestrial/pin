@@ -2366,6 +2366,141 @@ mod visibility {
         );
     }
 
+    /// A BLOCK TAKES ITS PERSON OUT OF EVERY COUNT AT ONCE, AND AN UNBLOCK PUTS THEM BACK.
+    ///
+    /// Alice likes john's post, comments on it and follows him; then john blocks her. A block
+    /// moves no record, so nothing would mark those subjects for a fold-only pass — the block
+    /// fingerprint is what does, and the very next one takes her like, her comment and her
+    /// follow out. Her records stay held, which is what lets an unblock put her back with no
+    /// network at all. A pass after the block with nothing new folds nothing, so the mark is
+    /// what stops a block re-folding everything forever.
+    #[tokio::test]
+    async fn a_block_folds_its_person_out_of_every_count_and_an_unblock_back_in() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let channel_id = pin_crypto::channel_id(&john.channel_key());
+        let alice_seed = pin_derive::did_dht_seed(&alice.app_key);
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        let knock = |value: serde_json::Value| {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        let pass = |at: &'static str| {
+            let ctx = &ctx;
+            let did = john.did.clone();
+            async move {
+                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        // What john publishes about alice: her like on the post, her comment in its
+        // conversation, and her follow on his person tally.
+        let counts = || {
+            let (ctx, john, subject, channel_id) = (&ctx, &john, &subject, &channel_id);
+            async move {
+                let channel_doc = crate::engagement::open_channel_doc(ctx, channel_id)
+                    .await
+                    .expect("channel doc");
+                let k = john.channel_key();
+                let sealing = crate::doc_sealing(pin_channel::author_sealing(&john.app_key, &k));
+                let likes = crate::engagement::read_tally(ctx, &channel_doc, &sealing, subject)
+                    .await
+                    .and_then(|t| t.kinds.get(pin_engagement::KIND_LIKE).map(|k| k.count))
+                    .unwrap_or(0);
+                let comments =
+                    crate::engagement::read_conversation(ctx, &channel_doc, &sealing, subject)
+                        .await
+                        .map(|c| c.comments.len())
+                        .unwrap_or(0);
+                let follows =
+                    crate::engagement::read_person_tally(&john.doc, &john.blobs, john.author_id)
+                        .await
+                        .map(|t| t.kinds[pin_engagement::KIND_FOLLOW].count)
+                        .unwrap_or(0);
+                (likes, comments, follows)
+            }
+        };
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign(
+                    &alice_seed,
+                    pin_engagement::KIND_LIKE,
+                    &subject,
+                    "version-1",
+                    "2026-09-12T00:00:01.000Z",
+                    None,
+                )
+                .expect("sign like"),
+            )
+            .unwrap(),
+        );
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign_comment(
+                    &alice_seed,
+                    &subject,
+                    "version-1",
+                    "2026-09-12T00:00:01.000Z",
+                    None,
+                    "a remark",
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .expect("sign comment"),
+            )
+            .unwrap(),
+        );
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign_person_follow(
+                    &alice_seed,
+                    &john.did,
+                    "2026-09-12T00:00:01.000Z",
+                )
+                .expect("sign follow"),
+            )
+            .unwrap(),
+        );
+        pass("2026-09-12T00:00:02.000Z").await;
+        assert_eq!(counts().await, (1, 1, 1), "alice is counted");
+
+        crate::moderation::block(
+            &john.doc,
+            &john.blobs,
+            john.author_id,
+            &alice.did,
+            "2026-09-12T00:00:03.000Z",
+        )
+        .await
+        .expect("block");
+        assert!(
+            pass("2026-09-12T00:00:04.000Z").await.folded > 0,
+            "a fold-only pass refolds"
+        );
+        assert_eq!(counts().await, (0, 0, 0), "alice is out of every count");
+        assert_eq!(
+            pass("2026-09-12T00:00:05.000Z").await.folded,
+            0,
+            "and the block is folded once, not on every pass"
+        );
+
+        crate::moderation::unblock(&john.doc, john.author_id, &alice.did)
+            .await
+            .expect("unblock");
+        pass("2026-09-12T00:00:06.000Z").await;
+        assert_eq!(
+            counts().await,
+            (1, 1, 1),
+            "alice is back, from what was held"
+        );
+    }
+
     /// A RECORD SOMEBODY ELSE MADE IS STAMPED ONCE, WHEN AND WHERE IT WAS FIRST HELD.
     ///
     /// Both lanes, because both decide what Activity will show: a like and a comment knocked
