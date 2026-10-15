@@ -2238,6 +2238,10 @@ pub fn activity_collections() -> String {
         pin_derive::MENTION_COLLECTION,
         pin_derive::RECEIPT_COLLECTION,
         pin_derive::SEEN_COLLECTION,
+        // A mute or block moves the list without moving any of the records above.
+        pin_derive::BLOCK_COLLECTION,
+        pin_derive::MUTE_PERSON_COLLECTION,
+        pin_derive::MUTE_CHANNEL_COLLECTION,
     ])
     .to_string()
 }

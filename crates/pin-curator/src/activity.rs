@@ -115,7 +115,8 @@ pub async fn activity_page(
     offset: usize,
     limit: usize,
 ) -> Result<ActivityPage, String> {
-    let entries = entries(doc, author_id, own_did).await?;
+    let moderation = crate::moderation::read_moderation(doc, blobs, author_id).await?;
+    let entries = entries(doc, author_id, own_did, &moderation).await?;
     let seen = crate::seen::read_seen(doc, blobs, author_id).await?;
 
     struct Ranked {
@@ -216,7 +217,17 @@ pub async fn activity_page(
 /// record on that comment is about this identity. A reply under somebody else's comment
 /// can still mention this identity, which no key says, so it comes back marked to be
 /// decided by its receipt.
-async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<Entry>, String> {
+/// Nothing from anybody muted or blocked, nor a mention in a post on a muted channel: the
+/// list and its unread count are derived, so a mute lifted brings them straight back.
+async fn entries(
+    doc: &Doc,
+    author_id: AuthorId,
+    own_did: &str,
+    moderation: &crate::moderation::Moderation,
+) -> Result<Vec<Entry>, String> {
+    let hidden = |actor: &str| {
+        moderation.muted_people.contains(actor) || moderation.blocked.contains_key(actor)
+    };
     let gestures = crate::list_rkeys(doc, author_id, pin_derive::ENGAGEMENT_LOG_COLLECTION).await?;
     let comments = crate::list_rkeys(doc, author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
     let in_posts = crate::list_rkeys(doc, author_id, pin_derive::MENTION_COLLECTION).await?;
@@ -236,7 +247,7 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
         let Some((subject, kind, actor)) = pin_derive::parse_engagement_log_rkey(rkey) else {
             continue;
         };
-        if actor == own_did || theirs.contains(subject) {
+        if actor == own_did || theirs.contains(subject) || hidden(actor) {
             continue;
         }
         out.push(Entry {
@@ -252,7 +263,7 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
         let Some((subject, _, actor)) = pin_derive::parse_comment_log_rkey(rkey) else {
             continue;
         };
-        if actor == own_did {
+        if actor == own_did || hidden(actor) {
             continue;
         }
         out.push(Entry {
@@ -265,9 +276,12 @@ async fn entries(doc: &Doc, author_id: AuthorId, own_did: &str) -> Result<Vec<En
         });
     }
     for rkey in &in_posts {
-        let Some((_, subject, author)) = pin_derive::parse_mention_rkey(rkey) else {
+        let Some((channel_id, subject, author)) = pin_derive::parse_mention_rkey(rkey) else {
             continue;
         };
+        if hidden(author) || moderation.muted_channels.contains(channel_id) {
+            continue;
+        }
         out.push(Entry {
             collection: pin_derive::MENTION_COLLECTION,
             rkey: rkey.clone(),

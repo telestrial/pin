@@ -2964,6 +2964,149 @@ mod visibility {
         );
     }
 
+    /// ACTIVITY LEAVES OUT ANYBODY MUTED OR BLOCKED, AND A MUTED CHANNEL'S MENTIONS.
+    ///
+    /// From the list and from the unread count alike, since both are derived from one set;
+    /// and a mute lifted brings its items straight back, nothing having been thrown away.
+    #[tokio::test]
+    async fn activity_leaves_out_the_muted_and_the_blocked() {
+        use crate::activity::activity_page;
+        use crate::receipts::Receipt;
+
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let bob = Identity::new(&world, 3).await;
+        let carol = Identity::new(&world, 4).await;
+        let dave = Identity::new(&world, 5).await;
+        let post = own_post_subject(&john);
+        let seed = |who: &Identity| pin_derive::did_dht_seed(&who.app_key);
+        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
+        let receipt = serde_json::to_vec(&Receipt {
+            instance: TEST_INSTANCE.to_string(),
+            at: "2026-09-12T00:00:02.000Z".to_string(),
+            mention: false,
+        })
+        .unwrap();
+        let hold = |collection: &'static str, rkey: String, value: Vec<u8>| {
+            let receipt = receipt.clone();
+            async move {
+                crate::write_record(doc, me, collection, &rkey, value)
+                    .await
+                    .unwrap();
+                crate::write_record(
+                    doc,
+                    me,
+                    pin_derive::RECEIPT_COLLECTION,
+                    &pin_derive::receipt_rkey(collection, &rkey),
+                    receipt,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        for who in [&alice, &bob] {
+            let like = pin_engagement::Endorsement::sign(
+                &seed(who),
+                pin_engagement::KIND_LIKE,
+                &post,
+                "version-1",
+                "2026-09-12T00:00:01.000Z",
+                None,
+            )
+            .unwrap();
+            hold(
+                pin_derive::ENGAGEMENT_LOG_COLLECTION,
+                pin_derive::engagement_log_rkey(&post, pin_engagement::KIND_LIKE, &who.did),
+                serde_json::to_vec(&like).unwrap(),
+            )
+            .await;
+        }
+        // Alice comments as well as liking, so her mute has the comment lane to reach too.
+        for who in [&alice, &carol] {
+            let comment = pin_engagement::Endorsement::sign_comment(
+                &seed(who),
+                &post,
+                "version-1",
+                "2026-09-12T00:00:01.000Z",
+                None,
+                "a remark",
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            hold(
+                pin_derive::COMMENT_LOG_COLLECTION,
+                pin_derive::comment_log_rkey(&post, &comment.comment_id(), &who.did),
+                serde_json::to_vec(&comment).unwrap(),
+            )
+            .await;
+        }
+        let daves_channel = pin_crypto::channel_id(&dave.channel_key());
+        let daves_post = pin_engagement::SubjectRef {
+            did_dht: dave.did.clone(),
+            channel_id: daves_channel.clone(),
+            published_at: Some("2026-09-12T00:00:01.000Z".to_string()),
+            attachment: None,
+        };
+        hold(
+            pin_derive::MENTION_COLLECTION,
+            pin_derive::mention_rkey(
+                &daves_channel,
+                &pin_crypto::engagement_subject(&daves_channel, "2026-09-12T00:00:01.000Z"),
+                &dave.did,
+            ),
+            serde_json::to_vec(&daves_post).unwrap(),
+        )
+        .await;
+
+        let actors = || async {
+            let page = activity_page(doc, blobs, me, &john.did, 0, 10)
+                .await
+                .expect("activity");
+            let mut actors: Vec<String> = page.items.into_iter().map(|i| i.actor).collect();
+            actors.sort();
+            (actors, page.unread)
+        };
+        let all = |dids: &[&str]| {
+            let mut v: Vec<String> = dids.iter().map(|d| d.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            actors().await,
+            (
+                all(&[&alice.did, &alice.did, &bob.did, &carol.did, &dave.did]),
+                5
+            )
+        );
+
+        let at = "2026-09-12T00:00:03.000Z";
+        crate::moderation::mute_person(doc, blobs, me, &alice.did, at)
+            .await
+            .unwrap();
+        crate::moderation::block(doc, blobs, me, &bob.did, at)
+            .await
+            .unwrap();
+        crate::moderation::mute_channel(doc, blobs, me, &daves_channel, at)
+            .await
+            .unwrap();
+        assert_eq!(
+            actors().await,
+            (all(&[&carol.did]), 1),
+            "only carol's is left"
+        );
+
+        crate::moderation::unmute_person(doc, me, &alice.did)
+            .await
+            .unwrap();
+        assert_eq!(
+            actors().await,
+            (all(&[&alice.did, &alice.did, &carol.did]), 3),
+            "an unmute brings alice back"
+        );
+    }
+
     /// ACTIVITY LISTS WHAT WAS DONE TO YOU, NEWEST FIRST, AND READS UNREAD OFF THE MARKS.
     ///
     /// John posts and comments on his own post. Alice likes the post and comments on it; bob
