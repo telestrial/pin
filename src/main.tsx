@@ -62,6 +62,13 @@ if (import.meta.env.DEV || inTauri()) {
       get: (collection: string, rkey: string) => Promise<string | null>
       activity: (hex: string, offset: number, limit: number) => Promise<string>
       markShown: (hex: string, itemsJson: string) => Promise<number>
+      moderation: (hex: string) => Promise<string>
+      moderate: (
+        hex: string,
+        list: string,
+        id: string,
+        on: boolean,
+      ) => Promise<boolean>
       events: () => string[]
       watchChanges: () => Promise<string>
       changes: () => Array<{ collection: string; rkey: string; kind: string }>
@@ -981,6 +988,18 @@ if (import.meta.env.DEV || inTauri()) {
         (await import('./lib/activity')).markActivityShown(
           hex,
           JSON.parse(itemsJson),
+        ),
+      // Mutes and blocks, through the seam the app uses.
+      moderation: async (hex) =>
+        JSON.stringify(
+          await (await import('./lib/moderation')).readModeration(hex),
+        ),
+      moderate: async (hex, list, id, on) =>
+        (await import('./lib/moderation')).setModeration(
+          hex,
+          list as import('./lib/moderation').ModerationList,
+          id,
+          on,
         ),
       events: () => syncEvents.slice(),
       // The doc-change feed (docs.ts subscribeDocChanges): what the engine reports

@@ -30,7 +30,8 @@ struct Made {
 }
 
 /// Everything muted and blocked, as this instance's doc holds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Moderation {
     /// Blocked people, did to when the block was made. `None` when the record's value has
     /// not arrived or will not read: still blocked, at a time this instance cannot see.
@@ -38,6 +39,45 @@ pub struct Moderation {
     pub muted_people: BTreeSet<String>,
     pub muted_channels: BTreeSet<String>,
 }
+
+/// Put `id` on `list` (`on`) or take it off, as of `at` — one entry point for the bindings,
+/// so both platforms name the lists the same way. `list` is a collection name: `block`,
+/// `mute-person` or `mute-channel`. Answers whether anything was written; taking off is
+/// always reported as written, since a delete of nothing is not told apart.
+pub async fn set(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    list: &str,
+    id: &str,
+    on: bool,
+    at: &str,
+) -> Result<bool, String> {
+    match (list, on) {
+        (pin_derive::BLOCK_COLLECTION, true) => block(doc, blobs, author_id, id, at).await,
+        (pin_derive::BLOCK_COLLECTION, false) => unblock(doc, author_id, id).await.map(|_| true),
+        (pin_derive::MUTE_PERSON_COLLECTION, true) => {
+            mute_person(doc, blobs, author_id, id, at).await
+        }
+        (pin_derive::MUTE_PERSON_COLLECTION, false) => {
+            unmute_person(doc, author_id, id).await.map(|_| true)
+        }
+        (pin_derive::MUTE_CHANNEL_COLLECTION, true) => {
+            mute_channel(doc, blobs, author_id, id, at).await
+        }
+        (pin_derive::MUTE_CHANNEL_COLLECTION, false) => {
+            unmute_channel(doc, author_id, id).await.map(|_| true)
+        }
+        _ => Err(format!("not a moderation list: {list}")),
+    }
+}
+
+/// The collections the lists live in — what a reader watches to know when to read again.
+pub const COLLECTIONS: [&str; 3] = [
+    pin_derive::BLOCK_COLLECTION,
+    pin_derive::MUTE_PERSON_COLLECTION,
+    pin_derive::MUTE_CHANNEL_COLLECTION,
+];
 
 /// Block `did`, as of `at`. Answers whether anything was written.
 ///
@@ -275,6 +315,50 @@ mod tests {
                 .expect("block"),
             "a pending block is not overwritten with a later moment",
         );
+    }
+
+    /// `set` REACHES EACH LIST BY ITS COLLECTION NAME AND REFUSES ANY OTHER.
+    #[tokio::test]
+    async fn set_reaches_each_list_by_name() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
+        assert!(set(doc, blobs, me, "block", ALICE, true, EARLY)
+            .await
+            .expect("block"));
+        assert!(set(doc, blobs, me, "mute-person", BOB, true, EARLY)
+            .await
+            .expect("mute"));
+        assert!(set(doc, blobs, me, "mute-channel", CHANNEL, true, EARLY)
+            .await
+            .expect("mute channel"));
+        assert!(set(doc, blobs, me, "follow", ALICE, true, EARLY)
+            .await
+            .is_err());
+        let held = read(&john).await;
+        assert!(held.blocked.contains_key(ALICE));
+        assert!(held.muted_people.contains(BOB));
+        assert!(held.muted_channels.contains(CHANNEL));
+
+        assert!(set(doc, blobs, me, "block", ALICE, false, LATE)
+            .await
+            .expect("off"));
+        assert!(read(&john).await.blocked.is_empty());
+    }
+
+    /// THE JSON THE FRONTEND READS HAS EXACTLY THESE KEYS.
+    ///
+    /// A field name crossing the seam is invisible to both compilers.
+    #[test]
+    fn the_json_keys_are_the_frontends() {
+        let json = serde_json::to_value(Moderation::default()).expect("encode");
+        let keys: Vec<&str> = json
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["blocked", "mutedChannels", "mutedPeople"]);
     }
 
     /// ONLY A WELL-FORMED KEY IS WRITTEN.

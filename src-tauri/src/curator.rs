@@ -620,6 +620,42 @@ pub async fn curator_activity_page(
     serde_json::to_string(&page).map_err(|e| format!("encode activity: {e}"))
 }
 
+/// Everything this identity has muted and blocked, as JSON — the desktop half of pin-core's
+/// `moderation_read`.
+#[tauri::command]
+pub async fn curator_moderation_read(
+    state: tauri::State<'_, CuratorState>,
+) -> Result<String, String> {
+    let engine = current_engine(&state)?;
+    let held =
+        pin_curator::moderation::read_moderation(&engine.doc, &engine.blobs, engine.author_id)
+            .await?;
+    serde_json::to_string(&held).map_err(|e| format!("encode moderation: {e}"))
+}
+
+/// Put one entry on a moderation list or take it off — the desktop half of pin-core's
+/// `moderation_set`.
+#[tauri::command]
+pub async fn curator_moderation_set(
+    state: tauri::State<'_, CuratorState>,
+    list: String,
+    id: String,
+    on: bool,
+    at: String,
+) -> Result<bool, String> {
+    let engine = current_engine(&state)?;
+    pin_curator::moderation::set(
+        &engine.doc,
+        &engine.blobs,
+        engine.author_id,
+        &list,
+        &id,
+        on,
+        &at,
+    )
+    .await
+}
+
 /// Mark what a page of Activity showed as seen — the desktop half of pin-core's
 /// `activity_mark_shown`.
 #[tauri::command]
