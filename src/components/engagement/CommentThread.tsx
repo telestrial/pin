@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { personVerdict } from '../../core/moderation'
 import type { PublishedComment } from '../../lib/channelConversations'
 import {
   type CommentFileSource,
@@ -12,6 +13,7 @@ import {
   useIdentityName,
   useIdentityProfile,
 } from '../../lib/hooks/useIdentityName'
+import { useModeration } from '../../lib/hooks/useModeration'
 import { useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
@@ -22,6 +24,7 @@ import {
 } from '../Composer'
 import { IdentityAvatar } from '../IdentityAvatar'
 import { PostRow } from '../PostRow'
+import { Withheld } from '../Withheld'
 import { CommentBody } from './CommentBody'
 
 // A post's conversation, and somewhere to add to it.
@@ -115,6 +118,25 @@ function CommentRow({
   /** Opening this comment's own page, where its replies are. */
   onOpen?: () => void
 }) {
+  const moderation = useModeration()
+  const verdict = moderation ? personVerdict(comment.actor, moderation) : null
+  const [shown, setShown] = useState(false)
+
+  // Withheld in its place, and the way to its replies kept: what other people said back to
+  // it is theirs, and nobody here muted them.
+  if (verdict === 'blocked' || (verdict === 'muted' && !shown)) {
+    return (
+      <li>
+        <Withheld
+          verdict={verdict}
+          onShow={() => setShown(true)}
+          onOpen={onOpen}
+          openLabel="Replies"
+        />
+      </li>
+    )
+  }
+
   return (
     <li>
       <PostRow

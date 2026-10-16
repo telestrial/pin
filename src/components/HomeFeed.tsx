@@ -14,6 +14,7 @@ import { EngagementRow } from './engagement/EngagementRow'
 import { PostRow } from './PostRow'
 import { FilePinButton } from './pin/FilePinButton'
 import { RichBody } from './RichBody'
+import { Withheld } from './Withheld'
 
 export function HomeFeed({
   onItemClick,
@@ -265,7 +266,7 @@ function RepostedBy({
 /** What stands in for something circulated by somebody else that this identity muted or
  *  blocked: the line saying who circulated it, since that part is nobody muted, and then
  *  only that it is withheld. A muted one can be opened from here; a blocked one cannot. */
-function Withheld({
+function WithheldRepost({
   verdict,
   repost,
   onShow,
@@ -279,22 +280,7 @@ function Withheld({
   return (
     <div className="py-4">
       {repost && <RepostedBy repost={repost} onHandleClick={onHandleClick} />}
-      <div className="flex items-center justify-between gap-3 rounded-md bg-neutral-100 px-3 py-2 text-sm text-neutral-500">
-        <span>
-          {verdict === 'blocked'
-            ? 'From someone you blocked'
-            : 'From someone you muted'}
-        </span>
-        {verdict === 'muted' && (
-          <button
-            type="button"
-            onClick={onShow}
-            className="text-neutral-700 hover:underline cursor-pointer"
-          >
-            Show
-          </button>
-        )}
-      </div>
+      <Withheld verdict={verdict} onShow={onShow} />
     </div>
   )
 }
@@ -318,7 +304,7 @@ export function FeedRow({
   if (verdict === 'blocked' || (verdict === 'muted' && !shown)) {
     return (
       <li>
-        <Withheld
+        <WithheldRepost
           verdict={verdict}
           repost={entry.repost}
           onShow={() => setShown(true)}

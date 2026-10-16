@@ -20,8 +20,8 @@ export type Moderation = {
  *    blocked one cannot. */
 export type EntryVerdict = 'show' | 'hide' | 'muted' | 'blocked'
 
-/** Blocked outranks muted: a block is a mute and more. */
-function personVerdict(
+/** Whether a person is muted or blocked. Blocked outranks muted: a block is a mute and more. */
+export function personVerdict(
   did: string | undefined,
   m: Moderation,
 ): 'muted' | 'blocked' | null {

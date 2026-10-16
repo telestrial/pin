@@ -31,6 +31,7 @@ import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
+import { useModerationStore } from '../stores/moderation'
 import { fakeDocStore as docStore } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
@@ -650,5 +651,48 @@ describe('integration: a post’s conversation', () => {
     await waitFor(() => {
       expect(screen.getByText('0 bytes left')).toBeTruthy()
     })
+  })
+
+  it("stands a placeholder in for a muted or blocked person's comment", async () => {
+    // A mute can be shown from here; a block cannot. Either way the replies under it stay
+    // reachable, since what other people said back is theirs.
+    manifestSays(true)
+    useModerationStore.setState({
+      moderation: {
+        blocked: { 'did:dht:carol': null },
+        mutedPeople: ['did:dht:bob'],
+        mutedChannels: [],
+      },
+    })
+    published([
+      { actor: 'did:dht:bob', body: 'bob muted' },
+      { actor: 'did:dht:carol', body: 'carol blocked' },
+      { actor: 'did:dht:dave', body: 'dave plain' },
+    ])
+    const opened: string[] = []
+    render(
+      <CommentThread item={ITEM} onOpenComment={(c) => opened.push(c.actor)} />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('dave plain')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('bob muted')).toBeNull()
+    expect(screen.queryByText('carol blocked')).toBeNull()
+    expect(screen.getByText('From someone you muted')).toBeInTheDocument()
+    expect(screen.getByText('From someone you blocked')).toBeInTheDocument()
+
+    const replies = screen.getAllByRole('button', { name: 'Replies' })
+    expect(replies).toHaveLength(2)
+    await userEvent.click(replies[1])
+    expect(opened, 'the blocked comment still leads to its replies').toEqual([
+      'did:dht:carol',
+    ])
+
+    const show = screen.getAllByRole('button', { name: 'Show' })
+    expect(show, 'only the mute offers it').toHaveLength(1)
+    await userEvent.click(show[0])
+    expect(screen.getByText('bob muted')).toBeInTheDocument()
+    expect(screen.queryByText('carol blocked')).toBeNull()
   })
 })

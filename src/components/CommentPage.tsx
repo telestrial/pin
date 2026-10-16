@@ -1,9 +1,13 @@
+import { useState } from 'react'
 import type { FeedChannel } from '../core/feed'
+import { personVerdict } from '../core/moderation'
 import type { PublishedComment } from '../lib/channelConversations'
 import type { EndorsedItem } from '../lib/engagement'
+import { useModeration } from '../lib/hooks/useModeration'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
 import { CommentThread } from './engagement/CommentThread'
 import { PostRow } from './PostRow'
+import { Withheld } from './Withheld'
 
 // One comment, and what was said back to it.
 //
@@ -43,6 +47,10 @@ export function CommentPage({
 }) {
   // What a reply is addressed at. The same shape the post's own thread is given, with the
   // comment named — which is the whole of what makes this a thread rather than a copy.
+  const moderation = useModeration()
+  const verdict = moderation ? personVerdict(comment.actor, moderation) : null
+  const [shown, setShown] = useState(false)
+
   const replyTarget: EndorsedItem = {
     channelID: post.channelID,
     publishedAt: post.publishedAt,
@@ -68,19 +76,25 @@ export function CommentPage({
               {backLabel}
             </button>
 
-            {/* No `onOpen`: this row IS the thing, already open. */}
-            <PostRow
-              identity={{ kind: 'person', didDht: comment.actor }}
-              at={comment.createdAt}
-              onOpenPerson={onHandleClick}
-            >
-              <ReplyingTo name={channel.name} />
-              <CommentBody
-                comment={comment}
-                post={post}
-                onHandleClick={onHandleClick}
-              />
-            </PostRow>
+            {/* The comment withheld if its author is muted or blocked, and the replies
+                below drawn as ever: they are other people's. */}
+            {verdict === 'blocked' || (verdict === 'muted' && !shown) ? (
+              <Withheld verdict={verdict} onShow={() => setShown(true)} />
+            ) : (
+              /* No `onOpen`: this row IS the thing, already open. */
+              <PostRow
+                identity={{ kind: 'person', didDht: comment.actor }}
+                at={comment.createdAt}
+                onOpenPerson={onHandleClick}
+              >
+                <ReplyingTo name={channel.name} />
+                <CommentBody
+                  comment={comment}
+                  post={post}
+                  onHandleClick={onHandleClick}
+                />
+              </PostRow>
+            )}
           </div>
 
           <CommentThread

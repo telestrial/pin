@@ -26,6 +26,7 @@ import { CommentPage } from '../components/CommentPage'
 import type { ChannelManifest } from '../core/types'
 import type { PublishedComment } from '../lib/channelConversations'
 import { useFeedStore } from '../stores/feed'
+import { useModerationStore } from '../stores/moderation'
 import { fakeDocStore as docStore } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
@@ -159,5 +160,28 @@ describe('integration: a comment on its own page', () => {
     // ordinary state for a comment's media and says so rather than leaving a blank tile.
     // What matters here is that the tile is drawn at all: the files reached the grid.
     expect(await screen.findByText('bob.png — unavailable')).toBeInTheDocument()
+  })
+
+  it("withholds a blocked person's comment and keeps what was said back to it", async () => {
+    // The replies are other people's, and nobody here blocked them.
+    useModerationStore.setState({
+      moderation: {
+        blocked: { [COMMENT.actor]: '2026-08-27T00:00:00.000Z' },
+        mutedPeople: [],
+        mutedChannels: [],
+      },
+    })
+    conversationAt(comment_subject(COMMENT.actor, COMMENT.createdAt), [
+      'a reply to bob',
+    ])
+
+    render(page())
+
+    await waitFor(() => {
+      expect(screen.getByText('a reply to bob')).toBeInTheDocument()
+    })
+    expect(screen.getByText('From someone you blocked')).toBeInTheDocument()
+    expect(screen.queryByText('what bob said')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
   })
 })
