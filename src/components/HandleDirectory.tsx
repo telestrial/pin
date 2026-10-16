@@ -31,6 +31,7 @@ import { ChannelAvatar } from './channel/ChannelAvatar'
 import { ChannelHeroCard } from './channel/ChannelHeroCard'
 import { FollowHandleButton } from './FollowHandleButton'
 import { FeedRow } from './HomeFeed'
+import { ModerationMenu } from './ModerationMenu'
 import { PersonRow } from './PersonRow'
 import { Stat } from './ui/Stat'
 
@@ -847,6 +848,14 @@ function ProfileHeader({
                 <FollowHandleButton
                   subjectDidDht={did}
                   subjectHandle={profile?.username ?? handleLabel}
+                />
+              </div>
+            )}
+            {!isSelf && (
+              <div className="shrink-0">
+                <ModerationMenu
+                  did={did}
+                  name={profile?.username ?? handleLabel}
                 />
               </div>
             )}

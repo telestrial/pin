@@ -34,6 +34,7 @@ import { useReadChannels } from '../../stores/reading'
 import { useToastStore } from '../../stores/toast'
 import { FollowButton } from '../FollowButton'
 import { FeedRow } from '../HomeFeed'
+import { ModerationMenu } from '../ModerationMenu'
 import { PersonRow } from '../PersonRow'
 import { ChannelPinButton } from '../pin/ChannelPinButton'
 import { PinIcon } from '../pin/PinIcon'
@@ -666,6 +667,12 @@ export function ChannelView({
                               authorHandle={authorHandle}
                               channelID={channelID}
                               channelName={channelName}
+                            />
+                          )}
+                          {author && (
+                            <ModerationMenu
+                              did={author}
+                              channel={{ channelID, name: channelName }}
                             />
                           )}
                         </>

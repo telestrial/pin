@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import { channelKeyFromBase64 } from '../../core/crypto'
-import { readDirectory } from '../../lib/directories'
 import { useMembers } from '../../lib/hooks/useMembers'
-import { inviteMember, removeMember } from '../../lib/members'
+import { invitePerson, NoEncryptionKey } from '../../lib/invite'
+import { removeMember } from '../../lib/members'
 import { useAuthStore } from '../../stores/auth'
 import { useToastStore } from '../../stores/toast'
 import { NetworkSearch } from '../NetworkSearch'
@@ -45,22 +44,14 @@ export function MembersPanel({
     }
     setInviting(true)
     try {
-      const record = await readDirectory(storedKeyHex, did)
-      if (!record?.encKey) {
-        setProblem(
-          'They haven’t published an encryption key yet, so an invitation can’t be sealed to them.',
-        )
-        return
-      }
-      await inviteMember(
-        storedKeyHex,
-        channelKeyFromBase64(channelKey),
-        did,
-        record.encKey,
-      )
+      await invitePerson(storedKeyHex, channelKey, did)
       addToast('Invited')
     } catch (err) {
-      setProblem(`Couldn’t invite: ${String(err)}`)
+      setProblem(
+        err instanceof NoEncryptionKey
+          ? err.message
+          : `Couldn’t invite: ${String(err)}`,
+      )
     } finally {
       setInviting(false)
     }
