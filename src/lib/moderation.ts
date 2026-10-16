@@ -7,18 +7,12 @@ import {
   moderation_read,
   moderation_set,
 } from '../../crates/pin-core/pkg/pin_core.js'
+import type { Moderation } from '../core/moderation'
 import { ensureWasm } from '../core/wasm'
 import { openDocs } from './docs'
 import { inTauri } from './openExternal'
 
-/** Field names are the Rust struct's, verbatim. */
-export type Moderation = {
-  /** Blocked people, did:dht to when the block was made — null when this instance cannot
-   *  read that yet, which is still a block. */
-  blocked: Record<string, string | null>
-  mutedPeople: string[]
-  mutedChannels: string[]
-}
+export type { Moderation } from '../core/moderation'
 
 /** The lists by their collection names, which is how the Curator takes them. */
 export type ModerationList = 'block' | 'mute-person' | 'mute-channel'

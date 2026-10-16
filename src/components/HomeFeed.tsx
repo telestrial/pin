@@ -1,8 +1,10 @@
 import { Recycle } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { type FeedEntry, feedTimeOf } from '../core/feed'
+import { type EntryVerdict, entryVerdict } from '../core/moderation'
 import type { ItemRef } from '../core/types'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
+import { useModeration } from '../lib/hooks/useModeration'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { useReadChannels } from '../stores/reading'
@@ -32,6 +34,7 @@ export function HomeFeed({
   const loading = useFeedStore((s) => s.loading)
   const lastRefreshedAt = useFeedStore((s) => s.lastRefreshedAt)
   const refresh = useFeedStore((s) => s.refresh)
+  const moderation = useModeration()
 
   useEffect(() => {
     if (lastRefreshedAt === null) {
@@ -40,14 +43,18 @@ export function HomeFeed({
   }, [lastRefreshedAt, refresh, subscriptions])
 
   const sortedEntries = useMemo(() => {
-    return [...entries].sort((a, b) => {
-      // A reposted post arrives when it was circulated, not when it was written —
-      // otherwise something reposted today lands wherever it was published, which for
-      // an old post is out of sight.
-      const cmp = feedTimeOf(a).localeCompare(feedTimeOf(b))
-      return sortOrder === 'oldest' ? cmp : -cmp
-    })
-  }, [entries, sortOrder])
+    // Nothing in a voice this identity muted or blocked. Somebody else circulating it is
+    // kept, and the row stands in a placeholder for it.
+    return entries
+      .filter((e) => entryVerdict(e, moderation) !== 'hide')
+      .sort((a, b) => {
+        // A reposted post arrives when it was circulated, not when it was written —
+        // otherwise something reposted today lands wherever it was published, which for
+        // an old post is out of sight.
+        const cmp = feedTimeOf(a).localeCompare(feedTimeOf(b))
+        return sortOrder === 'oldest' ? cmp : -cmp
+      })
+  }, [entries, sortOrder, moderation])
 
   const toolbar = (
     <div className="flex items-center justify-between gap-3">
@@ -255,6 +262,43 @@ function RepostedBy({
   )
 }
 
+/** What stands in for something circulated by somebody else that this identity muted or
+ *  blocked: the line saying who circulated it, since that part is nobody muted, and then
+ *  only that it is withheld. A muted one can be opened from here; a blocked one cannot. */
+function Withheld({
+  verdict,
+  repost,
+  onShow,
+  onHandleClick,
+}: {
+  verdict: Exclude<EntryVerdict, 'show' | 'hide'>
+  repost: FeedEntry['repost']
+  onShow: () => void
+  onHandleClick: (handle: string) => void
+}) {
+  return (
+    <div className="py-4">
+      {repost && <RepostedBy repost={repost} onHandleClick={onHandleClick} />}
+      <div className="flex items-center justify-between gap-3 rounded-md bg-neutral-100 px-3 py-2 text-sm text-neutral-500">
+        <span>
+          {verdict === 'blocked'
+            ? 'From someone you blocked'
+            : 'From someone you muted'}
+        </span>
+        {verdict === 'muted' && (
+          <button
+            type="button"
+            onClick={onShow}
+            className="text-neutral-700 hover:underline cursor-pointer"
+          >
+            Show
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function FeedRow({
   entry,
   onItemClick,
@@ -267,6 +311,22 @@ export function FeedRow({
   onHandleClick: (handle: string) => void
 }) {
   const { item, channel } = entry
+  const moderation = useModeration()
+  const verdict = entryVerdict(entry, moderation)
+  const [shown, setShown] = useState(false)
+
+  if (verdict === 'blocked' || (verdict === 'muted' && !shown)) {
+    return (
+      <li>
+        <Withheld
+          verdict={verdict}
+          repost={entry.repost}
+          onShow={() => setShown(true)}
+          onHandleClick={onHandleClick}
+        />
+      </li>
+    )
+  }
 
   // A circulated COMMENT is a comment row, not a post row with something under it: what was
   // circulated is the remark, so the remark is the row and the post it was made on becomes

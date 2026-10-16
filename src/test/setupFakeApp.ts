@@ -21,6 +21,7 @@ import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
+import { useModerationStore } from '../stores/moderation'
 import { usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
@@ -101,6 +102,7 @@ export function resetAllStores(): void {
   useComposeStore.getState().disarm()
   useToastStore.setState({ toasts: [] })
   useReadingStore.setState({ channels: null })
+  useModerationStore.setState({ moderation: null })
   // The persist middleware re-reads localStorage on rehydrate; nuke it
   // so the next test starts genuinely clean.
   localStorage.clear()

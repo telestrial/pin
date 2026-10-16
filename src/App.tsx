@@ -16,6 +16,7 @@ import { useChannelReader } from './lib/hooks/useChannelReader'
 import { useCuratorAutostart } from './lib/hooks/useCuratorAutostart'
 import { useCuratorLoops } from './lib/hooks/useCuratorLoops'
 import { useDocRestore } from './lib/hooks/useDocRestore'
+import { useModerationSync } from './lib/hooks/useModeration'
 import { usePinDocsMirror } from './lib/hooks/usePinDocsMirror'
 import { usePortalResolution } from './lib/hooks/usePortalResolution'
 import { useReading } from './lib/hooks/useReading'
@@ -83,6 +84,7 @@ export default function App() {
   useReading()
   useChannelReader()
   usePortalResolution()
+  useModerationSync()
   useSubscriptionPull()
   useCuratorLoops()
   // Ladder rung 1 (live-sync): the author serves each owned channel as a doc and

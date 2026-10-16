@@ -1,9 +1,12 @@
-// Who this identity has muted and blocked, kept current: read on mount and again whenever
-// one of the lists' collections changes, which includes a mute or block made on another
-// instance arriving by sync.
+// Who this identity has muted and blocked.
+//
+// `useModerationSync` is mounted once, at the top of the app: it reads the lists on mount
+// and again whenever one of their collections changes, which includes a mute or block made
+// on another instance arriving by sync. Everything else reads the one copy it keeps.
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { useModerationStore } from '../../stores/moderation'
 import { subscribeDocChanges } from '../docs'
 import {
   type Moderation,
@@ -13,12 +16,16 @@ import {
 
 /** The lists, or null until read. */
 export function useModeration(): Moderation | null {
+  return useModerationStore((s) => s.moderation)
+}
+
+export function useModerationSync(): void {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
-  const [held, setHeld] = useState<Moderation | null>(null)
 
   useEffect(() => {
+    const { setModeration } = useModerationStore.getState()
     if (!storedKeyHex) {
-      setHeld(null)
+      setModeration(null)
       return
     }
     let cancelled = false
@@ -26,7 +33,7 @@ export function useModeration(): Moderation | null {
     const load = async () => {
       try {
         const next = await readModeration(storedKeyHex)
-        if (!cancelled) setHeld(next)
+        if (!cancelled) setModeration(next)
       } catch {
         // A read that fails leaves the last answer standing.
       }
@@ -44,6 +51,4 @@ export function useModeration(): Moderation | null {
       unsub?.()
     }
   }, [storedKeyHex])
-
-  return held
 }
