@@ -62,6 +62,9 @@ export type EndorsedItem = {
   // channelID stays because it is what the CACHE is keyed by: a comment's counts sit beside
   // its post's in the same channel's doc.
   comment?: { actor: string; createdAt: string }
+  // A comment withheld by its host, by its own address: all a placeholder publishes of
+  // it. Stands in for `comment` where only the address is known, to reach its replies.
+  withheld?: string
   // Set to endorse one ATTACHMENT of that post rather than the post, named by its content
   // hash. Its count is separate on purpose: keeping a file alive is not keeping the post
   // alive, so a partial custodian must not be counted as a full one.

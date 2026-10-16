@@ -24,7 +24,7 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { CommentPage } from '../components/CommentPage'
 import type { ChannelManifest } from '../core/types'
-import type { PublishedComment } from '../lib/channelConversations'
+import type { PublishedComment, ThreadEntry } from '../lib/channelConversations'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
 import { fakeDocStore as docStore } from './fakeModules'
@@ -94,15 +94,16 @@ function conversationAt(subject: string, bodies: string[]) {
           body,
         })),
         updatedAt: PUBLISHED_AT,
+        withheld: [],
       }),
     ),
   )
 }
 
-function page() {
+function page(comment: ThreadEntry = COMMENT) {
   return (
     <CommentPage
-      comment={COMMENT}
+      comment={comment}
       post={POST}
       channel={CHANNEL}
       onBack={() => {}}
@@ -183,5 +184,23 @@ describe('integration: a comment on its own page', () => {
     expect(screen.getByText('From someone you blocked')).toBeInTheDocument()
     expect(screen.queryByText('what bob said')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+  })
+
+  it('opens a withheld comment by its address and shows what was said back to it', async () => {
+    // All a placeholder carries is the address, which is what its replies are filed under.
+    // Nothing here can be added to it: only the address of what it answers is known.
+    const id = comment_subject(COMMENT.actor, COMMENT.createdAt)
+    conversationAt(id, ['a reply to what was withheld'])
+
+    render(page({ id, createdAt: COMMENT.createdAt }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('a reply to what was withheld'),
+      ).toBeInTheDocument()
+    })
+    expect(screen.getByText('Comment withheld')).toBeInTheDocument()
+    expect(screen.queryByText('what bob said')).toBeNull()
+    expect(screen.queryByPlaceholderText('Say something')).toBeNull()
   })
 })

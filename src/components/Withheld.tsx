@@ -1,4 +1,5 @@
-// What stands in for something by a person or channel this identity muted or blocked.
+// What stands in for something by a person or channel this identity muted or blocked, or
+// for a comment its host withheld from what it publishes.
 //
 // Says only that it is withheld, and why. A muted one can be shown from here; a blocked one
 // cannot — `onShow` is not offered for it. `onOpen` leads somewhere past it, such as a
@@ -10,7 +11,7 @@ export function Withheld({
   onOpen,
   openLabel = 'Open',
 }: {
-  verdict: 'muted' | 'blocked'
+  verdict: 'muted' | 'blocked' | 'withheld'
   onShow?: () => void
   onOpen?: () => void
   openLabel?: string
@@ -20,7 +21,9 @@ export function Withheld({
       <span>
         {verdict === 'blocked'
           ? 'From someone you blocked'
-          : 'From someone you muted'}
+          : verdict === 'withheld'
+            ? 'Comment withheld'
+            : 'From someone you muted'}
       </span>
       <span className="flex gap-3">
         {verdict === 'muted' && onShow && (

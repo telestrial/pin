@@ -30,6 +30,7 @@ vi.mock('../lib/channelConversations', () => ({
   readConversation: async () => ({
     comments: [{ actor: 'did:dht:gil' }, { actor: 'did:dht:me' }],
     updatedAt: '',
+    withheld: [],
   }),
 }))
 

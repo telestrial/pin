@@ -1,6 +1,6 @@
 import type { FeedChannel, FeedEntry } from '../core/feed'
 import type { ItemRef } from '../core/types'
-import type { PublishedComment } from '../lib/channelConversations'
+import type { ThreadEntry } from '../lib/channelConversations'
 import { retractChannel } from '../lib/channelWrites'
 import { flushSettingsBestEffort } from '../lib/hooks/useSettingsSync'
 import { opened } from '../lib/openedView'
@@ -80,7 +80,7 @@ export type View =
   // subject derived from who wrote it rather than from where it sits.
   | {
       kind: 'reading-comment'
-      comment: PublishedComment
+      comment: ThreadEntry
       post: { channelID: string; publishedAt: string }
       channel: FeedChannel
       returnTo: View
@@ -620,7 +620,7 @@ export function Home({
       onHandleClick: (handle: string) =>
         setView({ kind: 'handle-directory', handle, returnTo: readingView }),
       // Opening a comment from the post's own thread. Same page a circulated one opens.
-      onOpenComment: (comment: PublishedComment) =>
+      onOpenComment: (comment: ThreadEntry) =>
         setView({
           kind: 'reading-comment',
           comment,

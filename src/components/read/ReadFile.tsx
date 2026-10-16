@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { downloadItemBytes } from '../../core/channels'
 import type { FeedEntry } from '../../core/feed'
 import type { ItemRef } from '../../core/types'
-import type { PublishedComment } from '../../lib/channelConversations'
+import type { ThreadEntry } from '../../lib/channelConversations'
 import { formatBytes } from '../../lib/format'
 import { useAuthStore } from '../../stores/auth'
 import type { PinInput } from '../../stores/pin'
@@ -34,7 +34,7 @@ export function ReadFile({
   /** Opening whoever wrote a comment: a commenter is a person, not a channel. */
   onHandleClick?: (handle: string) => void
   /** Opening one comment's own page, where its replies are. */
-  onOpenComment?: (comment: PublishedComment) => void
+  onOpenComment?: (comment: ThreadEntry) => void
 }) {
   const client = useAuthStore((s) => s.client)
   const [downloading, setDownloading] = useState(false)

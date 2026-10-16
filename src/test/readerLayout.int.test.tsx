@@ -104,6 +104,7 @@ describe('integration: where a post’s conversation sits', () => {
             },
           ],
           updatedAt: PUBLISHED_AT,
+          withheld: [],
         }),
       ),
     )

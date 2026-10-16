@@ -25,6 +25,7 @@ import {
 import { CommentThread } from '../components/engagement/CommentThread'
 import type { ChannelManifest } from '../core/types'
 import { runComment } from '../lib/actions/comment'
+import { isWithheld } from '../lib/channelConversations'
 import { maxCommentBytes } from '../lib/comments'
 import { listRecords } from '../lib/docs'
 import { useActionStore } from '../stores/actionQueue'
@@ -75,6 +76,7 @@ type PublishedFile = {
 /** Put a conversation in the cache the way the Curator's loops would. */
 function published(
   bodies: { actor: string; body: string; attachments?: PublishedFile[] }[],
+  withheld: { id: string; createdAt: string }[] = [],
 ) {
   const subject = engagement_subject(CHANNEL_ID, PUBLISHED_AT, undefined)
   docStore.set(
@@ -92,6 +94,7 @@ function published(
           attachments: b.attachments,
         })),
         updatedAt: PUBLISHED_AT,
+        withheld,
       }),
     ),
   )
@@ -456,7 +459,9 @@ describe('integration: a post’s conversation', () => {
     render(
       <CommentThread
         item={ITEM}
-        onOpenComment={(c) => opened.push(c.body ?? '')}
+        onOpenComment={(c) =>
+          opened.push(isWithheld(c) ? c.id : (c.body ?? ''))
+        }
       />,
     )
 
@@ -491,6 +496,7 @@ describe('integration: a post’s conversation', () => {
             },
           ],
           updatedAt: PUBLISHED_AT,
+          withheld: [],
         }),
       ),
     )
@@ -540,6 +546,7 @@ describe('integration: a post’s conversation', () => {
             },
           ],
           updatedAt: PUBLISHED_AT,
+          withheld: [],
         }),
       ),
     )
@@ -671,7 +678,10 @@ describe('integration: a post’s conversation', () => {
     ])
     const opened: string[] = []
     render(
-      <CommentThread item={ITEM} onOpenComment={(c) => opened.push(c.actor)} />,
+      <CommentThread
+        item={ITEM}
+        onOpenComment={(c) => opened.push(isWithheld(c) ? c.id : c.actor)}
+      />,
     )
 
     await waitFor(() => {
@@ -682,9 +692,10 @@ describe('integration: a post’s conversation', () => {
     expect(screen.getByText('From someone you muted')).toBeInTheDocument()
     expect(screen.getByText('From someone you blocked')).toBeInTheDocument()
 
+    // Newest first, as the Curator publishes: carol's, then bob's.
     const replies = screen.getAllByRole('button', { name: 'Replies' })
     expect(replies).toHaveLength(2)
-    await userEvent.click(replies[1])
+    await userEvent.click(replies[0])
     expect(opened, 'the blocked comment still leads to its replies').toEqual([
       'did:dht:carol',
     ])
@@ -694,5 +705,44 @@ describe('integration: a post’s conversation', () => {
     await userEvent.click(show[0])
     expect(screen.getByText('bob muted')).toBeInTheDocument()
     expect(screen.queryByText('carol blocked')).toBeNull()
+  })
+
+  it('puts a placeholder where the host withheld a comment, and leads to its replies', async () => {
+    // Only its address and its time are published, so that is all it shows: no author, no
+    // words, and nothing to reveal it with. Its place in time is kept among the rest.
+    manifestSays(true)
+    published(
+      [
+        { actor: 'did:dht:bob', body: 'the earlier one' },
+        { actor: 'did:dht:dave', body: 'the later one' },
+      ],
+      [{ id: 'withheldcommentid', createdAt: '2026-08-22T10:30:00.000Z' }],
+    )
+    const opened: string[] = []
+    render(
+      <CommentThread
+        item={ITEM}
+        onOpenComment={(c) => opened.push(isWithheld(c) ? c.id : c.actor)}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Comment withheld')).toBeInTheDocument()
+    })
+    const order = [
+      screen.getByText('the later one'),
+      screen.getByText('Comment withheld'),
+      screen.getByText('the earlier one'),
+    ]
+    for (let i = 1; i < order.length; i++) {
+      expect(
+        order[i - 1].compareDocumentPosition(order[i]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        'newest first, the placeholder in its own place',
+      ).toBeTruthy()
+    }
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Replies' }))
+    expect(opened).toEqual(['withheldcommentid'])
   })
 })

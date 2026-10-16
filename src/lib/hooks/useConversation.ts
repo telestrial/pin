@@ -33,6 +33,10 @@ export function useConversation(item: EndorsedItem): Conversation | null {
   const { channelID, publishedAt, attachment } = item
   const commentActor = item.comment?.actor
   const commentCreatedAt = item.comment?.createdAt
+  // A withheld comment's address, the one thing a placeholder publishes of it. Carried
+  // through the rebuild for the same reason as the pair above: dropping it read the POST's
+  // conversation as the placeholder's replies.
+  const withheld = item.withheld
 
   useEffect(() => {
     if (!storedKeyHex) return
@@ -47,6 +51,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
           commentActor && commentCreatedAt
             ? { actor: commentActor, createdAt: commentCreatedAt }
             : undefined,
+        withheld,
       })
       if (!cancelled) setConversation(held)
     }
@@ -79,6 +84,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     attachment,
     commentActor,
     commentCreatedAt,
+    withheld,
   ])
 
   return conversation

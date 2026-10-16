@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { personVerdict } from '../../core/moderation'
-import type { PublishedComment } from '../../lib/channelConversations'
+import {
+  isWithheld,
+  type PublishedComment,
+  type ThreadEntry,
+} from '../../lib/channelConversations'
 import {
   type CommentFileSource,
   type UploadedCommentFile,
@@ -178,7 +182,7 @@ export function CommentThread({
   onHandleClick?: (handle: string) => void
   /** Opening one comment's own page, where its replies are. Absent where there is nowhere
    *  to go — a comment row still renders, it just does not open. */
-  onOpenComment?: (comment: PublishedComment) => void
+  onOpenComment?: (comment: ThreadEntry) => void
 }) {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const myDidDht = useAuthStore((s) => s.myDidDht)
@@ -259,7 +263,15 @@ export function CommentThread({
     }
   }
 
-  const comments = conversation?.comments ?? []
+  // The comments and the placeholders for what the host withheld, in one list newest
+  // first: both are published newest first, so this is the order the host put them in.
+  const rows: ThreadEntry[] = [
+    ...(conversation?.comments ?? []),
+    ...(conversation?.withheld ?? []),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  // A withheld comment's replies are read and not added to: only its address is published,
+  // and a reply is delivered to the comment's author as well as the host.
+  const readOnly = item.withheld !== undefined
 
   return (
     // Its own card on the app's canvas, the way every other block of content is. It brings
@@ -271,49 +283,61 @@ export function CommentThread({
           says what it is; a heading over it is the app explaining its own furniture. It
           sits above the replies for the same reason every microblog puts it there — the
           thing you came to do is nearer than the thing you came to read. */}
-      <Composer
-        avatar={
-          /* Yourself, not a channel: a comment is written as you. The feed's composer
+      {!readOnly && (
+        <Composer
+          avatar={
+            /* Yourself, not a channel: a comment is written as you. The feed's composer
              shows the voice you are publishing AS, and a comment has none to pick. */
-          <IdentityAvatar
-            didDht={myDidDht ?? ''}
-            name={myName}
-            avatarURL={myProfile?.avatarURL ?? undefined}
-          />
-        }
-        placeholder="Say something"
-        submitLabel="Reply"
-        error={error}
-        /* BYTES, not characters: a host counts bytes and would refuse a longer record, so
-           counting anything else here would let someone write what cannot be published. */
-        limit={{ unit: 'bytes', max: limit === LIMIT_UNKNOWN ? null : limit }}
-        attachmentCap={fileCap === FILE_CAP_UNKNOWN ? 0 : fileCap}
-        attachmentCapMessage={`A comment can carry at most ${fileCap} files`}
-        bodyTextClass="text-sm"
-        onSubmit={submit}
-        mentionTarget={{
-          channelID: item.channelID,
-          publishedAt: item.publishedAt,
-        }}
-      />
-
-      {comments.length > 0 && (
-        <ul className="bg-white border border-neutral-200 rounded-lg p-5 space-y-3">
-          {comments.map((c) => (
-            <CommentRow
-              key={c.sig}
-              comment={c}
-              post={{
-                channelID: item.channelID,
-                publishedAt: item.publishedAt,
-              }}
-              onWithdraw={
-                c.actor === myDidDht ? () => void remove(c) : undefined
-              }
-              onOpenPerson={onHandleClick}
-              onOpen={onOpenComment && (() => onOpenComment(c))}
+            <IdentityAvatar
+              didDht={myDidDht ?? ''}
+              name={myName}
+              avatarURL={myProfile?.avatarURL ?? undefined}
             />
-          ))}
+          }
+          placeholder="Say something"
+          submitLabel="Reply"
+          error={error}
+          /* BYTES, not characters: a host counts bytes and would refuse a longer record, so
+           counting anything else here would let someone write what cannot be published. */
+          limit={{ unit: 'bytes', max: limit === LIMIT_UNKNOWN ? null : limit }}
+          attachmentCap={fileCap === FILE_CAP_UNKNOWN ? 0 : fileCap}
+          attachmentCapMessage={`A comment can carry at most ${fileCap} files`}
+          bodyTextClass="text-sm"
+          onSubmit={submit}
+          mentionTarget={{
+            channelID: item.channelID,
+            publishedAt: item.publishedAt,
+          }}
+        />
+      )}
+
+      {rows.length > 0 && (
+        <ul className="bg-white border border-neutral-200 rounded-lg p-5 space-y-3">
+          {rows.map((c) =>
+            isWithheld(c) ? (
+              <li key={c.id}>
+                <Withheld
+                  verdict="withheld"
+                  onOpen={onOpenComment && (() => onOpenComment(c))}
+                  openLabel="Replies"
+                />
+              </li>
+            ) : (
+              <CommentRow
+                key={c.sig}
+                comment={c}
+                post={{
+                  channelID: item.channelID,
+                  publishedAt: item.publishedAt,
+                }}
+                onWithdraw={
+                  c.actor === myDidDht ? () => void remove(c) : undefined
+                }
+                onOpenPerson={onHandleClick}
+                onOpen={onOpenComment && (() => onOpenComment(c))}
+              />
+            ),
+          )}
         </ul>
       )}
     </section>

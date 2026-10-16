@@ -53,10 +53,28 @@ export type PublishedComment = {
   facets?: Facet[]
 }
 
-/** One subject's published conversation, newest first. */
+/** A comment the host holds and has chosen not to publish, standing in its place so what
+ *  was said back to it can still be reached. Its own address and when it was made, and
+ *  nothing about who wrote it or what it said. The Curator's `WithheldComment`, verbatim. */
+export type WithheldComment = {
+  id: string
+  createdAt: string
+}
+
+/** What a thread hands over: a comment, or the placeholder for one its host withheld. */
+export type ThreadEntry = PublishedComment | WithheldComment
+
+/** Whether what a thread hands over is a placeholder rather than a comment. */
+export function isWithheld(c: ThreadEntry): c is WithheldComment {
+  return !('actor' in c)
+}
+
+/** One subject's published conversation, newest first, with the placeholders for what the
+ *  host withheld. The Curator's `Conversation`, verbatim. */
 export type Conversation = {
   comments: PublishedComment[]
   updatedAt: string
+  withheld: WithheldComment[]
 }
 
 async function threadAddress(item: EndorsedItem): Promise<[string, string]> {
@@ -65,10 +83,16 @@ async function threadAddress(item: EndorsedItem): Promise<[string, string]> {
     thread_collection(),
     thread_rkey(
       item.channelID,
-      // A comment's own conversation is its replies, addressed by the comment.
-      item.comment
-        ? comment_subject(item.comment.actor, item.comment.createdAt)
-        : engagement_subject(item.channelID, item.publishedAt, item.attachment),
+      // A comment's own conversation is its replies, addressed by the comment — by the
+      // address a placeholder carries when that is all that was published of it.
+      item.withheld ??
+        (item.comment
+          ? comment_subject(item.comment.actor, item.comment.createdAt)
+          : engagement_subject(
+              item.channelID,
+              item.publishedAt,
+              item.attachment,
+            )),
     ),
   ]
 }

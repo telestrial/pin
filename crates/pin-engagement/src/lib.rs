@@ -1344,6 +1344,27 @@ pub fn hex(bytes: &[u8; 32]) -> String {
 mod tests {
     use super::*;
 
+    /// THE KEYS A READER IN THE BROWSER TAKES A CONVERSATION BY. Its `Conversation` and
+    /// `WithheldComment` types are these, verbatim, and a name crossing the seam is invisible
+    /// to both compilers.
+    #[test]
+    fn a_conversation_has_exactly_the_keys_its_readers_take() {
+        let keys = |v: serde_json::Value| -> Vec<String> {
+            v.as_object().expect("an object").keys().cloned().collect()
+        };
+        let conversation = Conversation {
+            comments: Vec::new(),
+            updated_at: "t".into(),
+            withheld: vec![WithheldComment {
+                id: "i".into(),
+                created_at: "t".into(),
+            }],
+        };
+        let json = serde_json::to_value(&conversation).unwrap();
+        assert_eq!(keys(json.clone()), ["comments", "updatedAt", "withheld"]);
+        assert_eq!(keys(json["withheld"][0].clone()), ["createdAt", "id"]);
+    }
+
     const SEED: [u8; 32] = [7u8; 32];
     const SUBJECT: &str = "f4xlljzqxtqpv7ul6ngkyeafusdwqrirpmhochqyjz2hgz3djo6a";
     const VERSION: &str = "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq";

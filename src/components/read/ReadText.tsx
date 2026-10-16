@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { FeedEntry } from '../../core/feed'
 import type { ItemRef } from '../../core/types'
-import type { PublishedComment } from '../../lib/channelConversations'
+import type { ThreadEntry } from '../../lib/channelConversations'
 import { useItemBytes } from '../../lib/hooks/useItemBytes'
 import { usePinState } from '../../lib/hooks/usePinState'
 import { formatAbsolute, formatRelative } from '../../lib/time'
@@ -40,7 +40,7 @@ export function ReadText({
   onEdit?: () => void
   onHandleClick: (handle: string) => void
   /** Opening one comment's own page, where its replies are. */
-  onOpenComment?: (comment: PublishedComment) => void
+  onOpenComment?: (comment: ThreadEntry) => void
 }) {
   const channelID = pinInput.channel.channelID
   const pinState = usePinState(item, channelID)

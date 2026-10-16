@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FeedChannel } from '../core/feed'
 import { personVerdict } from '../core/moderation'
-import type { PublishedComment } from '../lib/channelConversations'
+import { isWithheld, type ThreadEntry } from '../lib/channelConversations'
 import type { EndorsedItem } from '../lib/engagement'
 import { useModeration } from '../lib/hooks/useModeration'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
@@ -32,7 +32,7 @@ export function CommentPage({
   onHandleClick,
   onOpenComment,
 }: {
-  comment: PublishedComment
+  comment: ThreadEntry
   /** The post this comment was made on. What locates the channel doc its counts live in,
    *  and what its own subject is matched against. */
   post: { channelID: string; publishedAt: string }
@@ -43,21 +43,34 @@ export function CommentPage({
   sidebar: React.ReactNode
   rightSidebar: React.ReactNode
   onHandleClick?: (handle: string) => void
-  onOpenComment?: (comment: PublishedComment) => void
+  onOpenComment?: (comment: ThreadEntry) => void
 }) {
   // What a reply is addressed at. The same shape the post's own thread is given, with the
   // comment named — which is the whole of what makes this a thread rather than a copy.
   const moderation = useModeration()
-  const verdict = moderation ? personVerdict(comment.actor, moderation) : null
+  // A placeholder is withheld by its host; a comment, by whether its author is muted or
+  // blocked here.
+  const verdict = isWithheld(comment)
+    ? 'withheld'
+    : moderation
+      ? personVerdict(comment.actor, moderation)
+      : null
   const [shown, setShown] = useState(false)
 
-  const replyTarget: EndorsedItem = {
-    channelID: post.channelID,
-    publishedAt: post.publishedAt,
-    // A comment has no content hash; its signature is what a version records.
-    contentHash: comment.sig,
-    comment: { actor: comment.actor, createdAt: comment.createdAt },
-  }
+  const replyTarget: EndorsedItem = isWithheld(comment)
+    ? // Only its address was published, so its replies are found by that.
+      {
+        channelID: post.channelID,
+        publishedAt: post.publishedAt,
+        withheld: comment.id,
+      }
+    : {
+        channelID: post.channelID,
+        publishedAt: post.publishedAt,
+        // A comment has no content hash; its signature is what a version records.
+        contentHash: comment.sig,
+        comment: { actor: comment.actor, createdAt: comment.createdAt },
+      }
 
   return (
     <div className="flex-1 p-6 lg:min-h-0">
@@ -78,8 +91,13 @@ export function CommentPage({
 
             {/* The comment withheld if its author is muted or blocked, and the replies
                 below drawn as ever: they are other people's. */}
-            {verdict === 'blocked' || (verdict === 'muted' && !shown) ? (
-              <Withheld verdict={verdict} onShow={() => setShown(true)} />
+            {isWithheld(comment) ||
+            verdict === 'blocked' ||
+            (verdict === 'muted' && !shown) ? (
+              <Withheld
+                verdict={verdict ?? 'withheld'}
+                onShow={() => setShown(true)}
+              />
             ) : (
               /* No `onOpen`: this row IS the thing, already open. */
               <PostRow

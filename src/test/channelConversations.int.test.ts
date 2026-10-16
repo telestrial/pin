@@ -73,6 +73,7 @@ async function aChannelWithComments(did: string, bodies: string[]) {
     [subject]: {
       comments: bodies.map((b, i) => comment(b, `2026-08-22T1${i}:00:00.000Z`)),
       updatedAt: PUBLISHED_AT,
+      withheld: [],
     },
   })
   return { ...created, subject, author: alice }
