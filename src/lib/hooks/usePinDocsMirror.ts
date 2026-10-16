@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { useModerationStore } from '../../stores/moderation'
 import { usePinStore } from '../../stores/pin'
 import { isRemoteChange, openDocs, subscribeDocChanges } from '../docs'
 import {
@@ -45,12 +46,20 @@ async function catchUpEndorsements(appKeyHex: string): Promise<void> {
   const { settleWithdrawals } = await import('../withdrawn')
   const { useFeedStore } = await import('../../stores/feed')
   const manifests = useFeedStore.getState().manifests
+  // Nothing until the block list is read: an endorsement written before it would put this
+  // identity's pin back on something by a person it blocked. Run again when it lands.
+  const moderation = useModerationStore.getState().moderation
+  if (!moderation) return
 
   await settleWithdrawals()
   const wanted = usePinStore.getState().pinned.flatMap((p) => {
     const item = endorsedItemFor(p)
     if (!item) return []
     const manifest = manifests[item.channelID]
+    // Kept, and not counted: a block withdraws this identity's pin on their things, and an
+    // unblock is what brings it back, by this same pass finding it no longer blocked.
+    const author = item.comment?.actor ?? manifest?.authorDidDht
+    if (author && author in moderation.blocked) return []
     const referenceAuthor =
       manifest?.visibility === 'public' && manifest.authorDidDht
         ? manifest.authorDidDht
@@ -164,6 +173,11 @@ export function usePinDocsMirror() {
       if (s.pinned === p.pinned || applying) return
       void catchUp()
     })
+    // A block made or lifted changes which pins are endorsed, and the list arriving at boot
+    // is what lets the endorsement half run at all.
+    const unsubModeration = useModerationStore.subscribe((s, p) => {
+      if (s.moderation !== p.moderation) void catchUp()
+    })
 
     // Boot: get this device's pins recorded, then read back whatever else the doc has.
     // Push for speed, pull for truth — a pin made elsewhere while this instance was
@@ -178,6 +192,7 @@ export function usePinDocsMirror() {
 
     return () => {
       cancelled = true
+      unsubModeration()
       unsubChanges?.()
       unsubStore()
     }
