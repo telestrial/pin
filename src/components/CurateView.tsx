@@ -9,6 +9,7 @@ import {
 import { useReachablePeople } from '../lib/hooks/useReachablePeople'
 import { useAuthStore } from '../stores/auth'
 import { useSyncStore } from '../stores/sync'
+import { MutedAndBlocked } from './MutedAndBlocked'
 import { CopyButton } from './ui/CopyButton'
 
 // The Curate page (rendered inside a FormCard by Home). ONE interface on both
@@ -27,7 +28,12 @@ import { CopyButton } from './ui/CopyButton'
 // them reachable, and arranging what reaches you from the people you follow.
 // First-person throughout: it's *your* curator, working to your taste, never a
 // platform deciding for you.
-export function CurateView() {
+export function CurateView({
+  onHandleClick = () => {},
+}: {
+  /** Opening a person named on this page. */
+  onHandleClick?: (handle: string) => void
+} = {}) {
   const [status, setStatus] = useState<CuratorStatus | null>(null)
   const [ticket, setTicket] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -97,6 +103,7 @@ export function CurateView() {
       <NetworkReach />
 
       <SyncStatus />
+      <MutedAndBlocked onHandleClick={onHandleClick} />
 
       <section className="border border-neutral-200 rounded-lg p-4 space-y-3">
         <div className="flex items-center justify-between gap-4">

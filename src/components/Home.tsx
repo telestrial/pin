@@ -340,7 +340,11 @@ export function Home({
         sidebar={renderSidebar()}
         rightSidebar={renderPinSidebar()}
       >
-        <CurateView />
+        <CurateView
+          onHandleClick={(handle) =>
+            setView({ kind: 'handle-directory', handle, returnTo: view })
+          }
+        />
       </FormCard>
     )
   }
