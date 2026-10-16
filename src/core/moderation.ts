@@ -2,12 +2,55 @@
 // the same question the same way.
 
 import type { FeedEntry } from './feed'
+import type { FollowEdge, RepostRef } from './types'
+
+/** A like a block withdrew: what was liked, and who it named as the thing's author. */
+export type UndoneLike = {
+  channelID: string
+  publishedAt: string
+  attachment?: string
+  comment?: { actor: string; createdAt: string }
+  referenceAuthor: string | null
+}
+
+/** A repost a block took out: which of this identity's channels carried it, and what. */
+export type UndoneRepost = {
+  channelID: string
+  repost: RepostRef
+}
+
+/** One of their members-only channels a block left: enough to ask to join again. */
+export type LeftChannel = {
+  channelID: string
+  channelKey: string
+  didDht: string
+  name: string
+}
+
+/** What a block took away, so lifting it can put that back. The Curator's `Undo`, whose
+ *  entries are these shapes, carried and never interpreted there. Only what has no single
+ *  writer to rebuild it: pin and follow endorsements come back on their own. */
+export type Undo = {
+  person: boolean
+  follows: FollowEdge[]
+  likes: UndoneLike[]
+  reposts: UndoneRepost[]
+  /** Channels of this identity's they were removed from, to offer an invitation back. */
+  members: string[]
+  left: LeftChannel[]
+}
+
+/** A block, as the Curator holds it. Its `Block`, verbatim. */
+export type Block = {
+  at: string
+  undo: Undo
+}
 
 /** Who this identity has muted and blocked. Field names are the Curator's, verbatim. */
 export type Moderation = {
-  /** Blocked people, did:dht to when the block was made — null when this instance cannot
-   *  read that yet, which is still a block. */
-  blocked: Record<string, string | null>
+  /** Blocked people, did:dht to the block — null when this instance cannot read it yet,
+   *  which is still a block. */
+  blocked: Record<string, Block | null>
   mutedPeople: string[]
   mutedChannels: string[]
 }

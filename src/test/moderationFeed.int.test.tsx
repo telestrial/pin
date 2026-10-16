@@ -103,7 +103,7 @@ describe('integration: mutes and blocks in the home feed', () => {
     })
     useModerationStore.setState({
       moderation: {
-        blocked: { [DAVE]: '2026-10-01T00:00:00.000Z' },
+        blocked: { [DAVE]: null },
         mutedPeople: [ALICE],
         mutedChannels: [],
       },
@@ -150,7 +150,7 @@ describe('integration: mutes and blocks in the home feed', () => {
     mountAs(app.createAccount({ did: 'did:plc:john', handle: 'john.test' }))
     useModerationStore.setState({
       moderation: {
-        blocked: { [DAVE]: '2026-10-01T00:00:00.000Z' },
+        blocked: { [DAVE]: null },
         mutedPeople: [],
         mutedChannels: [],
       },

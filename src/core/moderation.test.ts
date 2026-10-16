@@ -86,7 +86,7 @@ describe('entryVerdict', () => {
       entryVerdict(e, {
         ...NONE,
         mutedPeople: [ALICE],
-        blocked: { [ALICE]: '2026-10-01T00:00:00.000Z' },
+        blocked: { [ALICE]: null },
       }),
       'a block outranks a mute',
     ).toBe('blocked')

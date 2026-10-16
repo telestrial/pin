@@ -69,6 +69,7 @@ if (import.meta.env.DEV || inTauri()) {
         id: string,
         on: boolean,
       ) => Promise<boolean>
+      block: (hex: string, did: string, undoJson: string) => Promise<boolean>
       events: () => string[]
       watchChanges: () => Promise<string>
       changes: () => Array<{ collection: string; rkey: string; kind: string }>
@@ -1000,6 +1001,13 @@ if (import.meta.env.DEV || inTauri()) {
           list as import('./lib/moderation').ModerationList,
           id,
           on,
+        ),
+      block: async (hex, did, undoJson) =>
+        (await import('./lib/moderation')).blockPerson(
+          hex,
+          did,
+          JSON.parse(undoJson),
+          new Date().toISOString(),
         ),
       events: () => syncEvents.slice(),
       // The doc-change feed (docs.ts subscribeDocChanges): what the engine reports

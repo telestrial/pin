@@ -2498,6 +2498,7 @@ mod visibility {
             john.author_id,
             &alice.did,
             "2026-09-12T00:00:03.000Z",
+            &crate::moderation::Undo::default(),
         )
         .await
         .expect("block");
@@ -2640,6 +2641,7 @@ mod visibility {
             john.author_id,
             &alice.did,
             "2026-09-12T00:00:03.000Z",
+            &crate::moderation::Undo::default(),
         )
         .await
         .expect("block");
@@ -3143,9 +3145,16 @@ mod visibility {
         crate::moderation::mute_person(doc, blobs, me, &alice.did, at)
             .await
             .unwrap();
-        crate::moderation::block(doc, blobs, me, &bob.did, at)
-            .await
-            .unwrap();
+        crate::moderation::block(
+            doc,
+            blobs,
+            me,
+            &bob.did,
+            at,
+            &crate::moderation::Undo::default(),
+        )
+        .await
+        .unwrap();
         crate::moderation::mute_channel(doc, blobs, me, &daves_channel, at)
             .await
             .unwrap();

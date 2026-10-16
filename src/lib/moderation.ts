@@ -3,11 +3,12 @@
 // the tab's own doc in a browser, from the Curator's over IPC on desktop.
 
 import {
+  moderation_block,
   moderation_collections,
   moderation_read,
   moderation_set,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import type { Moderation } from '../core/moderation'
+import type { Moderation, Undo } from '../core/moderation'
 import { ensureWasm } from '../core/wasm'
 import { openDocs } from './docs'
 import { inTauri } from './openExternal'
@@ -48,6 +49,23 @@ export async function setModeration(
   await openDocs(appKeyHex)
   await ensureWasm()
   return moderation_set(list, id, on, at)
+}
+
+/** Block `did`, recording what the block took away so an unblock can put it back. Answers
+ *  whether anything was written: a block already standing keeps what it was made with.
+ *  Lifting one goes through `setModeration(appKeyHex, 'block', did, false)`. */
+export async function blockPerson(
+  appKeyHex: string,
+  did: string,
+  undo: Undo,
+  at: string,
+): Promise<boolean> {
+  const undoJson = JSON.stringify(undo)
+  if (inTauri())
+    return call<boolean>('curator_moderation_block', { did, at, undoJson })
+  await openDocs(appKeyHex)
+  await ensureWasm()
+  return moderation_block(did, at, undoJson)
 }
 
 /** The collections a change to which can move the lists. */

@@ -9,7 +9,7 @@
 import { expect, type Page, test } from '@playwright/test'
 
 type Moderation = {
-  blocked: Record<string, string | null>
+  blocked: Record<string, { at: string; undo: Record<string, unknown> } | null>
   mutedPeople: string[]
   mutedChannels: string[]
 }
@@ -23,6 +23,7 @@ type SyncHarness = {
     id: string,
     on: boolean,
   ) => Promise<boolean>
+  block: (hex: string, did: string, undoJson: string) => Promise<boolean>
 }
 declare global {
   interface Window {
@@ -62,15 +63,36 @@ test('a block and two mutes are written, read back, and lifted', async ({
     mutedPeople: [],
     mutedChannels: [],
   })
-  expect(await set('block', alice, true)).toBe(true)
+  const undo = {
+    person: true,
+    follows: [],
+    likes: [],
+    reposts: [],
+    members: [],
+    left: [],
+  }
+  const block = () =>
+    page.evaluate(
+      ({ h, did, undo }) => window.__pinSync!.block(h, did, undo),
+      { h: hex, did: alice, undo: JSON.stringify(undo) },
+    )
+  expect(await block()).toBe(true)
+  expect(
+    await set('block', alice, true).catch(() => 'refused'),
+    'a block is never made without what it took away',
+  ).toBe('refused')
   expect(await set('mute-person', bob, true)).toBe(true)
   expect(await set('mute-channel', channel, true)).toBe(true)
   // Blocking again writes nothing.
-  expect(await set('block', alice, true)).toBe(false)
+  expect(await block()).toBe(false)
 
   const held = await read()
   expect(Object.keys(held.blocked)).toEqual([alice])
-  expect(held.blocked[alice]).toMatch(/^\d{4}-\d\d-\d\dT/)
+  expect(held.blocked[alice]?.at).toMatch(/^\d{4}-\d\d-\d\dT/)
+  expect(
+    held.blocked[alice]?.undo,
+    'what it took away comes back intact',
+  ).toEqual(undo)
   expect(held.mutedPeople).toEqual([bob])
   expect(held.mutedChannels).toEqual([channel])
 

@@ -633,6 +633,29 @@ pub async fn curator_moderation_read(
     serde_json::to_string(&held).map_err(|e| format!("encode moderation: {e}"))
 }
 
+/// Block a person, with what the block took away — the desktop half of pin-core's
+/// `moderation_block`.
+#[tauri::command]
+pub async fn curator_moderation_block(
+    state: tauri::State<'_, CuratorState>,
+    did: String,
+    at: String,
+    undo_json: String,
+) -> Result<bool, String> {
+    let engine = current_engine(&state)?;
+    let undo: pin_curator::moderation::Undo =
+        serde_json::from_str(&undo_json).map_err(|e| format!("undo: {e}"))?;
+    pin_curator::moderation::block(
+        &engine.doc,
+        &engine.blobs,
+        engine.author_id,
+        &did,
+        &at,
+        &undo,
+    )
+    .await
+}
+
 /// Put one entry on a moderation list or take it off — the desktop half of pin-core's
 /// `moderation_set`.
 #[tauri::command]

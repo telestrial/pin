@@ -23,19 +23,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::receipts::{held_at, Held};
 
-/// When a mute or block was made.
+/// When a mute was made.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 struct Made {
     at: String,
+}
+
+/// A block: when it was made, and what making it took away, so lifting it can put that back.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    /// The line between what an unblock restores and what was dropped while it stood.
+    pub at: String,
+    pub undo: Undo,
+}
+
+/// What a block took away from this identity's own relations with the person blocked.
+///
+/// Only what has no single writer to rebuild it. A pin endorsement is derived from the pins
+/// held, and a follow endorsement from the follows in settings, so those come back on their
+/// own; these do not. The entries are the frontend's own shapes, carried for the unblock to
+/// replay and never interpreted here, the way a profile is carried into the directory.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Undo {
+    /// Whether they were followed as a person.
+    pub person: bool,
+    /// Their channels this identity followed.
+    pub follows: Vec<serde_json::Value>,
+    /// Likes on their things, as what was liked.
+    pub likes: Vec<serde_json::Value>,
+    /// This identity's reposts of their things, as which channel carried which.
+    pub reposts: Vec<serde_json::Value>,
+    /// Channels of this identity's they were removed from — offered back as invitations,
+    /// since a removal re-keys the channel and a seat cannot simply return.
+    pub members: Vec<String>,
+    /// Their members-only channels this identity left — offered back as requests, since
+    /// getting in again is theirs to approve.
+    pub left: Vec<serde_json::Value>,
 }
 
 /// Everything muted and blocked, as this instance's doc holds it.
 #[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Moderation {
-    /// Blocked people, did to when the block was made. `None` when the record's value has
-    /// not arrived or will not read: still blocked, at a time this instance cannot see.
-    pub blocked: BTreeMap<String, Option<String>>,
+    /// Blocked people, did to the block. `None` when the record's value has not arrived or
+    /// will not read: still blocked, with what it took away not yet known here.
+    pub blocked: BTreeMap<String, Option<Block>>,
     pub muted_people: BTreeSet<String>,
     pub muted_channels: BTreeSet<String>,
 }
@@ -44,6 +76,8 @@ pub struct Moderation {
 /// so both platforms name the lists the same way. `list` is a collection name: `block`,
 /// `mute-person` or `mute-channel`. Answers whether anything was written; taking off is
 /// always reported as written, since a delete of nothing is not told apart.
+///
+/// Not for making a block, which carries what it took away: see `block`.
 pub async fn set(
     doc: &Doc,
     blobs: &Store,
@@ -54,7 +88,9 @@ pub async fn set(
     at: &str,
 ) -> Result<bool, String> {
     match (list, on) {
-        (pin_derive::BLOCK_COLLECTION, true) => block(doc, blobs, author_id, id, at).await,
+        (pin_derive::BLOCK_COLLECTION, true) => {
+            Err("a block is made with what it takes away: see `block`".to_string())
+        }
         (pin_derive::BLOCK_COLLECTION, false) => unblock(doc, author_id, id).await.map(|_| true),
         (pin_derive::MUTE_PERSON_COLLECTION, true) => {
             mute_person(doc, blobs, author_id, id, at).await
@@ -90,9 +126,22 @@ pub async fn block(
     author_id: AuthorId,
     did: &str,
     at: &str,
+    undo: &Undo,
 ) -> Result<bool, String> {
     person(did)?;
-    make(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, did, at).await
+    if !matches!(
+        held_at(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, did).await?,
+        Held::Absent
+    ) {
+        return Ok(false);
+    }
+    let value = serde_json::to_vec(&Block {
+        at: at.to_string(),
+        undo: undo.clone(),
+    })
+    .map_err(|e| format!("encode block: {e}"))?;
+    crate::write_record(doc, author_id, pin_derive::BLOCK_COLLECTION, did, value).await?;
+    Ok(true)
 }
 
 /// Lift the block on `did`.
@@ -171,11 +220,11 @@ pub async fn read_moderation(
 ) -> Result<Moderation, String> {
     let mut out = Moderation::default();
     for did in crate::list_rkeys(doc, author_id, pin_derive::BLOCK_COLLECTION).await? {
-        let at = match held_at(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, &did).await? {
-            Held::Bytes(bytes) => serde_json::from_slice::<Made>(&bytes).ok().map(|m| m.at),
+        let held = match held_at(doc, blobs, author_id, pin_derive::BLOCK_COLLECTION, &did).await? {
+            Held::Bytes(bytes) => serde_json::from_slice::<Block>(&bytes).ok(),
             Held::Absent | Held::Pending => None,
         };
-        out.blocked.insert(did, at);
+        out.blocked.insert(did, held);
     }
     out.muted_people = crate::list_rkeys(doc, author_id, pin_derive::MUTE_PERSON_COLLECTION)
         .await?
@@ -240,6 +289,15 @@ mod tests {
     const EARLY: &str = "2026-10-14T10:00:00.000Z";
     const LATE: &str = "2026-10-14T11:00:00.000Z";
 
+    /// Something a block took away, so a test can tell it was kept.
+    fn undo() -> Undo {
+        Undo {
+            person: true,
+            follows: vec![serde_json::json!({ "didDht": ALICE, "channelID": CHANNEL })],
+            ..Undo::default()
+        }
+    }
+
     async fn read(who: &Identity) -> Moderation {
         read_moderation(&who.doc, &who.blobs, who.author_id)
             .await
@@ -254,7 +312,9 @@ mod tests {
         assert_eq!(read(&john).await, Moderation::default(), "nothing yet");
 
         let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
-        assert!(block(doc, blobs, me, ALICE, EARLY).await.expect("block"));
+        assert!(block(doc, blobs, me, ALICE, EARLY, &undo())
+            .await
+            .expect("block"));
         assert!(mute_person(doc, blobs, me, BOB, EARLY).await.expect("mute"));
         assert!(mute_channel(doc, blobs, me, CHANNEL, EARLY)
             .await
@@ -262,7 +322,14 @@ mod tests {
         let held = read(&john).await;
         assert_eq!(
             held.blocked,
-            BTreeMap::from([(ALICE.to_string(), Some(EARLY.to_string()))])
+            BTreeMap::from([(
+                ALICE.to_string(),
+                Some(Block {
+                    at: EARLY.to_string(),
+                    undo: undo(),
+                })
+            )]),
+            "what the block took away is kept with it"
         );
         assert_eq!(held.muted_people, BTreeSet::from([BOB.to_string()]));
         assert_eq!(held.muted_channels, BTreeSet::from([CHANNEL.to_string()]));
@@ -283,9 +350,20 @@ mod tests {
         let world = World::new();
         let john = Identity::new(&world, 1).await;
         let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
-        assert!(block(doc, blobs, me, ALICE, EARLY).await.expect("block"));
-        assert!(!block(doc, blobs, me, ALICE, LATE).await.expect("again"));
-        assert_eq!(read(&john).await.blocked[ALICE], Some(EARLY.to_string()));
+        assert!(block(doc, blobs, me, ALICE, EARLY, &undo())
+            .await
+            .expect("block"));
+        assert!(!block(doc, blobs, me, ALICE, LATE, &Undo::default())
+            .await
+            .expect("again"));
+        assert_eq!(
+            read(&john).await.blocked[ALICE],
+            Some(Block {
+                at: EARLY.to_string(),
+                undo: undo(),
+            }),
+            "nor what it took away",
+        );
     }
 
     /// A BLOCK WHOSE BYTES HAVE NOT ARRIVED STILL STANDS.
@@ -310,7 +388,7 @@ mod tests {
             BTreeMap::from([(ALICE.to_string(), None)])
         );
         assert!(
-            !block(&john.doc, &john.blobs, john.author_id, ALICE, LATE)
+            !block(&john.doc, &john.blobs, john.author_id, ALICE, LATE, &undo())
                 .await
                 .expect("block"),
             "a pending block is not overwritten with a later moment",
@@ -323,7 +401,13 @@ mod tests {
         let world = World::new();
         let john = Identity::new(&world, 1).await;
         let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
-        assert!(set(doc, blobs, me, "block", ALICE, true, EARLY)
+        assert!(
+            set(doc, blobs, me, "block", ALICE, true, EARLY)
+                .await
+                .is_err(),
+            "a block is made with what it takes away, never through here"
+        );
+        assert!(block(doc, blobs, me, ALICE, EARLY, &undo())
             .await
             .expect("block"));
         assert!(set(doc, blobs, me, "mute-person", BOB, true, EARLY)
@@ -359,6 +443,19 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["blocked", "mutedChannels", "mutedPeople"]);
+        let block = serde_json::to_value(Block {
+            at: EARLY.to_string(),
+            undo: Undo::default(),
+        })
+        .expect("encode");
+        let keys_of = |v: &serde_json::Value| -> Vec<String> {
+            v.as_object().expect("an object").keys().cloned().collect()
+        };
+        assert_eq!(keys_of(&block), ["at", "undo"]);
+        assert_eq!(
+            keys_of(&block["undo"]),
+            ["follows", "left", "likes", "members", "person", "reposts"]
+        );
     }
 
     /// ONLY A WELL-FORMED KEY IS WRITTEN.
@@ -368,7 +465,10 @@ mod tests {
         let john = Identity::new(&world, 1).await;
         let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
         for bad in ["", "did:dht:", "did:web:x", "did:dht:a/b", "alice"] {
-            assert!(block(doc, blobs, me, bad, EARLY).await.is_err(), "{bad}");
+            assert!(
+                block(doc, blobs, me, bad, EARLY, &undo()).await.is_err(),
+                "{bad}"
+            );
             assert!(
                 mute_person(doc, blobs, me, bad, EARLY).await.is_err(),
                 "{bad}"

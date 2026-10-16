@@ -167,7 +167,7 @@ describe('integration: a comment on its own page', () => {
     // The replies are other people's, and nobody here blocked them.
     useModerationStore.setState({
       moderation: {
-        blocked: { [COMMENT.actor]: '2026-08-27T00:00:00.000Z' },
+        blocked: { [COMMENT.actor]: null },
         mutedPeople: [],
         mutedChannels: [],
       },

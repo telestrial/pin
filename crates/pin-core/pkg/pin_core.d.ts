@@ -620,6 +620,13 @@ export function members_remove(channel_id: string, did: string, now_iso: string)
 export function membership_collection(): string;
 
 /**
+ * Block `did` as of `at`, with `undo_json` (a `pin_curator::moderation::Undo`) recording
+ * what the block took away. Answers whether anything was written: a block already standing
+ * keeps the moment and the record it was made with.
+ */
+export function moderation_block(did: string, at: string, undo_json: string): Promise<boolean>;
+
+/**
  * The collections the moderation lists live in, as a JSON array.
  */
 export function moderation_collections(): string;
@@ -1251,6 +1258,7 @@ export interface InitOutput {
     readonly members_invite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => any;
     readonly members_remove: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly membership_collection: () => [number, number];
+    readonly moderation_block: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly moderation_collections: () => [number, number];
     readonly moderation_read: () => any;
     readonly moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
