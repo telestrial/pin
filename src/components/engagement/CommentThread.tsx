@@ -190,6 +190,12 @@ export function CommentThread({
   const myName = useIdentityName(myDidDht ?? '')
   const takesComments =
     useFeedStore((s) => s.manifests[item.channelID])?.comments === true
+  // Who a reply here answers: the comment at the head of this thread, or the post's author.
+  const postAuthor = useFeedStore(
+    (s) => s.manifests[item.channelID]?.authorDidDht,
+  )
+  const answers = item.comment?.actor ?? postAuthor
+  const blocked = useModeration()?.blocked
   const conversation = useConversation(item)
 
   const client = useAuthStore((s) => s.client)
@@ -269,9 +275,12 @@ export function CommentThread({
     ...(conversation?.comments ?? []),
     ...(conversation?.withheld ?? []),
   ].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  // A withheld comment's replies are read and not added to: only its address is published,
-  // and a reply is delivered to the comment's author as well as the host.
-  const readOnly = item.withheld !== undefined
+  // Read and not added to when what heads it is withheld — only its address is published,
+  // and a reply is delivered to the comment's author as well as the host — or is by
+  // somebody this identity blocked, since a block is the end of answering them.
+  const readOnly =
+    item.withheld !== undefined ||
+    (answers !== undefined && blocked !== undefined && answers in blocked)
 
   return (
     // Its own card on the app's canvas, the way every other block of content is. It brings

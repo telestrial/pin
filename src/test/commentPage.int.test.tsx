@@ -184,6 +184,10 @@ describe('integration: a comment on its own page', () => {
     expect(screen.getByText('From someone you blocked')).toBeInTheDocument()
     expect(screen.queryByText('what bob said')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+    expect(
+      screen.queryByPlaceholderText('Say something'),
+      'nor can it be answered',
+    ).toBeNull()
   })
 
   it('opens a withheld comment by its address and shows what was said back to it', async () => {

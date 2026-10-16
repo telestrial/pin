@@ -40,6 +40,7 @@ import { ensureWasm } from '../core/wasm'
 import { useMentionAudience } from '../lib/hooks/useMentionAudience'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { useModerationStore } from '../stores/moderation'
 import { fakeDocStore as docStore } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
@@ -179,5 +180,34 @@ describe('integration: who a mention may name', () => {
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
     const offered = screen.getAllByRole('option').map((o) => o.textContent)
     expect(offered.join(' ')).not.toMatch(/alice|bob/)
+  })
+
+  it('never offers somebody blocked', async () => {
+    // A mention is a delivery to whoever it names, and a block is the end of that.
+    theirs('public')
+    useModerationStore.setState({
+      moderation: {
+        blocked: { 'did:dht:bob': null },
+        mutedPeople: [],
+        mutedChannels: [],
+      },
+    })
+    render(
+      <Composer
+        avatar={<div />}
+        placeholder="Say something"
+        submitLabel="Post"
+        limit={{ unit: 'chars', max: 300 }}
+        onSubmit={() => {}}
+        mentionTarget={{ channelID: CHANNEL, publishedAt: POSTED }}
+        startExpanded
+      />,
+    )
+    const user = userEvent.setup()
+    const box = screen.getByPlaceholderText('Say something')
+    await user.click(box)
+    await user.type(box, '@')
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getByRole('option').textContent).toMatch(/alice/)
   })
 })

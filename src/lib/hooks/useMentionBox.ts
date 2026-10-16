@@ -6,6 +6,7 @@ import {
   filterMentionCandidates,
   useMentionCandidates,
 } from './useMentionCandidates'
+import { useModeration } from './useModeration'
 
 // Typing an @-mention into a box, wherever that box is.
 //
@@ -93,7 +94,11 @@ export function useMentionBox({
       cancelled = true
     }
   }, [audience])
-  const pool = audience ? audiencePeople : candidates
+  // Never somebody blocked: a mention is a delivery to them, and a block is the end of that.
+  const moderation = useModeration()
+  const pool = (audience ? audiencePeople : candidates).filter(
+    (p) => !moderation || !(p.did in moderation.blocked),
+  )
 
   const [mentions, setMentions] = useState<DraftMention[]>(
     () => initial?.() ?? [],

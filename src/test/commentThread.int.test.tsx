@@ -745,4 +745,30 @@ describe('integration: a post’s conversation', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Replies' }))
     expect(opened).toEqual(['withheldcommentid'])
   })
+
+  it('offers no composer on a thread whose head is by somebody blocked', async () => {
+    // A reply is delivered to whoever the thread answers, and a block is the end of that.
+    manifestSays(true)
+    published([{ actor: 'did:dht:bob', body: 'worth saying' }])
+    const { rerender } = render(<CommentThread item={ITEM} />)
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText('Say something')).toBeInTheDocument(),
+    )
+
+    useModerationStore.setState({
+      moderation: {
+        blocked: { 'did:dht:author': null },
+        mutedPeople: [],
+        mutedChannels: [],
+      },
+    })
+    rerender(<CommentThread item={ITEM} />)
+    await waitFor(() =>
+      expect(screen.queryByPlaceholderText('Say something')).toBeNull(),
+    )
+    expect(
+      screen.getByText('worth saying'),
+      'what others said is still there to read',
+    ).toBeInTheDocument()
+  })
 })

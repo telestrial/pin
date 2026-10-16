@@ -3,6 +3,7 @@ import type { FeedEntry } from '../../core/feed'
 import { pinInputForComment } from '../../lib/comments'
 import type { EndorsedItem } from '../../lib/engagement'
 import { useEngagement } from '../../lib/hooks/useEngagement'
+import { useModeration } from '../../lib/hooks/useModeration'
 import {
   commentRepostTargetFor,
   type PortalTarget,
@@ -50,7 +51,11 @@ function Row({
   pin,
   repostTarget,
   sourceName,
+  author,
 }: {
+  /** Who made the thing these gestures are about. Nothing is offered on something by a
+   *  person this identity blocked: a block is the end of engaging with them. */
+  author?: string
   /** What every count here is about. */
   item: EndorsedItem
   /** What the pin takes custody of, or null when there is nothing to keep yet — a comment
@@ -61,8 +66,10 @@ function Row({
   /** The source channel's name, for the repost menu's cached label. */
   sourceName?: string
 }) {
+  const moderation = useModeration()
   const { likes, pins, reposts, comments, liked, toggleLike, busy } =
     useEngagement(item)
+  if (author && moderation && author in moderation.blocked) return null
 
   // The row that contains this is itself a click target for opening the item, so a
   // gesture has to stop there rather than also navigating — the same thing PinButton
@@ -157,6 +164,10 @@ export function EngagementRow({
       pin={input}
       repostTarget={entry ? repostTargetFor(entry, manifests) : null}
       sourceName={entry?.channel.name}
+      author={
+        entry?.channel.authorDidDht ??
+        manifests[input.channel.channelID]?.authorDidDht
+      }
     />
   )
 }
@@ -198,6 +209,7 @@ export function CommentEngagementRow({
       pin={pinInputForComment(comment, post)}
       repostTarget={commentRepostTargetFor(comment, post, manifests)}
       sourceName={manifests[post.channelID]?.name}
+      author={comment.actor}
     />
   )
 }

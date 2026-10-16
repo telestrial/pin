@@ -15,7 +15,7 @@ vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
 
-import { HomeFeed } from '../components/HomeFeed'
+import { FeedRow, HomeFeed } from '../components/HomeFeed'
 import type { FeedEntry } from '../core/feed'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
@@ -141,5 +141,47 @@ describe('integration: mutes and blocks in the home feed', () => {
       'only the repost opens; her own post stays out of the feed',
     ).toHaveLength(1)
     expect(screen.queryByText('dave wrote this')).toBeNull()
+  })
+
+  it('offers no gestures on something by a blocked person, shown where it was opened', async () => {
+    // A channel page still shows that voice's own posts. Nothing on them can be liked, kept
+    // or circulated: a block is the end of engaging with them.
+    const app = createFakeApp()
+    mountAs(app.createAccount({ did: 'did:plc:john', handle: 'john.test' }))
+    useModerationStore.setState({
+      moderation: {
+        blocked: { [DAVE]: '2026-10-01T00:00:00.000Z' },
+        mutedPeople: [],
+        mutedChannels: [],
+      },
+    })
+    const row = (author: string, text: string) => (
+      <ul>
+        <FeedRow
+          entry={post(
+            author,
+            `0000000000`.slice(0, 16),
+            text,
+            '2026-10-01T01:00:00.000Z',
+          )}
+          onItemClick={() => {}}
+          onChannelClick={() => {}}
+          onHandleClick={() => {}}
+        />
+      </ul>
+    )
+    render(
+      <>
+        {row(BOB, 'bob wrote this')}
+        {row(DAVE, 'dave wrote this')}
+      </>,
+    )
+    await waitFor(() =>
+      expect(screen.getByText('dave wrote this')).toBeInTheDocument(),
+    )
+    expect(
+      screen.getAllByRole('button', { name: 'Like' }),
+      "bob's post offers one; dave's none",
+    ).toHaveLength(1)
   })
 })
