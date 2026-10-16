@@ -325,7 +325,7 @@ pub(crate) fn thread_is_current(
     held: Option<&pin_engagement::Conversation>,
     fresh: &pin_engagement::Conversation,
 ) -> bool {
-    held.is_some_and(|h| h.comments == fresh.comments)
+    held.is_some_and(|h| h.comments == fresh.comments && h.withheld == fresh.withheld)
 }
 
 /// Whether a conversation would replace a held one with an OLDER reading of the same
@@ -2004,6 +2004,7 @@ mod tests {
         pin_engagement::Conversation {
             comments: comments.to_vec(),
             updated_at: updated.to_string(),
+            withheld: Vec::new(),
         }
     }
 

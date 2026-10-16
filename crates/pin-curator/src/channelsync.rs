@@ -817,6 +817,7 @@ mod tests {
             &pin_engagement::Conversation {
                 comments: Vec::new(),
                 updated_at: "2026-10-02T00:00:00Z".into(),
+                withheld: Vec::new(),
             },
         )
         .unwrap();

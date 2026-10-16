@@ -1220,6 +1220,23 @@ pub struct Conversation {
     pub comments: Vec<Endorsement>,
     #[serde(rename = "updatedAt")]
     pub updated_at: String,
+    /// Comments the host holds and has chosen not to publish, standing in their place so
+    /// that what was said back to them can still be reached: a reply chain is a social
+    /// structure worth keeping even when its head is gone.
+    ///
+    /// Each carries the comment's own address and when it was made, and nothing that says
+    /// who wrote it or what it said: the host's reasons are its own, and naming the author
+    /// would publish who it had blocked.
+    pub withheld: Vec<WithheldComment>,
+}
+
+/// A comment withheld from a published conversation. See `Conversation::withheld`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct WithheldComment {
+    /// The comment's own address — the subject its replies are filed under.
+    pub id: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
 }
 
 /// The comments of one subject that get published, newest first, and how many were left out.

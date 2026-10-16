@@ -421,6 +421,25 @@ async fn read_block_mark<N: crate::net::Network>(ctx: &EngagementContext<N>) -> 
     String::from_utf8(raw).ok()
 }
 
+/// The placeholders a conversation publishes for comments withheld from it, newest first
+/// and then by address, so two instances holding the same log publish the same list.
+fn withheld_in_place(comments: &[Endorsement]) -> Vec<pin_engagement::WithheldComment> {
+    let mut out: Vec<pin_engagement::WithheldComment> = comments
+        .iter()
+        .map(|c| pin_engagement::WithheldComment {
+            id: c.comment_id(),
+            created_at: c.created_at.clone(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out.dedup_by(|a, b| a.id == b.id);
+    out
+}
+
 /// A fingerprint of a channel's standing members.
 fn audience_fingerprint(members: &BTreeSet<String>) -> String {
     let joined: Vec<&str> = members.iter().map(String::as_str).collect();
@@ -1655,11 +1674,15 @@ pub async fn engagement_once<N: crate::net::Network>(
         // Asked before the cap, so the same set answers both: what is published is what is
         // counted, and a tally claiming more than its conversation shows would be a number
         // whose backing set the holder had in part chosen not to produce.
-        let held: Vec<Endorsement> = crate::comments::held_for(ctx, &comment_rkeys, subject)
-            .await
-            .into_iter()
-            .filter(|c| audience.admits(&c.actor, own_did) && !blocked.contains(&c.actor))
-            .collect();
+        let (blocked_held, held): (Vec<Endorsement>, Vec<Endorsement>) =
+            crate::comments::held_for(ctx, &comment_rkeys, subject)
+                .await
+                .into_iter()
+                .filter(|c| audience.admits(&c.actor, own_did))
+                .partition(|c| blocked.contains(&c.actor));
+        // A blocked person's comment leaves the conversation and the count, and a placeholder
+        // stands where it was, so the replies under it can still be reached.
+        let withheld = withheld_in_place(&blocked_held);
         let before = held.len();
         let allowed: Vec<Endorsement> = held
             .into_iter()
@@ -1687,7 +1710,7 @@ pub async fn engagement_once<N: crate::net::Network>(
             continue;
         };
         let sealing = crate::doc_sealing(sealing);
-        if gestures.is_empty() && commented.is_empty() {
+        if gestures.is_empty() && commented.is_empty() && withheld.is_empty() {
             // Nothing endorses it any more. The tally goes rather than sitting at zero:
             // a reader treats an absent tally and a zero one the same, and one fewer
             // record is one fewer thing to sync.
@@ -1765,7 +1788,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         // The words, in their own entry. An empty conversation is a deletion rather than an
         // empty list, for the reason an empty tally is: a reader treats absent and empty the
         // same, and a subject with likes and no comments should not sync one.
-        if commented.is_empty() {
+        if commented.is_empty() && withheld.is_empty() {
             let _ = channel_doc
                 .del(ctx.author_id, conversation_key(subject))
                 .await;
@@ -1774,6 +1797,7 @@ pub async fn engagement_once<N: crate::net::Network>(
             let conversation = pin_engagement::Conversation {
                 comments: commented,
                 updated_at: now_iso.clone(),
+                withheld,
             };
             // The same gate for the same reason: `updated_at` is stamped per pass, so
             // the bytes move whether the conversation did or not. The comments are signed
@@ -2080,6 +2104,8 @@ fn conversation_substance(
                     .comments
                     .iter()
                     .map(|c| c.sig.as_str())
+                    // Placeholders too, or a comment withheld would never reach the floor.
+                    .chain(conversation.withheld.iter().map(|w| w.id.as_str()))
                     .collect(),
             )
         })
@@ -2695,6 +2721,41 @@ mod tests {
         withdrawn_of(SUBJECT, when)
     }
 
+    /// A PLACEHOLDER IS SUBSTANCE: a conversation that gains or loses one has moved, for the
+    /// copy in the channel doc and for the floor alike.
+    #[test]
+    fn a_placeholder_moves_a_conversation() {
+        let one = Endorsement::sign_comment(
+            &[4u8; 32],
+            "s",
+            "v",
+            "t",
+            None,
+            "said",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let plain = pin_engagement::Conversation {
+            comments: vec![one.clone()],
+            updated_at: "2026-08-22T12:00:00.000Z".into(),
+            withheld: Vec::new(),
+        };
+        let placed = pin_engagement::Conversation {
+            withheld: vec![pin_engagement::WithheldComment {
+                id: "comment-id".into(),
+                created_at: "2026-08-22T11:00:00.000Z".into(),
+            }],
+            ..plain.clone()
+        };
+        assert!(!crate::thread_is_current(Some(&plain), &placed));
+        assert!(crate::thread_is_current(Some(&placed), &placed));
+        let fingerprint = |c: &pin_engagement::Conversation| {
+            conversation_substance(&BTreeMap::from([("s".to_string(), c.clone())])).unwrap()
+        };
+        assert_ne!(fingerprint(&plain), fingerprint(&placed));
+    }
+
     #[test]
     fn a_conversation_fingerprint_ignores_when_it_was_folded() {
         // Otherwise every cadence mints a fresh Sia object for every channel anyone has ever
@@ -2716,6 +2777,7 @@ mod tests {
             pin_engagement::Conversation {
                 comments: vec![one.clone()],
                 updated_at: "2026-08-22T12:00:00.000Z".into(),
+                withheld: Vec::new(),
             },
         );
         let first = conversation_substance(&map).unwrap();

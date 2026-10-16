@@ -2506,6 +2506,41 @@ mod visibility {
             "a fold-only pass refolds"
         );
         assert_eq!(counts().await, (0, 0, 0), "alice is out of every count");
+        // Her comment's place is kept, by address alone, so the replies under it can still
+        // be reached: the conversation names no author and carries no words for it.
+        let her_comment = pin_engagement::Endorsement::sign_comment(
+            &alice_seed,
+            &subject,
+            "version-1",
+            "2026-09-12T00:00:01.000Z",
+            None,
+            "a remark",
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("sign comment")
+        .comment_id();
+        let withheld = || {
+            let (ctx, john, subject, channel_id) = (&ctx, &john, &subject, &channel_id);
+            async move {
+                let channel_doc = crate::engagement::open_channel_doc(ctx, channel_id)
+                    .await
+                    .expect("channel doc");
+                let k = john.channel_key();
+                let sealing = crate::doc_sealing(pin_channel::author_sealing(&john.app_key, &k));
+                crate::engagement::read_conversation(ctx, &channel_doc, &sealing, subject)
+                    .await
+                    .map(|c| c.withheld)
+                    .unwrap_or_default()
+            }
+        };
+        assert_eq!(
+            withheld().await,
+            vec![pin_engagement::WithheldComment {
+                id: her_comment,
+                created_at: "2026-09-12T00:00:01.000Z".to_string(),
+            }],
+        );
         assert_eq!(
             pass("2026-09-12T00:00:05.000Z").await.folded,
             0,
@@ -2521,6 +2556,7 @@ mod visibility {
             (1, 1, 1),
             "alice is back, from what was held"
         );
+        assert!(withheld().await.is_empty(), "and her placeholder with her");
     }
 
     /// WHILE A BLOCK STANDS NOTHING ITS PERSON ADDS IS TAKEN IN, BUT WHAT THEY TAKE BACK IS.

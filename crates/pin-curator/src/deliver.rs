@@ -2008,6 +2008,7 @@ mod tests {
             serde_json::to_vec(&pin_engagement::Conversation {
                 comments: vec![johns.clone(), alices.clone()],
                 updated_at: "2026-10-01T00:00:03.000Z".into(),
+                withheld: Vec::new(),
             })
             .unwrap(),
         )
@@ -2208,6 +2209,7 @@ mod tests {
             serde_json::to_vec(&pin_engagement::Conversation {
                 comments: vec![johns],
                 updated_at: AT.into(),
+                withheld: Vec::new(),
             })
             .unwrap(),
         )
