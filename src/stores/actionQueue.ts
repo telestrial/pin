@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ItemPayload } from '../core/channels'
+import type { Undo } from '../core/moderation'
 import type { ChannelImage, ChannelVisibility, ItemRef } from '../core/types'
 import {
   clearPersistedActions,
@@ -233,6 +234,44 @@ export type ChannelCreateAction = ActionBase & {
   ledger: ChannelCreateLedger
 }
 
+// Blocking a person, and lifting a block.
+//
+// WHAT THE BLOCK TAKES AWAY IS DECIDED AT ENQUEUE and carried here, with the moment it was
+// made: the block record holds both, and an unblock replays exactly what it lists. Read
+// again on a resume, it would list less each time — the follows already removed, the likes
+// already withdrawn — and the record would forget what the first run took.
+export type BlockIntent = {
+  did: string
+  name: string
+  at: string
+  undo: Undo
+}
+
+// Lifting one: the undo record read when it was asked for, which is what gets put back.
+export type UnblockIntent = {
+  did: string
+  name: string
+  undo: Undo
+}
+
+// Steps already done, by name, so a resume does none of them twice — a repost removed or
+// restored is a manifest published, and doing it again costs a Sia upload for nothing.
+export type BlockLedger = {
+  done?: string[]
+}
+
+export type BlockAction = ActionBase & {
+  kind: 'block'
+  intent: BlockIntent
+  ledger: BlockLedger
+}
+
+export type UnblockAction = ActionBase & {
+  kind: 'unblock'
+  intent: UnblockIntent
+  ledger: BlockLedger
+}
+
 // The journal's action union. Grows as kinds are added.
 export type Action =
   | PublishAction
@@ -241,6 +280,8 @@ export type Action =
   | CommentAction
   | ChannelEditAction
   | ChannelCreateAction
+  | BlockAction
+  | UnblockAction
 
 // Recognized kinds — hydration drops any persisted record whose kind isn't in
 // this set (e.g. legacy upload-queue tasks from before the journal rename,
@@ -252,6 +293,8 @@ export const ACTION_KINDS = [
   'comment',
   'channel-edit',
   'channel-create',
+  'block',
+  'unblock',
 ] as const
 
 function newId(): string {
@@ -373,6 +416,8 @@ type ActionQueueState = {
   enqueueChannelEdit: (intent: ChannelEditIntent, title: string) => string
   // Enqueue a channel's creation. Its K and channelID are minted by the caller.
   enqueueChannelCreate: (intent: ChannelCreateIntent) => string
+  enqueueBlock: (intent: BlockIntent) => string
+  enqueueUnblock: (intent: UnblockIntent) => string
   retry: (id: string) => void
   remove: (id: string) => void
   setProgress: (id: string, progress: number) => void
@@ -387,6 +432,7 @@ type ActionQueueState = {
   ) => void
   // The same checkpoint for a comment: the files its upload produced.
   checkpointComment: (id: string, carried: UploadedCommentFile[]) => void
+  markBlockStep: (id: string, step: string) => void
   // The same checkpoint for a channel edit: the images its upload produced.
   checkpointChannelEdit: (
     id: string,
@@ -540,6 +586,42 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
     persistResumable(action)
     return id
   },
+  enqueueBlock: (intent) => {
+    const id = newId()
+    const action: BlockAction = {
+      id,
+      kind: 'block',
+      state: 'pending',
+      progress: 0,
+      createdAt: new Date().toISOString(),
+      title: intent.name,
+      successLabel: 'Blocked',
+      failLabel: 'Block',
+      intent,
+      ledger: {},
+    }
+    set((s) => ({ actions: [...s.actions, action] }))
+    persistResumable(action)
+    return id
+  },
+  enqueueUnblock: (intent) => {
+    const id = newId()
+    const action: UnblockAction = {
+      id,
+      kind: 'unblock',
+      state: 'pending',
+      progress: 0,
+      createdAt: new Date().toISOString(),
+      title: intent.name,
+      successLabel: 'Unblocked',
+      failLabel: 'Unblock',
+      intent,
+      ledger: {},
+    }
+    set((s) => ({ actions: [...s.actions, action] }))
+    persistResumable(action)
+    return id
+  },
   retry: (id) =>
     set((s) => {
       const actions = s.actions.map((a) =>
@@ -673,6 +755,20 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
                   channelID,
                 ],
               },
+            }
+          : a,
+      )
+      const updated = actions.find((a) => a.id === id)
+      if (updated) persistResumable(updated)
+      return { actions }
+    }),
+  markBlockStep: (id, step) =>
+    set((s) => {
+      const actions = s.actions.map((a) =>
+        a.id === id && (a.kind === 'block' || a.kind === 'unblock')
+          ? {
+              ...a,
+              ledger: { ...a.ledger, done: [...(a.ledger.done ?? []), step] },
             }
           : a,
       )

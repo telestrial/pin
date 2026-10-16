@@ -8,6 +8,7 @@ import { useAuthStore } from '../../stores/auth'
 import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { loadPersistedActions } from '../actionQueuePersist'
+import { type BlockContext, runBlock, runUnblock } from '../actions/block'
 import {
   type ChannelCreateContext,
   runChannelCreate,
@@ -157,6 +158,23 @@ export function useActionRunner() {
               store.checkpointChannelEdit(action.id, images),
           }
           return runChannelEdit(action, ctx)
+        }
+        case 'block':
+        case 'unblock': {
+          const store = useActionStore.getState()
+          const appKeyHex = useAuthStore.getState().storedKeyHex
+          if (!appKeyHex)
+            return Promise.reject(new SilentActionError('Not signed in'))
+          const ctx: BlockContext = {
+            client,
+            appKeyHex,
+            setPhase: (phase, progress) =>
+              store.setPhase(action.id, phase, progress),
+            markStep: (step) => store.markBlockStep(action.id, step),
+          }
+          return action.kind === 'block'
+            ? runBlock(action, ctx)
+            : runUnblock(action, ctx)
         }
         case 'delete-objects': {
           const store = useActionStore.getState()

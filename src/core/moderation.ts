@@ -4,19 +4,22 @@
 import type { FeedEntry } from './feed'
 import type { FollowEdge, RepostRef } from './types'
 
-/** A like a block withdrew: what was liked, and who it named as the thing's author. */
+/** A like a block withdrew: what was liked, and the version liked — its content hash, which
+ *  the like signs, so the one put back is the one taken. */
 export type UndoneLike = {
   channelID: string
   publishedAt: string
+  contentHash?: string
   attachment?: string
   comment?: { actor: string; createdAt: string }
-  referenceAuthor: string | null
 }
 
-/** A repost a block took out: which of this identity's channels carried it, and what. */
+/** A repost a block took out: which of this identity's channels carried it, what, and the
+ *  version its endorsement signed. */
 export type UndoneRepost = {
   channelID: string
   repost: RepostRef
+  contentHash?: string
 }
 
 /** One of their members-only channels a block left: enough to ask to join again. */
