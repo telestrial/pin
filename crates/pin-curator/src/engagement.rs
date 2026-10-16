@@ -401,14 +401,10 @@ async fn blocked_actors<N: crate::net::Network>(
         .collect())
 }
 
-/// A fingerprint of the block list. Nobody blocked has the same one as no mark at all, so
-/// an identity that has never blocked anybody neither re-folds nor writes a mark for it.
-fn blocked_fingerprint(blocked: &BTreeSet<String>) -> Option<String> {
-    if blocked.is_empty() {
-        return None;
-    }
+/// A fingerprint of the block list.
+fn blocked_fingerprint(blocked: &BTreeSet<String>) -> String {
     let joined: Vec<&str> = blocked.iter().map(String::as_str).collect();
-    Some(pin_crypto::content_hash(joined.join("\n").as_bytes()))
+    pin_crypto::content_hash(joined.join("\n").as_bytes())
 }
 
 /// The block-list fingerprint the counts were last folded under.
@@ -422,7 +418,7 @@ async fn read_block_mark<N: crate::net::Network>(ctx: &EngagementContext<N>) -> 
     )
     .await
     .ok()??;
-    String::from_utf8(raw).ok().filter(|s| !s.is_empty())
+    String::from_utf8(raw).ok()
 }
 
 /// A fingerprint of a channel's standing members.
@@ -1594,7 +1590,7 @@ pub async fn engagement_once<N: crate::net::Network>(
     // A block made or lifted: like a roster change, it moves counts without moving a
     // record, and here in every channel at once and in the person tally too.
     let block_fingerprint = blocked_fingerprint(&blocked);
-    let blocks_moved = read_block_mark(ctx).await != block_fingerprint;
+    let blocks_moved = read_block_mark(ctx).await.as_deref() != Some(block_fingerprint.as_str());
     if blocks_moved {
         touched.extend(subjects.keys().cloned());
         touched.insert(own_did.to_string());
@@ -1818,13 +1814,12 @@ pub async fn engagement_once<N: crate::net::Network>(
         .await;
     }
     if blocks_moved {
-        // Everybody unblocked writes an empty mark, which reads as none.
         let _ = crate::write_record(
             &ctx.doc,
             ctx.author_id,
             pin_derive::BLOCK_MARK_COLLECTION,
             pin_derive::BLOCK_MARK_RKEY,
-            block_fingerprint.unwrap_or_default().into_bytes(),
+            block_fingerprint.into_bytes(),
         )
         .await;
     }

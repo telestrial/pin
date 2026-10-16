@@ -330,6 +330,25 @@ impl Identity {
         .await;
     }
 
+    /// Run one engagement pass and throw away what it did, standing for an identity that has
+    /// run before.
+    ///
+    /// The first pass any identity runs folds everything it publishes once, because it has
+    /// no record yet of the block list its counts were folded under. A test measuring what
+    /// one ordinary pass costs starts after that. Needs a settings record, which the pass
+    /// reads first.
+    pub async fn has_run_before(&self) {
+        crate::engagement_once(
+            &self.engagement_ctx(),
+            &self.did,
+            "2026-09-11T00:00:00.000Z".to_string(),
+            false,
+            false,
+        )
+        .await
+        .expect("settling pass");
+    }
+
     /// Endorse every one of this identity's own posts, as the app does when publishing
     /// auto-pins what it just wrote.
     ///
@@ -1395,6 +1414,7 @@ mod visibility {
             let world = World::new();
             let who = Identity::new(&world, seed).await;
             who.publishes_posts(posts).await;
+            who.has_run_before().await;
             who.endorses_own_posts(posts).await;
 
             let ctx = who.engagement_ctx();
@@ -1494,6 +1514,7 @@ mod visibility {
         let world = World::new();
         let john = Identity::new(&world, 1).await;
         john.publishes_posts(5).await;
+        john.has_run_before().await;
         john.endorses_own_posts(5).await;
 
         let first = fold(&john, false).await;
@@ -1645,6 +1666,7 @@ mod visibility {
             let dids: Vec<String> = (0..actors).map(|i| format!("did:dht:{i:0>52}")).collect();
             let refs: Vec<&str> = dids.iter().map(String::as_str).collect();
             john.follows_and_publishes(&refs).await;
+            john.has_run_before().await;
             let subject = own_post_subject(&john);
             for did in &dids {
                 // Only read, never verified here, so a plain record is enough to count.
@@ -3336,6 +3358,7 @@ mod visibility {
         let john = Identity::new(&world, 1).await;
         let carol = Identity::new(&world, 3).await;
         john.follows(&[]).await;
+        john.has_run_before().await;
         let seed = |who: &Identity| pin_derive::did_dht_seed(&who.app_key);
 
         let johns = pin_engagement::Endorsement::sign_comment(
