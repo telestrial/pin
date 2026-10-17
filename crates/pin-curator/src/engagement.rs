@@ -189,6 +189,11 @@ pub struct EngagementOutcome {
     /// What each failed publish said, as `<channelID>: <what>: <error>`, for the log line —
     /// a count says something keeps failing, and this says what.
     pub problems: Vec<String>,
+    /// Each knock turned away this pass — rejected or not ours — as one line saying which and
+    /// why, for the log. A knock gets no reply and the sender never sends it again, so this
+    /// is the only trace one leaves; published nowhere, like every count of what was held
+    /// back.
+    pub turned_away: Vec<String>,
     /// Invitations to this identity, by knock or found in a directory read this pass, that
     /// recorded a new membership.
     pub invitations: usize,
@@ -1039,6 +1044,20 @@ pub(crate) enum Knocked {
 /// exclusive today (an endorsement requires `version`, a retraction requires `op`), but
 /// that is a property of two structs that will keep changing, and this codebase has been
 /// bitten twice by inferring meaning from which fields happened to be present.
+/// One knock turned away, as the log says it: the lane, what was decided, the record's kind,
+/// subject and sender, and the verification error when there was one.
+pub(crate) fn turned_away(
+    lane: &str,
+    verdict: &str,
+    kind: &str,
+    subject: &str,
+    actor: &str,
+    reason: Option<String>,
+) -> String {
+    let reason = reason.map(|r| format!(": {r}")).unwrap_or_default();
+    format!("{lane} {verdict}: {kind} on {subject} from {actor}{reason}")
+}
+
 pub(crate) fn classify_knock(value: serde_json::Value) -> Option<Knocked> {
     let retraction = value.get("op").and_then(|v| v.as_str()) == Some(pin_engagement::OP_RETRACT);
     if retraction {
@@ -1372,8 +1391,28 @@ pub async fn engagement_once<N: crate::net::Network>(
                         found.insert(key, record);
                         outcome.knocked += 1;
                     }
-                    KnockVerdict::Rejected => outcome.knocks_rejected += 1,
-                    KnockVerdict::NotOurs => outcome.knocks_not_ours += 1,
+                    KnockVerdict::Rejected => {
+                        outcome.knocks_rejected += 1;
+                        outcome.turned_away.push(turned_away(
+                            "knock",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    KnockVerdict::NotOurs => {
+                        outcome.knocks_not_ours += 1;
+                        outcome.turned_away.push(turned_away(
+                            "knock",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
                     KnockVerdict::Stale => outcome.stale_knocks += 1,
                 }
             }
@@ -1426,8 +1465,28 @@ pub async fn engagement_once<N: crate::net::Network>(
                             outcome.retractions_ignored += 1;
                         }
                     }
-                    RetractionVerdict::Rejected => outcome.retractions_rejected += 1,
-                    RetractionVerdict::NotOurs => outcome.retractions_not_ours += 1,
+                    RetractionVerdict::Rejected => {
+                        outcome.retractions_rejected += 1;
+                        outcome.turned_away.push(turned_away(
+                            "withdrawal",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    RetractionVerdict::NotOurs => {
+                        outcome.retractions_not_ours += 1;
+                        outcome.turned_away.push(turned_away(
+                            "withdrawal",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
                     RetractionVerdict::Nothing | RetractionVerdict::Stale => {
                         outcome.retractions_ignored += 1
                     }
@@ -1435,7 +1494,12 @@ pub async fn engagement_once<N: crate::net::Network>(
             }
             // A payload that is neither. Counted with the knocks because that is what it
             // arrived as, and there is no telling which of the two it was trying to be.
-            None => outcome.knocks_rejected += 1,
+            None => {
+                outcome.knocks_rejected += 1;
+                outcome
+                    .turned_away
+                    .push("knock rejected: neither an endorsement nor a withdrawal".to_string());
+            }
         }
     }
 
@@ -1452,6 +1516,9 @@ pub async fn engagement_once<N: crate::net::Network>(
         &now_iso,
     )
     .await;
+    outcome
+        .turned_away
+        .extend(comments.turned_away.iter().cloned());
     outcome.comments = comments;
 
     // Reconcile the held log against what this pass saw. `held` was listed before the

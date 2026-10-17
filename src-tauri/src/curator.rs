@@ -1534,6 +1534,11 @@ pub async fn curator_start_engagement(
                     } else {
                         String::new()
                     };
+                    // Each knock turned away, by what it was: a rejection leaves no other trace,
+                    // since nothing is sent back and the sender never sends it again.
+                    for line in &o.turned_away {
+                        log::warn!("curator knock turned away: {line}");
+                    }
                     // Each member-tree pointer signed this pass, and whether it read back.
                     for line in &o.members_pointed {
                         log::info!("curator members: {line}");

@@ -93,6 +93,10 @@ pub struct CommentsOutcome {
     /// whether their flood is landing, which is the tuning oracle the silent knock exists to
     /// deny. This number is a local diagnostic and must stay one.
     pub withheld: usize,
+    /// Each knocked comment or withdrawal turned away this pass, as `EngagementOutcome`'s
+    /// field of the same name says them — knocks only, never what a crawl read about
+    /// somebody else's posts, which is the ordinary case.
+    pub turned_away: Vec<String>,
     /// Channels whose conversations reached Sia and the DHT — the floor, and the only copy a
     /// reader without a live replica ever sees.
     pub published_floor: usize,
@@ -894,8 +898,28 @@ pub async fn take_in<N: crate::net::Network>(
                         found.insert(key, record);
                         outcome.taken += 1;
                     }
-                    KnockVerdict::Rejected => outcome.rejected += 1,
-                    KnockVerdict::NotOurs => outcome.not_ours += 1,
+                    KnockVerdict::Rejected => {
+                        outcome.rejected += 1;
+                        outcome.turned_away.push(crate::engagement::turned_away(
+                            "comment",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    KnockVerdict::NotOurs => {
+                        outcome.not_ours += 1;
+                        outcome.turned_away.push(crate::engagement::turned_away(
+                            "comment",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
                     KnockVerdict::Stale => outcome.stale += 1,
                 }
             }
@@ -930,14 +954,39 @@ pub async fn take_in<N: crate::net::Network>(
                             outcome.retractions_ignored += 1;
                         }
                     }
-                    RetractionVerdict::Rejected => outcome.retractions_rejected += 1,
-                    RetractionVerdict::NotOurs => outcome.retractions_not_ours += 1,
+                    RetractionVerdict::Rejected => {
+                        outcome.retractions_rejected += 1;
+                        outcome.turned_away.push(crate::engagement::turned_away(
+                            "comment withdrawal",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    RetractionVerdict::NotOurs => {
+                        outcome.retractions_not_ours += 1;
+                        outcome.turned_away.push(crate::engagement::turned_away(
+                            "comment withdrawal",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
                     RetractionVerdict::Nothing | RetractionVerdict::Stale => {
                         outcome.retractions_ignored += 1
                     }
                 }
             }
-            None => outcome.rejected += 1,
+            None => {
+                outcome.rejected += 1;
+                outcome
+                    .turned_away
+                    .push("comment rejected: not a comment or its withdrawal".to_string());
+            }
         }
     }
 

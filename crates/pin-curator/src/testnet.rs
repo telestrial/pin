@@ -2388,6 +2388,83 @@ mod visibility {
         );
     }
 
+    /// A KNOCK TURNED AWAY SAYS WHICH IT WAS AND WHY.
+    ///
+    /// Nothing goes back to the sender and the sender never sends it again, so the pass's
+    /// own report is the only trace a turned-away knock leaves. A like and a comment on
+    /// something john does not host, and a like whose signature no longer matches it, each
+    /// leave a line naming the lane, the verdict, the record and who sent it.
+    #[tokio::test]
+    async fn a_knock_turned_away_says_which_and_why() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let seed = pin_derive::did_dht_seed(&alice.app_key);
+        let elsewhere = "notapostjohnhosts";
+        let like = |subject: &str| {
+            pin_engagement::Endorsement::sign(
+                &seed,
+                pin_engagement::KIND_LIKE,
+                subject,
+                "v1",
+                "2026-09-12T00:00:01.000Z",
+                None,
+            )
+            .expect("sign like")
+        };
+        let mut forged = like(&own_post_subject(&john));
+        forged.created_at = "2026-09-12T00:00:09.000Z".to_string();
+        let comment = pin_engagement::Endorsement::sign_comment(
+            &seed,
+            elsewhere,
+            "v1",
+            "2026-09-12T00:00:01.000Z",
+            None,
+            "a remark",
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("sign comment");
+
+        let ctx = john.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        for value in [
+            serde_json::to_value(like(elsewhere)).unwrap(),
+            serde_json::to_value(&comment).unwrap(),
+            serde_json::to_value(&forged).unwrap(),
+        ] {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        }
+        let pass = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-09-12T00:00:02.000Z".to_string(),
+            false,
+            false,
+        )
+        .await
+        .expect("engagement pass");
+
+        let lines = pass.turned_away.join("\n");
+        let actor = &alice.did;
+        assert!(
+            lines.contains(&format!("knock not ours: like on {elsewhere} from {actor}")),
+            "{lines}"
+        );
+        assert!(
+            lines.contains(&format!(
+                "comment not ours: comment on {elsewhere} from {actor}"
+            )),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("knock rejected: like on") && lines.contains(&format!("from {actor}: ")),
+            "a rejection carries what verification said: {lines}"
+        );
+        assert_eq!(pass.turned_away.len(), 3, "{lines}");
+    }
+
     /// A BLOCK TAKES ITS PERSON OUT OF EVERY COUNT AT ONCE, AND AN UNBLOCK PUTS THEM BACK.
     ///
     /// Alice likes john's post, comments on it and follows him; then john blocks her. A block
