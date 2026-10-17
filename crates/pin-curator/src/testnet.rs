@@ -604,6 +604,50 @@ mod probe {
         assert!(me.did.starts_with("did:dht:"));
     }
 
+    /// A subscription nobody reads stops the doc. iroh-docs hands each write's event to
+    /// every subscriber and waits for each to take it, so once a held-but-unread stream's
+    /// buffers fill, the store's worker waits forever and every write and read behind it
+    /// waits too. Dropping the stream is what frees it. This is the wedge the trio run hit,
+    /// with five loops each holding one and reading it only between passes.
+    #[tokio::test]
+    async fn an_unread_subscription_stops_the_doc_until_it_is_dropped() {
+        use std::time::Duration;
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let held = me.doc.subscribe().await.expect("subscribe");
+
+        let mut written = 0usize;
+        let stuck = loop {
+            let rkey = format!("r{written};");
+            let write = crate::write_record(&me.doc, me.author_id, "probe", &rkey, b"x".to_vec());
+            match tokio::time::timeout(Duration::from_secs(2), write).await {
+                Ok(r) => {
+                    r.expect("write");
+                    written += 1;
+                }
+                Err(_) => break written,
+            }
+            assert!(written < 5_000, "the doc never stopped answering");
+        };
+        eprintln!("an unread subscription stopped the doc after {stuck} writes");
+
+        let read = crate::read_record(&me.doc, &me.blobs, me.author_id, "probe", "r0;");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), read)
+                .await
+                .is_err(),
+            "a read went through while the worker waited on the stream"
+        );
+
+        drop(held);
+        let read = crate::read_record(&me.doc, &me.blobs, me.author_id, "probe", "r0;");
+        let got = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("still stuck after the stream was dropped")
+            .expect("read");
+        assert_eq!(got.as_deref(), Some(&b"x"[..]));
+    }
+
     /// Two identities are genuinely separate: one's records are not the other's.
     #[tokio::test]
     async fn two_identities_do_not_share_a_doc() {
