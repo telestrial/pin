@@ -299,8 +299,13 @@ fn dialable(addr: &InstanceAddr) -> Option<EndpointAddr> {
     Some(EndpointAddr::new(id).with_relay_url(relay))
 }
 
-/// Every subject belonging to a channel this identity subscribes to, mapped to that
-/// channel's author.
+/// Every subject belonging to a channel this identity reads, mapped to that channel's
+/// author.
+///
+/// READS, not watches: a channel in front of somebody because they follow its author is
+/// never in their watch list, and a table built from watches alone left every like, pin,
+/// repost and comment on one with nobody to knock — reaching its host only if the host
+/// happened to crawl them. The same set the pull loop and the channel-doc sync use.
 ///
 /// Built only when something actually needs it — it opens each cached manifest, and most
 /// passes have nothing undelivered at all. A subscription with no did:dht names nobody to
@@ -311,7 +316,8 @@ pub(crate) async fn subscribed_subjects(
     settings: &SettingsView,
 ) -> HashMap<String, String> {
     let mut table = HashMap::new();
-    for sub in &settings.subscriptions {
+    let reading = crate::reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, settings).await;
+    for sub in &reading.channels {
         let Some(did) = sub.did_dht.as_deref() else {
             continue;
         };
@@ -370,8 +376,8 @@ pub(crate) async fn subscribed_subjects(
 /// Who to tell about a record, by its subject: the host whose surface it lands on, and —
 /// for a comment — the person who wrote it.
 pub(crate) struct Targets {
-    /// Subject to host: every post and attachment of a subscribed channel, and every comment
-    /// held in a cached conversation of a subscribed or owned channel.
+    /// Subject to host: every post and attachment of a channel this identity reads, and every
+    /// comment held in a cached conversation of a read or owned channel.
     pub(crate) hosts: HashMap<String, String>,
     /// A comment's subject to whoever wrote it.
     pub(crate) authors: HashMap<String, String>,
@@ -412,8 +418,11 @@ pub(crate) async fn comment_targets(
     HashMap<String, (String, String)>,
     HashMap<String, HashSet<String>>,
 ) {
+    // The channels this identity reads, as the table of posts does — see
+    // `subscribed_subjects` — so a reply in one read by following its author has a host.
+    let reading = crate::reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, settings).await;
     let mut host_of: HashMap<&str, &str> = HashMap::new();
-    for sub in &settings.subscriptions {
+    for sub in &reading.channels {
         if let Some(did) = sub.did_dht.as_deref() {
             host_of.insert(&sub.channel_id, did);
         }
@@ -1945,6 +1954,122 @@ mod tests {
             relay: Some("not a url".into()),
         })
         .is_none());
+    }
+
+    /// A CHANNEL READ BY FOLLOWING ITS AUTHOR HAS TARGETS, AS A WATCHED ONE DOES.
+    ///
+    /// Bob follows alice as a person and watches nothing; her channel is in front of him
+    /// because her directory advertises it, his pull loop caches her manifest, and his cache
+    /// holds a conversation on one of her posts. Her post is hers to be knocked about, and
+    /// john's comment on it is hers to host and john's to be told of. Built from watches alone, these had nobody to knock, and
+    /// reached alice only if her crawl happened to read bob.
+    #[tokio::test]
+    async fn a_channel_read_by_following_its_author_has_targets() {
+        const JOHN: &str = "did:dht:john";
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 1).await;
+        let alice = crate::testnet::Identity::new(&world, 2).await;
+        alice.publishes_posts(1).await;
+        let k = alice.channel_key();
+        let channel = pin_crypto::channel_id(&k);
+        bob.set_settings(serde_json::json!({ "handleFollows": [alice.did] }))
+            .await;
+        // What bob's crawl holds of her: the channel she advertises, with its K.
+        crate::discover::record_directory(
+            &bob.doc,
+            &bob.blobs,
+            bob.author_id,
+            &alice.did,
+            crate::DirectoryRecord {
+                channels: vec![crate::discover::DirectoryChannel {
+                    channel_id: channel.clone(),
+                    key: pin_crypto::channel_key_to_base64(&k),
+                    name: "Alice's".into(),
+                    show_on_profile: None,
+                    visibility: None,
+                }],
+                ..held(crate::DirectoryTier::Full)
+            },
+        )
+        .await;
+        // And what his pull loop caches of her channel: her manifest, sealed as she sealed it.
+        let manifest = crate::read_record(
+            &alice.doc,
+            &alice.blobs,
+            alice.author_id,
+            "channel",
+            &channel,
+        )
+        .await
+        .expect("read")
+        .expect("her manifest");
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            crate::SUB_COLLECTION,
+            &channel,
+            manifest,
+        )
+        .await
+        .expect("cache");
+        let ctx = DeliverContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: bob.app_key,
+            sia: None,
+        };
+
+        let post = pin_crypto::engagement_subject(&channel, "2026-09-12T00:00:00.000Z");
+        let johns: Endorsement = serde_json::from_value(serde_json::json!({
+            "kind": "comment",
+            "actor": JOHN,
+            "subject": post,
+            "version": "v1",
+            "createdAt": "2026-10-01T00:00:01.000Z",
+            "sig": "sig",
+            "body": "a remark",
+        }))
+        .unwrap();
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::THREAD_COLLECTION,
+            &pin_derive::thread_rkey(&channel, &post),
+            serde_json::to_vec(&pin_engagement::Conversation {
+                comments: vec![johns.clone()],
+                updated_at: "2026-10-01T00:00:02.000Z".into(),
+                withheld: Vec::new(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        // The table the pass knocks from, asked directly: delivery resolves a person over
+        // the real network, so a knock to a real key is not something a test may make.
+        let settings = crate::read_settings(&bob.doc, &bob.blobs, bob.author_id, &bob.app_key)
+            .await
+            .expect("settings");
+        let table = targets(&ctx, &settings, &bob.did).await;
+        assert_eq!(
+            table.hosts.get(&post),
+            Some(&alice.did),
+            "her post, so a like of it goes to her",
+        );
+        assert_eq!(
+            table.hosts.get(&johns.comment_id()),
+            Some(&alice.did),
+            "a comment on her post, so a reply to it goes to her",
+        );
+        assert_eq!(
+            table.authors.get(&johns.comment_id()),
+            Some(&JOHN.to_string()),
+            "and to john, who wrote it",
+        );
     }
 
     /// A RECORD ABOUT A COMMENT IS KNOCKED TO THE HOST AND TO THE COMMENT'S AUTHOR.
