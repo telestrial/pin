@@ -1683,213 +1683,20 @@ pub async fn engagement_once<N: crate::net::Network>(
     }
 
     // Republish every tally that moved.
+    let scope = FoldScope {
+        settings: &settings,
+        own_did,
+        subjects: &subjects,
+        log_rkeys: &log_rkeys,
+        comment_rkeys: &comment_rkeys,
+        blocked: &blocked,
+        reached: &reached,
+        comments_reached: &comments_reached,
+        graph: &graph,
+        now_iso: &now_iso,
+    };
     for subject in &touched {
-        if subject == own_did {
-            outcome.folded += 1;
-            fold_person(
-                ctx,
-                &log_rkeys,
-                own_did,
-                &blocked,
-                &reached,
-                &now_iso,
-                &mut outcome,
-            )
-            .await?;
-            continue;
-        }
-        let Some(channel_id) = subjects.get(subject) else {
-            continue;
-        };
-        outcome.folded += 1;
-        // From the LOG, not from what this pass happened to see.
-        //
-        // `found` is one pass's observations: this identity's own endorsements, the actors
-        // it crawled, and whatever was knocked through. A knocked record is in there for
-        // exactly the pass it arrived on — its actor is outside the graph by definition, so
-        // no later crawl reloads it — and folding from `found` therefore counted it once
-        // and then quietly un-counted it on the next pass. The number appeared and vanished
-        // while the record sat in the log the whole time.
-        //
-        // The log IS the backing set a count asserts, so it is what a count is folded from.
-        // `found` keeps its job of deciding what the log should say; it just stops standing
-        // in for the log afterwards.
-        let audience = match audiences.get(channel_id) {
-            Some(audience) => audience.clone(),
-            None => match audience_of(ctx, &settings, channel_id).await {
-                Ok(audience) => {
-                    audiences.insert(channel_id.clone(), audience.clone());
-                    audience
-                }
-                // A roster that will not read could be hiding a removal, so this subject's
-                // count stands as it was rather than being folded from a set that might
-                // include somebody no longer in it.
-                Err(e) => {
-                    outcome.problems.push(problem(channel_id, "roster", &e));
-                    continue;
-                }
-            },
-        };
-        let gestures: Vec<Endorsement> = log_records_for(ctx, &log_rkeys, subject)
-            .await
-            .into_iter()
-            .filter(|r| audience.admits(&r.actor, own_did) && !blocked.contains(&r.actor))
-            .collect();
-        // Comments are counted by the same fold: `kind` drives it, so a `comment` tally
-        // appears beside the others with its own set and its own root, and a row reads one
-        // record for every number it shows.
-        // Asked before the cap, so the same set answers both: what is published is what is
-        // counted, and a tally claiming more than its conversation shows would be a number
-        // whose backing set the holder had in part chosen not to produce.
-        let (blocked_held, held): (Vec<Endorsement>, Vec<Endorsement>) =
-            crate::comments::held_for(ctx, &comment_rkeys, subject)
-                .await
-                .into_iter()
-                .filter(|c| audience.admits(&c.actor, own_did))
-                .partition(|c| blocked.contains(&c.actor));
-        // A blocked person's comment leaves the conversation and the count, and a placeholder
-        // stands where it was, so the replies under it can still be reached.
-        let withheld = withheld_in_place(&blocked_held);
-        let before = held.len();
-        let allowed: Vec<Endorsement> = held
-            .into_iter()
-            .filter(|c| crate::comments::publishes(ctx.comment_policy, c, &graph))
-            .collect();
-        outcome.comments.withheld += before - allowed.len();
-
-        let (commented, dropped) = pin_engagement::newest_comments(allowed);
-        outcome.comments.dropped += dropped;
-
-        let channel_doc = open_channel_doc(ctx, channel_id).await?;
-        let Some(k) = owned_channel_key(&settings, channel_id) else {
-            continue;
-        };
-        let Ok(sealing) = crate::channel_sealing(
-            &ctx.doc,
-            &ctx.blobs,
-            ctx.author_id,
-            &ctx.app_key,
-            &settings,
-            &k,
-        )
-        .await
-        else {
-            continue;
-        };
-        let sealing = crate::doc_sealing(sealing);
-        if gestures.is_empty() && commented.is_empty() && withheld.is_empty() {
-            // Nothing endorses it any more. The tally goes rather than sitting at zero:
-            // a reader treats an absent tally and a zero one the same, and one fewer
-            // record is one fewer thing to sync.
-            let _ = channel_doc.del(ctx.author_id, tally_key(subject)).await;
-            let _ = channel_doc
-                .del(ctx.author_id, conversation_key(subject))
-                .await;
-            crate::clear_cached_tally(&ctx.doc, ctx.author_id, channel_id, subject).await;
-            crate::clear_cached_thread(&ctx.doc, ctx.author_id, channel_id, subject).await;
-            outcome.cleared += 1;
-            continue;
-        }
-
-        // Stamped as retention-checked only when EVERY actor behind this subject was read
-        // this pass. Otherwise the previous stamp is carried forward, so a stale check
-        // reads as stale rather than being presented as fresh.
-        //
-        // An actor confirmed by pointer counts as read, and that is the point rather than a
-        // shortcut: byte-identical bytes are a STRONGER proof their endorsements still stand
-        // than downloading and re-parsing would be. So retention stops being the thing that
-        // makes a pass expensive.
-        // What this channel already publishes for the subject. Read once and used
-        // twice — for the stamp to carry forward, and below for whether publishing again
-        // would say anything new.
-        let published_tally = read_tally(ctx, &channel_doc, &sealing, subject).await;
-        let all_reached = all_confirmed(&gestures, &reached, &commented, &comments_reached);
-        let retention = if all_reached {
-            Some(now_iso.clone())
-        } else {
-            retention_of(published_tally.as_ref())
-        };
-
-        let records: Vec<Endorsement> = gestures
-            .into_iter()
-            .chain(commented.iter().cloned())
-            .collect();
-        let mut aggregate = pin_engagement::fold(&records, retention, now_iso.clone())?;
-        // A private channel's own follows are its members, and its members are the only
-        // ones who read its tallies, so the whole set is published for them to see each
-        // other and check the count against.
-        if subject == channel_id && matches!(audience, Audience::Members(_)) {
-            pin_engagement::publish_set(&mut aggregate, pin_engagement::KIND_FOLLOW, &records);
-        }
-        // Published only when what it ASSERTS moved — the gate `cache_tally` below
-        // already has, on the entry it caches. `fold` stamps `updated_at` with the time
-        // it ran, so these bytes differ on every pass whether a count moved or not, and
-        // this entry replicates to every subscriber of the channel.
-        //
-        // Gated on substance alone, with no `tally_is_older` beside it. That guard exists
-        // where a record has two feeders arriving at different distances from the source;
-        // this IS the source.
-        if !crate::cache_is_current(published_tally.as_ref(), &aggregate) {
-            let bytes = crate::seal_doc_value(&sealing, &aggregate)
-                .map_err(|e| format!("encode tally: {e}"))?;
-            channel_doc
-                .set_bytes(ctx.author_id, tally_key(subject), bytes)
-                .await
-                .map_err(|e| format!("write tally {subject}: {e}"))?;
-            outcome.tallies += 1;
-        }
-        // And where this identity's own screens read it. Free here — the fold is already
-        // in hand — where a screen reaching the channel doc for it would have to hold that
-        // replica, which for a channel you own means deriving a namespace the UI has no
-        // other reason to know.
-        crate::cache_tally(
-            &ctx.doc,
-            &ctx.blobs,
-            ctx.author_id,
-            channel_id,
-            subject,
-            &aggregate,
-        )
-        .await;
-
-        // The words, in their own entry. An empty conversation is a deletion rather than an
-        // empty list, for the reason an empty tally is: a reader treats absent and empty the
-        // same, and a subject with likes and no comments should not sync one.
-        if commented.is_empty() && withheld.is_empty() {
-            let _ = channel_doc
-                .del(ctx.author_id, conversation_key(subject))
-                .await;
-            crate::clear_cached_thread(&ctx.doc, ctx.author_id, channel_id, subject).await;
-        } else {
-            let conversation = pin_engagement::Conversation {
-                comments: commented,
-                updated_at: now_iso.clone(),
-                withheld,
-            };
-            // The same gate for the same reason: `updated_at` is stamped per pass, so
-            // the bytes move whether the conversation did or not. The comments are signed
-            // records, so comparing them IS the set comparison — a conversation still
-            // carries its set where a tally has folded one down to a number.
-            let published = read_conversation(ctx, &channel_doc, &sealing, subject).await;
-            if !crate::thread_is_current(published.as_ref(), &conversation) {
-                let bytes = crate::seal_doc_value(&sealing, &conversation)
-                    .map_err(|e| format!("encode conversation: {e}"))?;
-                channel_doc
-                    .set_bytes(ctx.author_id, conversation_key(subject), bytes)
-                    .await
-                    .map_err(|e| format!("publish conversation: {e}"))?;
-                outcome.comments.published += 1;
-            }
-            crate::cache_thread(
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                channel_id,
-                subject,
-                &conversation,
-            )
-            .await;
-        }
+        fold_subject(ctx, &scope, &mut audiences, subject, &mut outcome).await?;
     }
 
     // After the fold, so a pass that failed partway leaves the old mark and the next pass
@@ -1996,6 +1803,251 @@ pub async fn engagement_once<N: crate::net::Network>(
     .await;
 
     Ok(outcome)
+}
+
+/// What every subject folded in one pass reads, gathered once for the pass.
+#[derive(Clone, Copy)]
+struct FoldScope<'a> {
+    settings: &'a SettingsView,
+    own_did: &'a str,
+    /// The subjects this identity folds, each to the channel whose doc carries its tally.
+    subjects: &'a SubjectTable,
+    /// Both logs as listed after every write of the pass, so each subject folds from the
+    /// same moment.
+    log_rkeys: &'a [String],
+    comment_rkeys: &'a [String],
+    blocked: &'a BTreeSet<String>,
+    /// Actors whose directory, and whose comments, this pass actually read.
+    reached: &'a BTreeSet<String>,
+    comments_reached: &'a BTreeSet<String>,
+    graph: &'a BTreeSet<String>,
+    now_iso: &'a str,
+}
+
+/// Fold one subject from the logs and publish what moved: its tally and conversation into
+/// the channel doc, and the caches this identity's own screens read. This identity's own did
+/// folds its person tally instead. `audiences` caches each channel's roster across the
+/// subjects of one pass.
+async fn fold_subject<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    scope: &FoldScope<'_>,
+    audiences: &mut HashMap<String, Audience>,
+    subject: &str,
+    outcome: &mut EngagementOutcome,
+) -> Result<(), String> {
+    let FoldScope {
+        settings,
+        own_did,
+        subjects,
+        log_rkeys,
+        comment_rkeys,
+        blocked,
+        reached,
+        comments_reached,
+        graph,
+        now_iso,
+    } = *scope;
+    if subject == own_did {
+        outcome.folded += 1;
+        fold_person(
+            ctx, &log_rkeys, own_did, &blocked, &reached, &now_iso, outcome,
+        )
+        .await?;
+        return Ok(());
+    }
+    let Some(channel_id) = subjects.get(subject) else {
+        return Ok(());
+    };
+    outcome.folded += 1;
+    // From the LOG, not from what this pass happened to see.
+    //
+    // `found` is one pass's observations: this identity's own endorsements, the actors
+    // it crawled, and whatever was knocked through. A knocked record is in there for
+    // exactly the pass it arrived on — its actor is outside the graph by definition, so
+    // no later crawl reloads it — and folding from `found` therefore counted it once
+    // and then quietly un-counted it on the next pass. The number appeared and vanished
+    // while the record sat in the log the whole time.
+    //
+    // The log IS the backing set a count asserts, so it is what a count is folded from.
+    // `found` keeps its job of deciding what the log should say; it just stops standing
+    // in for the log afterwards.
+    let audience = match audiences.get(channel_id) {
+        Some(audience) => audience.clone(),
+        None => match audience_of(ctx, &settings, channel_id).await {
+            Ok(audience) => {
+                audiences.insert(channel_id.clone(), audience.clone());
+                audience
+            }
+            // A roster that will not read could be hiding a removal, so this subject's
+            // count stands as it was rather than being folded from a set that might
+            // include somebody no longer in it.
+            Err(e) => {
+                outcome.problems.push(problem(channel_id, "roster", &e));
+                return Ok(());
+            }
+        },
+    };
+    let gestures: Vec<Endorsement> = log_records_for(ctx, &log_rkeys, subject)
+        .await
+        .into_iter()
+        .filter(|r| audience.admits(&r.actor, own_did) && !blocked.contains(&r.actor))
+        .collect();
+    // Comments are counted by the same fold: `kind` drives it, so a `comment` tally
+    // appears beside the others with its own set and its own root, and a row reads one
+    // record for every number it shows.
+    // Asked before the cap, so the same set answers both: what is published is what is
+    // counted, and a tally claiming more than its conversation shows would be a number
+    // whose backing set the holder had in part chosen not to produce.
+    let (blocked_held, held): (Vec<Endorsement>, Vec<Endorsement>) =
+        crate::comments::held_for(ctx, &comment_rkeys, subject)
+            .await
+            .into_iter()
+            .filter(|c| audience.admits(&c.actor, own_did))
+            .partition(|c| blocked.contains(&c.actor));
+    // A blocked person's comment leaves the conversation and the count, and a placeholder
+    // stands where it was, so the replies under it can still be reached.
+    let withheld = withheld_in_place(&blocked_held);
+    let before = held.len();
+    let allowed: Vec<Endorsement> = held
+        .into_iter()
+        .filter(|c| crate::comments::publishes(ctx.comment_policy, c, &graph))
+        .collect();
+    outcome.comments.withheld += before - allowed.len();
+
+    let (commented, dropped) = pin_engagement::newest_comments(allowed);
+    outcome.comments.dropped += dropped;
+
+    let channel_doc = open_channel_doc(ctx, channel_id).await?;
+    let Some(k) = owned_channel_key(&settings, channel_id) else {
+        return Ok(());
+    };
+    let Ok(sealing) = crate::channel_sealing(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &settings,
+        &k,
+    )
+    .await
+    else {
+        return Ok(());
+    };
+    let sealing = crate::doc_sealing(sealing);
+    if gestures.is_empty() && commented.is_empty() && withheld.is_empty() {
+        // Nothing endorses it any more. The tally goes rather than sitting at zero:
+        // a reader treats an absent tally and a zero one the same, and one fewer
+        // record is one fewer thing to sync.
+        let _ = channel_doc.del(ctx.author_id, tally_key(subject)).await;
+        let _ = channel_doc
+            .del(ctx.author_id, conversation_key(subject))
+            .await;
+        crate::clear_cached_tally(&ctx.doc, ctx.author_id, channel_id, subject).await;
+        crate::clear_cached_thread(&ctx.doc, ctx.author_id, channel_id, subject).await;
+        outcome.cleared += 1;
+        return Ok(());
+    }
+
+    // Stamped as retention-checked only when EVERY actor behind this subject was read
+    // this pass. Otherwise the previous stamp is carried forward, so a stale check
+    // reads as stale rather than being presented as fresh.
+    //
+    // An actor confirmed by pointer counts as read, and that is the point rather than a
+    // shortcut: byte-identical bytes are a STRONGER proof their endorsements still stand
+    // than downloading and re-parsing would be. So retention stops being the thing that
+    // makes a pass expensive.
+    // What this channel already publishes for the subject. Read once and used
+    // twice — for the stamp to carry forward, and below for whether publishing again
+    // would say anything new.
+    let published_tally = read_tally(ctx, &channel_doc, &sealing, subject).await;
+    let all_reached = all_confirmed(&gestures, &reached, &commented, &comments_reached);
+    let retention = if all_reached {
+        Some(now_iso.to_string())
+    } else {
+        retention_of(published_tally.as_ref())
+    };
+
+    let records: Vec<Endorsement> = gestures
+        .into_iter()
+        .chain(commented.iter().cloned())
+        .collect();
+    let mut aggregate = pin_engagement::fold(&records, retention, now_iso.to_string())?;
+    // A private channel's own follows are its members, and its members are the only
+    // ones who read its tallies, so the whole set is published for them to see each
+    // other and check the count against.
+    if subject == channel_id && matches!(audience, Audience::Members(_)) {
+        pin_engagement::publish_set(&mut aggregate, pin_engagement::KIND_FOLLOW, &records);
+    }
+    // Published only when what it ASSERTS moved — the gate `cache_tally` below
+    // already has, on the entry it caches. `fold` stamps `updated_at` with the time
+    // it ran, so these bytes differ on every pass whether a count moved or not, and
+    // this entry replicates to every subscriber of the channel.
+    //
+    // Gated on substance alone, with no `tally_is_older` beside it. That guard exists
+    // where a record has two feeders arriving at different distances from the source;
+    // this IS the source.
+    if !crate::cache_is_current(published_tally.as_ref(), &aggregate) {
+        let bytes = crate::seal_doc_value(&sealing, &aggregate)
+            .map_err(|e| format!("encode tally: {e}"))?;
+        channel_doc
+            .set_bytes(ctx.author_id, tally_key(subject), bytes)
+            .await
+            .map_err(|e| format!("write tally {subject}: {e}"))?;
+        outcome.tallies += 1;
+    }
+    // And where this identity's own screens read it. Free here — the fold is already
+    // in hand — where a screen reaching the channel doc for it would have to hold that
+    // replica, which for a channel you own means deriving a namespace the UI has no
+    // other reason to know.
+    crate::cache_tally(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        channel_id,
+        subject,
+        &aggregate,
+    )
+    .await;
+
+    // The words, in their own entry. An empty conversation is a deletion rather than an
+    // empty list, for the reason an empty tally is: a reader treats absent and empty the
+    // same, and a subject with likes and no comments should not sync one.
+    if commented.is_empty() && withheld.is_empty() {
+        let _ = channel_doc
+            .del(ctx.author_id, conversation_key(subject))
+            .await;
+        crate::clear_cached_thread(&ctx.doc, ctx.author_id, channel_id, subject).await;
+    } else {
+        let conversation = pin_engagement::Conversation {
+            comments: commented,
+            updated_at: now_iso.to_string(),
+            withheld,
+        };
+        // The same gate for the same reason: `updated_at` is stamped per pass, so
+        // the bytes move whether the conversation did or not. The comments are signed
+        // records, so comparing them IS the set comparison — a conversation still
+        // carries its set where a tally has folded one down to a number.
+        let published = read_conversation(ctx, &channel_doc, &sealing, subject).await;
+        if !crate::thread_is_current(published.as_ref(), &conversation) {
+            let bytes = crate::seal_doc_value(&sealing, &conversation)
+                .map_err(|e| format!("encode conversation: {e}"))?;
+            channel_doc
+                .set_bytes(ctx.author_id, conversation_key(subject), bytes)
+                .await
+                .map_err(|e| format!("publish conversation: {e}"))?;
+            outcome.comments.published += 1;
+        }
+        crate::cache_thread(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            channel_id,
+            subject,
+            &conversation,
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// Whether every record behind one subject had its actor confirmed this pass.
