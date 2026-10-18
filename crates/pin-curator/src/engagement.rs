@@ -2847,16 +2847,12 @@ fn crawl_this_pass(ticks: u32, crawl_every: u32, out_of_band: bool) -> bool {
 /// pass itself writes on every turn costs a spin. Three collections, all written by
 /// somebody other than this loop:
 ///
-/// - `endorse` is where this identity's own gestures land, written by the frontend. It is
-///   the whole reason a doc wake is worth having: a like of your own moves a count, and
-///   nothing else would tell this loop so.
-/// - `comment` is the same for words, and the identity loop already takes it despite
-///   `mint_bodies` writing there, because that write converges — a body is minted once and
-///   the next pass writes nothing.
-/// - `settings` is where a follow lands. A woken pass reads a newly followed person, whose
-///   profile feed is empty on screen until their record is held — see `unread_follows`.
-///   Only as a write from another instance: one made here comes through the settings
-///   command, which asks for the pass itself.
+/// - `endorse`, `comment` and `settings` are this identity's own acts: a like or a comment
+///   of your own moves a count, and a follow is what a pass reads a newly followed person
+///   for, whose profile feed is empty on screen until their record is held — see
+///   `unread_follows`. Each wakes a pass ONLY as a write from another instance, which may
+///   have stopped before anything ran. One made here comes through a command, or through
+///   the identity pass's follow reconcile, and those ask for the pass themselves.
 /// - `members` is where an invitation or a removal lands. A woken pass publishes the
 ///   channel's member tree, so a removal locks its member out in seconds rather than at
 ///   the next cadence. The pass writes only the tree's publish state, which is in
@@ -2877,12 +2873,17 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
-    if key.starts_with(&pin_derive::collection_prefix(crate::SETTINGS_COLLECTION)) {
+    if [
+        pin_derive::ENDORSE_COLLECTION,
+        pin_derive::COMMENT_COLLECTION,
+        crate::SETTINGS_COLLECTION,
+    ]
+    .iter()
+    .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
+    {
         return remote;
     }
     [
-        pin_derive::ENDORSE_COLLECTION,
-        pin_derive::COMMENT_COLLECTION,
         pin_derive::MEMBERS_COLLECTION,
         // A block made or lifted, here or on another instance, moves every count at once.
         pin_derive::BLOCK_COLLECTION,
@@ -2914,9 +2915,10 @@ enum Woke {
 /// tally the moment it lands, and at the start finishes any fold the doc says is owed, while
 /// a pass may be minutes into a crawl; the two meet only at the fold, under `fold_lock`.
 ///
-/// A DOC WRITE OR AN ASK WAKES A PASS EARLY: a gesture of this identity's own lands in
-/// `endorse`, and a follow is a settings command, which asks. Without either the cadence
-/// exists to poll for them. A woken pass never crawls — see `crawl_this_pass`.
+/// AN ASK OR A DOC WRITE WAKES A PASS EARLY: a gesture, a comment or a follow of this
+/// identity's own is a command, which asks; one synced in from another instance, an
+/// invitation or a block is a write. Without either the cadence exists to poll for them. A
+/// woken pass never crawls — see `crawl_this_pass`.
 pub async fn run_engagement_loop<N: crate::net::Network>(
     ctx: EngagementContext<N>,
     own_did: String,
@@ -3873,24 +3875,17 @@ mod tests {
     }
 
     #[test]
-    fn a_gesture_of_this_identitys_own_wakes_the_fold() {
-        // The case the doc wake exists for. A like is written by the FRONTEND, so nothing
-        // else in this loop would hear about it and the cadence was there to poll for one.
-        assert!(fold_input_moved(&wrote("endorse/like:abc")));
-        assert!(fold_input_moved(&wrote("comment/abc:def")));
-        // A follow lands in settings, and a woken pass is what reads the person followed.
-        // A follow made here asks through the settings command; one synced from another
-        // instance wakes it.
-        assert!(!fold_input_moved(&wrote("settings/self")));
-        assert!(fold_input_moved(&synced("settings/self")));
-        assert!(!fold_input_moved(&wrote("settings-pointer/x")));
+    fn an_own_act_wakes_the_fold_only_from_another_instance() {
+        // A gesture, a comment or a follow made here is a command, which asks for the pass.
+        // One synced in from another instance of this identity wakes it, since that
+        // instance may have stopped before its fold ran.
+        for own in ["endorse/like:abc", "comment/abc:def", "settings/self"] {
+            assert!(!fold_input_moved(&wrote(own)), "{own} made here");
+            assert!(fold_input_moved(&synced(own)), "{own} synced in");
+        }
+        assert!(!fold_input_moved(&synced("settings-pointer/x")));
         // An invitation or a removal, which republishes the member tree.
         assert!(fold_input_moved(&wrote("members/chan:abc")));
-
-        // Both directions of write. A remote one is another instance of this identity
-        // syncing in a gesture it made while it was the one that happened to be up, and
-        // the fold reads the doc rather than what this instance did.
-        assert!(fold_input_moved(&synced("endorse/pin:abc")));
     }
 
     #[test]
@@ -3941,7 +3936,7 @@ mod tests {
             );
         }
         // And the one that does.
-        assert!(fold_input_moved(&wrote("comment/abc:def")));
+        assert!(fold_input_moved(&synced("comment/abc:def")));
     }
 }
 

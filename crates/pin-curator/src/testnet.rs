@@ -1292,19 +1292,20 @@ mod loops {
                 "the first pass crawls, so a fresh start learns what it missed",
             );
 
+            // A block, which still wakes on a write made here.
             crate::write_record(
                 &doc,
                 author,
-                pin_derive::ENDORSE_COLLECTION,
-                "like:abc",
-                b"x".to_vec(),
+                pin_derive::BLOCK_COLLECTION,
+                "did:dht:nobody",
+                b"{}".to_vec(),
             )
             .await
-            .expect("write endorsement");
+            .expect("write block");
 
             assert!(
                 folds_reach(&passes, 2, Duration::from_secs(5)).await,
-                "the endorsement woke a second pass",
+                "the block woke a second pass",
             );
         })
         .await;
@@ -1357,8 +1358,8 @@ mod loops {
     /// The spin guard, with the liveness half that makes it mean anything.
     ///
     /// "No second pass" is satisfied just as well by a loop that died, so this writes the
-    /// log the pass itself writes, insists nothing happened, and THEN writes an
-    /// endorsement to prove the stream was being read the whole time.
+    /// log the pass itself writes, insists nothing happened, and THEN writes a
+    /// block to prove the stream was being read the whole time.
     #[tokio::test]
     async fn its_own_log_does_not_wake_it_and_the_loop_is_still_listening() {
         let world = World::new();
@@ -1390,15 +1391,16 @@ mod loops {
                 "the fold is not woken by its own output",
             );
 
+            // A block, which still wakes on a write made here.
             crate::write_record(
                 &doc,
                 author,
-                pin_derive::ENDORSE_COLLECTION,
-                "like:abc",
-                b"x".to_vec(),
+                pin_derive::BLOCK_COLLECTION,
+                "did:dht:nobody",
+                b"{}".to_vec(),
             )
             .await
-            .expect("write endorsement");
+            .expect("write block");
 
             assert!(
                 folds_reach(&passes, 2, Duration::from_secs(5)).await,
