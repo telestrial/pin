@@ -1138,6 +1138,7 @@ pub async fn curator_start_repack(
         author_id: engine.author_id,
         sia: sia.session(),
         app_key,
+        asks: engine.asks.clone(),
     };
     let loop_handle =
         sia.detach(async move {

@@ -51,9 +51,6 @@ use crate::{read_record, read_settings, InstanceAddr, SettingsView};
 /// us from trying the tab that is actually awake.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where this identity's own manifests are kept, each under its channel's id.
-const OWN_CHANNEL_COLLECTION: &str = "channel";
-
 /// How long the whole knock gets once a connection is open.
 const KNOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -946,7 +943,7 @@ async fn own_manifest(
         &ctx.doc,
         &ctx.blobs,
         ctx.author_id,
-        OWN_CHANNEL_COLLECTION,
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
         channel_id,
     )
     .await
@@ -1473,7 +1470,9 @@ fn deliverable_written(event: &LiveEvent) -> bool {
         return remote;
     }
     // A post published or edited: who it mentions is pointed at it.
-    key.starts_with(&pin_derive::collection_prefix(OWN_CHANNEL_COLLECTION))
+    key.starts_with(&pin_derive::collection_prefix(
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
+    ))
 }
 
 /// What ended a wait.
@@ -2656,7 +2655,7 @@ mod tests {
                 crate::write_record(
                     &doc,
                     author,
-                    OWN_CHANNEL_COLLECTION,
+                    crate::own_manifest::OWN_MANIFEST_COLLECTION,
                     &pin_crypto::channel_id(&k),
                     blob.into_bytes(),
                 )
@@ -2735,7 +2734,7 @@ mod tests {
         crate::write_record(
             &bob.doc,
             bob.author_id,
-            OWN_CHANNEL_COLLECTION,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
             &pin_crypto::channel_id(&PRIV),
             b"will not open".to_vec(),
         )

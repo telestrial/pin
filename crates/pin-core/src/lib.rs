@@ -821,6 +821,7 @@ pub async fn start_repack_loop(
         author_id: eng.author_id,
         sia: sia(),
         app_key,
+        asks: eng.asks.clone(),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_repack_loop(

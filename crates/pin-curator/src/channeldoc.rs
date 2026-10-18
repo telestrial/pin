@@ -53,9 +53,6 @@ use crate::{read_record, read_settings};
 pub(crate) const MANIFEST_COLLECTION: &str = "manifest";
 pub(crate) const MANIFEST_RKEY: &str = "self";
 
-/// The main doc's collection of owned channels' manifests — this loop's source.
-const OWN_COLLECTION: &str = "channel";
-
 /// TXT record name prefix for the chunked read ticket.
 pub(crate) const TICKET_PREFIX: &str = "_d";
 
@@ -119,20 +116,27 @@ pub async fn channel_docs_once(
             outcome.failed += 1;
             continue;
         };
-        let sealed =
-            match read_record(&ctx.doc, &ctx.blobs, ctx.author_id, OWN_COLLECTION, id).await {
-                Ok(Some(bytes)) => bytes,
-                // No manifest recorded for this channel yet — nothing to serve, and not a
-                // failure.
-                Ok(None) => {
-                    outcome.unpublished += 1;
-                    continue;
-                }
-                Err(_) => {
-                    outcome.failed += 1;
-                    continue;
-                }
-            };
+        let sealed = match read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            id,
+        )
+        .await
+        {
+            Ok(Some(bytes)) => bytes,
+            // No manifest recorded for this channel yet — nothing to serve, and not a
+            // failure.
+            Ok(None) => {
+                outcome.unpublished += 1;
+                continue;
+            }
+            Err(_) => {
+                outcome.failed += 1;
+                continue;
+            }
+        };
 
         let content = match crate::channel_sealing(
             &ctx.doc,
@@ -304,10 +308,10 @@ mod tests {
 
     #[test]
     fn the_source_collection_is_where_a_commit_records_a_manifest() {
-        // `lib/channelLocator.ts`: OWN_COLLECTION = 'channel', keyed by channelID. Read
+        // `lib/channelLocator.ts`: crate::own_manifest::OWN_MANIFEST_COLLECTION = 'channel', keyed by channelID. Read
         // the wrong collection and every channel looks unpublished forever.
         assert_eq!(
-            pin_derive::record_key(OWN_COLLECTION, "chan-1"),
+            pin_derive::record_key(crate::own_manifest::OWN_MANIFEST_COLLECTION, "chan-1"),
             b"channel/chan-1".to_vec()
         );
     }

@@ -342,7 +342,7 @@ async fn own_subjects<N: crate::net::Network>(
             &ctx.doc,
             &ctx.blobs,
             ctx.author_id,
-            OWN_CHANNEL_COLLECTION,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
             &owned.channel_id,
         )
         .await
@@ -653,9 +653,6 @@ pub(crate) async fn read_person_tally(
     .ok()??;
     serde_json::from_slice(&raw).ok()
 }
-
-/// The main doc's collection of owned channels' manifests.
-const OWN_CHANNEL_COLLECTION: &str = "channel";
 
 /// The key of one channel this identity publishes, from its settings.
 fn owned_channel_key(settings: &SettingsView, channel_id: &str) -> Option<[u8; 32]> {

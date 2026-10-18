@@ -27,10 +27,6 @@ use pin_manifest::ChannelManifest;
 
 use crate::{list_rkeys, read_record, read_settings, write_record};
 
-/// Where an owned channel's manifest is recorded — the same collection the commit
-/// path writes, and the reason a Curator-side rewrite can reach the screen at all.
-const OWN_COLLECTION: &str = "channel";
-
 /// 10 data shards x 4 MiB. The same figure the publish path uses for shard math.
 const SLAB_DATA_BYTES: f64 = 10.0 * 4.0 * 1024.0 * 1024.0;
 /// Pack to ~95% of a slab, so a rounding edge can't spill into a second one.
@@ -243,6 +239,8 @@ pub struct RepackContext {
     /// A connected Sia session — every leg of a pass is a Sia call.
     pub sia: Arc<pin_sia::Session>,
     pub app_key: [u8; 32],
+    /// What a rewritten manifest's commit asks of the other loops.
+    pub asks: crate::Asks,
 }
 
 /// What one pass did.
@@ -387,7 +385,7 @@ async fn read_own_manifest(
         &ctx.doc,
         &ctx.blobs,
         ctx.author_id,
-        OWN_COLLECTION,
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
         channel_id,
     )
     .await
@@ -399,27 +397,6 @@ async fn read_own_manifest(
     let (json, _) =
         pin_channel::open_as_author(&ctx.app_key, k, &blob, pin_channel::Kind::Manifest).ok()?;
     serde_json::from_slice(&json).ok()
-}
-
-/// Put the rewritten manifest back, so the screen sees what the Curator did. This is
-/// the whole reason the record exists — without it a tab keeps rendering item URLs
-/// whose objects this pass is about to delete.
-///
-/// Records the blob the publish uploaded, so the doc's copy and the object on Sia are the
-/// same bytes rather than two seals of one manifest.
-async fn write_own_manifest(
-    ctx: &RepackContext,
-    channel_id: &str,
-    blob: String,
-) -> Result<(), String> {
-    write_record(
-        &ctx.doc,
-        ctx.author_id,
-        OWN_COLLECTION,
-        channel_id,
-        blob.into_bytes(),
-    )
-    .await
 }
 
 async fn read_pin(ctx: &RepackContext, rkey: &str) -> Option<PinnedRecord> {
@@ -559,15 +536,22 @@ async fn rewrite_channels(
         // timestamps, so nothing reorders.
         manifest.published_at = now_iso.to_string();
         let json = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
-        let sealing = crate::manifest_sealing(
-            Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
-            &ctx.app_key,
+        // Through the one commit every owned manifest takes, so the publish state the
+        // keep-alive re-signs the locator from names this object rather than the one whose
+        // items this pass is about to delete.
+        crate::commit_own_manifest(
+            &crate::OwnManifestContext {
+                doc: ctx.doc.clone(),
+                blobs: ctx.blobs.clone(),
+                author_id: ctx.author_id,
+                app_key: ctx.app_key,
+                sia: ctx.sia.clone(),
+                asks: ctx.asks.clone(),
+            },
             &k,
             &json,
         )
         .await?;
-        let published = pin_channel::publish(&ctx.sia, &sealing, &json).await?;
-        write_own_manifest(ctx, channel_id, published.blob).await?;
         count += 1;
     }
     Ok(count)

@@ -88,6 +88,7 @@ pub mod membership;
 mod mentions;
 pub mod moderation;
 pub mod net;
+mod own_manifest;
 mod reading;
 mod receipts;
 mod rendezvous;
@@ -126,6 +127,7 @@ pub use instance::{
 pub use keepalive::{
     keep_alive_once, run_keep_alive_loop, KeepAliveContext, KeepAliveOutcome, SettingsLocator,
 };
+pub use own_manifest::{after_publish_json, commit_own_manifest, OwnManifestContext};
 #[cfg(test)]
 use reading::reading;
 pub use reading::{reading_json, ReadChannel, Reading};
