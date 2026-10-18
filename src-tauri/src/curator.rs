@@ -601,6 +601,26 @@ pub async fn docs_get_record(
     }
 }
 
+/// Everyone the mention picker can offer, ranked with the people in `context` first — the
+/// desktop half of pin-core's `mention_candidates`, over the Curator's own doc.
+#[tauri::command]
+pub async fn curator_mention_candidates(
+    state: tauri::State<'_, CuratorState>,
+    app_key_hex: String,
+    context: Vec<String>,
+) -> Result<Vec<pin_curator::people::MentionCandidate>, String> {
+    let engine = current_engine(&state)?;
+    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
+    pin_curator::people::mention_candidates(
+        &engine.doc,
+        &engine.blobs,
+        engine.author_id,
+        &app_key,
+        &context,
+    )
+    .await
+}
+
 /// One page of this identity's Activity, as JSON — the desktop half of pin-core's
 /// `activity_page`, over the Curator's own doc.
 #[tauri::command]

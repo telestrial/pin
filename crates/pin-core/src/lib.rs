@@ -2453,6 +2453,28 @@ pub fn reading_channels(settings_json: &str, held_json: &str) -> Result<String, 
     pin_curator::reading_json(settings_json, held_json).map_err(|e| JsValue::from_str(&e))
 }
 
+/// Everyone the mention picker can offer, ranked with the people in `context` first — see
+/// `pin_curator::people`. As JSON, a list of `MentionCandidate`.
+#[wasm_bindgen]
+pub async fn mention_candidates(
+    app_key_hex: String,
+    context: Vec<String>,
+) -> Result<String, JsValue> {
+    let eng = engine()?;
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let people = pin_curator::people::mention_candidates(
+        &eng.doc,
+        &eng.blobs,
+        eng.author_id,
+        &app_key,
+        &context,
+    )
+    .await
+    .map_err(je)?;
+    serde_json::to_string(&people).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
 /// One page of this identity's Activity, newest first, as JSON (`ActivityPage`): the items
 /// from `offset`, at most `limit` of them, and the total and unread counts across the whole
 /// list. A `limit` of zero answers the counts alone.
