@@ -19,9 +19,11 @@ fn key32(channel_key: &[u8]) -> Result<[u8; 32], String> {
         .map_err(|_| format!("channel key must be 32 bytes; got {}", channel_key.len()))
 }
 
-/// Seal a manifest as its author, upload it, and publish the pointer.
+/// Commit an owned channel's manifest through the Curator: seal it as its author, upload
+/// it, point the locator at it, record the publish state and the blob, reclaim the
+/// generation two back, and ask delivery.
 #[tauri::command]
-pub async fn channel_publish(
+pub async fn channel_commit(
     state: tauri::State<'_, SiaState>,
     curator: tauri::State<'_, crate::curator::CuratorState>,
     app_key_hex: String,
@@ -30,18 +32,20 @@ pub async fn channel_publish(
 ) -> Result<pin_channel::Published, String> {
     let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key must be 64 hex chars")?;
     let key = key32(&channel_key)?;
-    // The doc is read only for a members-only channel, whose epoch is its roster's.
-    let engine = crate::curator::current_engine(&curator).ok();
+    let engine = crate::curator::current_engine(&curator)?;
     state
         .run(move |s| async move {
-            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-            let doc = engine
-                .as_ref()
-                .zip(blobs.as_ref())
-                .map(|(e, b)| (&e.doc, b, e.author_id));
-            let sealing =
-                pin_curator::manifest_sealing(doc, &app_key, &key, &manifest_json).await?;
-            pin_channel::publish(&s, &sealing, &manifest_json).await
+            let ctx = pin_curator::OwnManifestContext {
+                doc: engine.doc.clone(),
+                blobs: (*engine.blobs).clone(),
+                author_id: engine.author_id,
+                app_key,
+                sia: s,
+                asks: engine.asks.clone(),
+            };
+            pin_curator::commit_own_manifest(&ctx, &key, &manifest_json)
+                .await
+                .inspect_err(|e| log::warn!("curator manifest: commit: {e}"))
         })
         .await
 }

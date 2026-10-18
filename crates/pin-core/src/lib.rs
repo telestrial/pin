@@ -1651,11 +1651,11 @@ pub fn content_hash(bytes: &[u8]) -> String {
 // nothing to use it — and JSON is the plaintext inside every manifest already sealed on
 // Sia regardless, so it is what has to be produced either way.
 
-/// Seal a manifest as its author, upload it, and publish the pointer. Returns
-/// `Published` as JSON — the caller needs the object id to reclaim the generation it
-/// superseded, and the blob to record the same bytes in the doc.
+/// Commit an owned channel's manifest through the Curator: seal it as its author, upload
+/// it, point the locator at it, record the publish state and the blob, reclaim the
+/// generation two back, and ask delivery. Returns `Published` as JSON.
 #[wasm_bindgen]
-pub async fn channel_publish(
+pub async fn channel_commit(
     app_key_hex: String,
     channel_key: &[u8],
     manifest_json: String,
@@ -1663,20 +1663,34 @@ pub async fn channel_publish(
     let app_key = decode_app_key(&app_key_hex)
         .ok_or_else(|| JsValue::from_str("app key must be 64 hex chars"))?;
     let key = key32(channel_key)?;
-    // The doc is read only for a members-only channel, whose epoch is its roster's.
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let doc = eng
-        .as_ref()
-        .zip(blobs.as_ref())
-        .map(|(e, b)| (&e.doc, b, e.author_id));
-    let sealing = pin_curator::manifest_sealing(doc, &app_key, &key, &manifest_json)
+    let eng = engine()?;
+    let ctx = pin_curator::OwnManifestContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key,
+        sia: sia(),
+        asks: eng.asks.clone(),
+    };
+    let published = pin_curator::commit_own_manifest(&ctx, &key, &manifest_json)
         .await
-        .map_err(je)?;
-    let published = pin_channel::publish(&sia(), &sealing, &manifest_json)
-        .await
-        .map_err(je)?;
+        .map_err(|e| {
+            log::warn!("curator manifest: commit: {e}");
+            je(e)
+        })?;
     serde_json::to_string(&published).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
+/// What publishing object `id` at `url` makes of the publish state `prev_json`, and the
+/// generation it frees: `{"state": …, "reclaim": id | null}`. The commit's own rule apart
+/// from any network, for the integration tier's fake.
+#[wasm_bindgen]
+pub fn publish_state_after(
+    prev_json: Option<String>,
+    id: String,
+    url: String,
+) -> Result<String, JsValue> {
+    pin_curator::after_publish_json(prev_json.as_deref(), &id, &url).map_err(je)
 }
 
 /// Seal a payload as a channel's author would, with nothing uploaded. The integration

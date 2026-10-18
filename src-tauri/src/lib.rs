@@ -174,7 +174,7 @@ pub fn run() {
             sia::sia_resolve_object_id,
             sia::sia_delete_object,
             sia::sia_prune_slabs,
-            channel::channel_publish,
+            channel::channel_commit,
             channel::channel_resolve,
             channel::channel_resolve_profile,
             channel::channel_fetch_follower_count,
