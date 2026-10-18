@@ -88,6 +88,8 @@ pub struct EngagementContext<N: crate::net::Network> {
     /// the log as it stands when it lists it, and one listed before another's write but
     /// published after it would put back a count that write had moved.
     pub fold_lock: FoldLock,
+    /// What a command asks of this loop: a pass now, which never crawls.
+    pub asks: crate::Asks,
 }
 
 /// One fold at a time, whoever is folding. A token in a one-slot channel: taking it holds
@@ -2891,6 +2893,8 @@ enum Woke {
     Scheduled,
     /// A record the fold reads was written, here or on another instance of this identity.
     Written,
+    /// A command asked for a pass: something it reads was just made here.
+    Asked,
     /// The doc's stream closed and will not wake us again.
     Ended,
 }
@@ -2928,8 +2932,9 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
         }
     }
     let mut events = Some(Box::pin(events));
+    let asked = ctx.asks.engagement_asked();
 
-    // Passes: the cadence, and a doc write that moved what a fold reads.
+    // Passes: the cadence, an ask, and a doc write that moved what a fold reads.
     let passes = async {
         let mut ticks: u32 = 0;
         let mut out_of_band = false;
@@ -2938,8 +2943,15 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
             on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
 
             let scheduled = async {
-                n0_future::time::sleep(cadence).await;
-                Woke::Scheduled
+                let timer = async {
+                    n0_future::time::sleep(cadence).await;
+                    Woke::Scheduled
+                };
+                let asked_now = async {
+                    asked.wait().await;
+                    Woke::Asked
+                };
+                n0_future::future::race(timer, asked_now).await
             };
             let woke = match events.as_mut() {
                 Some(stream) => {
@@ -2967,7 +2979,7 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
                     ticks = ticks.wrapping_add(1);
                     false
                 }
-                Woke::Written => true,
+                Woke::Written | Woke::Asked => true,
                 // Dropped rather than re-polled: a closed stream yields `None` forever, so
                 // racing it again would return instantly and turn the cadence into a spin. The
                 // pass that follows folds without crawling, which is one redundant fold and

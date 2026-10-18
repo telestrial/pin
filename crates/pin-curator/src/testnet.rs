@@ -504,6 +504,7 @@ impl Identity {
             inbox: pin_rpc::new_inbox(),
             instance_id: TEST_INSTANCE.to_string(),
             fold_lock: Default::default(),
+            asks: Default::default(),
         }
     }
 
@@ -1295,6 +1296,42 @@ mod loops {
         // between the two numbers is the crawl and not the fold.
         assert_eq!(reached(0), 2, "the first pass read the graph");
         assert_eq!(reached(1), 1, "the woken pass read only its own");
+    }
+
+    /// A command asking for a pass wakes one with nothing written, and it folds without
+    /// crawling, as a woken pass does. Following somebody is how: the settings command asks,
+    /// and the pass reads the person newly followed.
+    #[tokio::test]
+    async fn being_asked_wakes_a_fold_without_crawling() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let them = Identity::new(&world, 2).await;
+        world.publish(
+            &them.did,
+            "sia://them-dir",
+            serde_json::json!({
+                "profile": { "$type": "dev.sia.pin.profile", "username": "them" },
+                "channels": [],
+                "handleFollows": [],
+            }),
+        );
+        me.follows_and_publishes(&[&them.did]).await;
+        let ctx = me.engagement_ctx();
+        let asks = ctx.asks.clone();
+
+        let reported = driving_engagement_with(ctx, &me, |passes| async move {
+            assert!(folds_reach(&passes, 1, Duration::from_secs(5)).await);
+            asks.engage();
+            assert!(
+                folds_reach(&passes, 2, Duration::from_secs(5)).await,
+                "asked, it folds rather than waiting out the cadence",
+            );
+        })
+        .await;
+
+        let reached = |i: usize| reported[i].as_ref().expect("a pass ran").reached;
+        assert_eq!(reached(0), 2, "the first pass read the graph");
+        assert_eq!(reached(1), 1, "the asked pass read only its own");
     }
 
     /// The spin guard, with the liveness half that makes it mean anything.

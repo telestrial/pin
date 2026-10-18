@@ -23,6 +23,7 @@ use crate::{delete_record, read_record, write_record};
 pub struct Asks {
     identity: (async_channel::Sender<()>, async_channel::Receiver<()>),
     deliver: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    engagement: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
 impl Default for Asks {
@@ -30,6 +31,7 @@ impl Default for Asks {
         Self {
             identity: async_channel::bounded(1),
             deliver: async_channel::bounded(1),
+            engagement: async_channel::bounded(1),
         }
     }
 }
@@ -59,6 +61,12 @@ impl Asks {
         let _ = self.deliver.0.try_send(());
     }
 
+    /// Ask the engagement loop for a pass now, which folds and reads anybody newly followed
+    /// without crawling the graph.
+    pub fn engage(&self) {
+        let _ = self.engagement.0.try_send(());
+    }
+
     /// What the identity loop waits on.
     pub fn identity_asked(&self) -> Asked {
         Asked(self.identity.1.clone())
@@ -67,6 +75,11 @@ impl Asks {
     /// What the delivery loop waits on.
     pub fn deliver_asked(&self) -> Asked {
         Asked(self.deliver.1.clone())
+    }
+
+    /// What the engagement loop waits on.
+    pub fn engagement_asked(&self) -> Asked {
+        Asked(self.engagement.1.clone())
     }
 }
 
