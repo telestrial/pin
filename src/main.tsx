@@ -133,12 +133,12 @@ if (import.meta.env.DEV || inTauri()) {
         generateChannelKey,
         channelKeyToBase64,
         deriveChannelID,
-        encryptSettings,
-        deriveSettingsKey,
         deriveChannelDocSeed,
       } = await import('./core/crypto')
       const { CHANNEL_MANIFEST_VERSION } = await import('./core/types')
       const { SETTINGS_VERSION } = await import('./core/settings')
+      const { writeSettings } = await import('./lib/settingsCommand')
+      type Settings = import('./core/settings').DispatchSettings
       type Manifest = import('./core/types').ChannelManifest
       const { openDocs, openChannelDoc, putRecord, startChannelDocLoop } =
         await import('./lib/docs')
@@ -186,7 +186,7 @@ if (import.meta.env.DEV || inTauri()) {
         }),
       )
       // And what tells the loop this channel is ours to serve.
-      const settings = {
+      const settings: Settings = {
         version: SETTINGS_VERSION,
         myChannels: [
           {
@@ -200,16 +200,7 @@ if (import.meta.env.DEV || inTauri()) {
         subscriptions: [],
         updatedAt: new Date().toISOString(),
       }
-      await putRecord(
-        'settings',
-        'self',
-        enc.encode(
-          await encryptSettings(
-            await deriveSettingsKey(appKey),
-            JSON.stringify(settings),
-          ),
-        ),
-      )
+      await writeSettings(hex, settings)
 
       // The namespace the loop will serve this channel under, so the subscriber's
       // import can be checked against it. Opening is idempotent — the loop imports the
@@ -258,10 +249,9 @@ if (import.meta.env.DEV || inTauri()) {
     ) => {
       const hex = hexOverride ?? (await session()).hex
       if (!hex) return 'not signed in'
-      const { encryptSettings, deriveSettingsKey } = await import(
-        './core/crypto'
-      )
       const { SETTINGS_VERSION } = await import('./core/settings')
+      const { writeSettings } = await import('./lib/settingsCommand')
+      type Settings = import('./core/settings').DispatchSettings
       const { openDocs, putRecord, getRecord, startChannelSyncLoop } =
         await import('./lib/docs')
       const { decodeChannelManifest } = await import('./lib/channelLocator')
@@ -269,7 +259,7 @@ if (import.meta.env.DEV || inTauri()) {
 
       await openDocs(hex)
       // What a subscribe leaves behind — the loop reads this to learn who to watch.
-      const settings = {
+      const settings: Settings = {
         version: SETTINGS_VERSION,
         myChannels: [],
         subscriptions: [
@@ -284,16 +274,7 @@ if (import.meta.env.DEV || inTauri()) {
         ],
         updatedAt: new Date().toISOString(),
       }
-      await putRecord(
-        'settings',
-        'self',
-        new TextEncoder().encode(
-          await encryptSettings(
-            await deriveSettingsKey(Uint8Array.fromHex(hex)),
-            JSON.stringify(settings),
-          ),
-        ),
-      )
+      await writeSettings(hex, settings)
 
       // What the pull loop leaves behind after reading the channel from Sia, which is
       // where the content key the ticket is found under comes from. Only once: a poll

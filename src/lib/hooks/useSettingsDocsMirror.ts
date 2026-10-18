@@ -1,9 +1,5 @@
 import { useEffect } from 'react'
-import {
-  decryptSettings,
-  deriveSettingsKey,
-  encryptSettings,
-} from '../../core/crypto'
+import { decryptSettings, deriveSettingsKey } from '../../core/crypto'
 import type { ProfileRecord } from '../../core/profile'
 import { type DispatchSettings, SETTINGS_VERSION } from '../../core/settings'
 import type {
@@ -18,9 +14,9 @@ import {
   getRecord,
   isRemoteChange,
   openDocs,
-  putRecord,
   subscribeDocChanges,
 } from '../docs'
+import { writeSettings } from '../settingsCommand'
 
 // The user's settings mirrored into iroh-docs + Sia — the CANONICAL settings
 // write (Phase C step 4b dropped the atproto settings record). Everything the
@@ -272,9 +268,9 @@ export function useSettingsDocsMirror() {
           dismissedInvitations: state.dismissedInvitations,
           updatedAt,
         }
-        const key = await deriveSettingsKey(appKeyBytes)
-        const enc = await encryptSettings(key, JSON.stringify(settings))
-        await putRecord('settings', 'self', new TextEncoder().encode(enc))
+        // The Curator seals and writes it, and asks the directory and the engagement pass
+        // to run, rather than leaving them to notice the write.
+        await writeSettings(storedKeyHex, settings)
         // Only advance the fingerprint on full success — a failure leaves it
         // stale so the next change/boot retries (no silent loss). Same for the
         // timestamp: claiming to have mirrored state that did not land would let a

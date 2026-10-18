@@ -18,11 +18,15 @@ const { writes } = vi.hoisted(() => ({ writes: [] as string[] }))
 vi.mock('../lib/docs', () => ({
   openDocs: async () => 'namespace-id',
   getRecord: async () => undefined,
-  putRecord: async (collection: string, rkey: string) => {
-    writes.push(`${collection}/${rkey}`)
-  },
   listAll: async () => [],
   subscribeDocChanges: () => () => {},
+}))
+
+// The settings command, recorded as the write it is.
+vi.mock('../lib/settingsCommand', () => ({
+  writeSettings: async () => {
+    writes.push('settings/self')
+  },
 }))
 
 import type { OwnedChannel } from '../core/types'
