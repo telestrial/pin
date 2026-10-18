@@ -663,6 +663,12 @@ export function members_remove(channel_id: string, did: string, now_iso: string)
 export function membership_collection(): string;
 
 /**
+ * Everyone the mention picker can offer, ranked with the people in `context` first — see
+ * `pin_curator::people`. As JSON, a list of `MentionCandidate`.
+ */
+export function mention_candidates(app_key_hex: string, context: string[]): Promise<string>;
+
+/**
  * Block `did` as of `at`, with `undo_json` (a `pin_curator::moderation::Undo`) recording
  * what the block took away. Answers whether anything was written: a block already standing
  * keeps the moment and the record it was made with.
@@ -1254,6 +1260,7 @@ export interface InitOutput {
     readonly members_invite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => any;
     readonly members_remove: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly membership_collection: () => [number, number];
+    readonly mention_candidates: (a: number, b: number, c: number, d: number) => any;
     readonly moderation_block: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly moderation_collections: () => [number, number];
     readonly moderation_read: () => any;
