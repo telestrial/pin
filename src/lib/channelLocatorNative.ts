@@ -31,11 +31,11 @@
 
 import {
   channel_audit_followers,
+  channel_commit,
   channel_fetch_conversations,
   channel_fetch_follower_count,
   channel_fetch_tallies,
   channel_open_blob,
-  channel_publish,
   channel_republish_pointer,
   channel_resolve,
   channel_resolve_conversations_url,
@@ -45,10 +45,8 @@ import {
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
 
-/** Where a published manifest ended up. `objectId` is what the caller reclaims when it
- *  supersedes a generation — the pointer takes seconds to propagate, so the previous
- *  object has to outlive the publish. `blob` is the sealed object exactly as uploaded,
- *  so a copy recorded in the doc is those bytes rather than a second seal. */
+/** Where a committed manifest ended up. `blob` is the sealed object exactly as uploaded,
+ *  which the Curator records in the doc. */
 export type PublishedLocator = {
   locatorKey: string
   objectId: string
@@ -62,7 +60,7 @@ export type ResolvedLocator = { manifestJson: string; blob: string }
 
 /** The session-bound half of the round-trip, per platform. */
 interface ChannelLocatorTransport {
-  publishLocator(
+  commitOwnManifest(
     appKeyHex: string,
     channelKey: Uint8Array,
     manifestJson: string,
@@ -129,10 +127,10 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
     return makeTauriChannelLocator()
   }
   return {
-    publishLocator: async (appKeyHex, channelKey, manifestJson) => {
+    commitOwnManifest: async (appKeyHex, channelKey, manifestJson) => {
       await ensureWasm()
       return JSON.parse(
-        await channel_publish(appKeyHex, channelKey, manifestJson),
+        await channel_commit(appKeyHex, channelKey, manifestJson),
       ) as PublishedLocator
     },
     resolveLocator: async (channelKey, author, appKeyHex) => {
@@ -189,14 +187,20 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
   }
 }
 
-/** Seal a manifest as its author — the head under K, the body under the content key
- *  the AppKey derives — upload it, and sign the pointer. */
-export async function publishLocator(
+/** Commit an owned channel's manifest through the Curator (`pin_curator::
+ *  commit_own_manifest`): seal it as its author, upload it, sign the pointer, record the
+ *  publish state and the blob in the doc, reclaim the generation two back, and ask
+ *  delivery. */
+export async function commitOwnManifest(
   appKeyHex: string,
   channelKey: Uint8Array,
   manifestJson: string,
 ): Promise<PublishedLocator> {
-  return (await transport()).publishLocator(appKeyHex, channelKey, manifestJson)
+  return (await transport()).commitOwnManifest(
+    appKeyHex,
+    channelKey,
+    manifestJson,
+  )
 }
 
 /** Read a channel from K, refusing a manifest its author did not sign. `author` is the

@@ -58,7 +58,7 @@ async function withACirculatedPost(app: ReturnType<typeof createFakeApp>) {
       },
     ],
   })
-  await repostInChannel(me.client, mine, REPOST)
+  await repostInChannel(mine, REPOST)
   return mine
 }
 

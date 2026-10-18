@@ -73,9 +73,7 @@ describe('integration: channel locator grace deletion', () => {
 
     // Commit 1 (empty). One manifest object, nothing to reclaim yet.
     await commitChannelManifest(
-      client,
       FAKE_APP_KEY_HEX,
-      channel.channelID,
       channel.channelKey,
       created.manifest,
     )
@@ -84,35 +82,17 @@ describe('integration: channel locator grace deletion', () => {
     // Commit 2. Both generations kept — a reader still resolving gen-1's pointer
     // during DHT propagation must find it.
     const m2 = withItem(created.manifest, 2)
-    await commitChannelManifest(
-      client,
-      FAKE_APP_KEY_HEX,
-      channel.channelID,
-      channel.channelKey,
-      m2,
-    )
+    await commitChannelManifest(FAKE_APP_KEY_HEX, channel.channelKey, m2)
     expect(app.world.objects.size).toBe(2)
 
     // Commit 3. Gen-1 (two back) is reclaimed; gen-2 + gen-3 stay live.
     const m3 = withItem(m2, 3)
-    await commitChannelManifest(
-      client,
-      FAKE_APP_KEY_HEX,
-      channel.channelID,
-      channel.channelKey,
-      m3,
-    )
+    await commitChannelManifest(FAKE_APP_KEY_HEX, channel.channelKey, m3)
     expect(app.world.objects.size).toBe(2)
 
     // Steady state: further commits stay bounded at two live objects.
     const m4 = withItem(m3, 4)
-    await commitChannelManifest(
-      client,
-      FAKE_APP_KEY_HEX,
-      channel.channelID,
-      channel.channelKey,
-      m4,
-    )
+    await commitChannelManifest(FAKE_APP_KEY_HEX, channel.channelKey, m4)
     expect(app.world.objects.size).toBe(2)
 
     // And the locator resolves to the latest manifest throughout.

@@ -60,9 +60,7 @@ async function aChannelWithComments(did: string, bodies: string[]) {
     description: '',
   })
   await commitChannelManifest(
-    alice.client,
     alice.appKeyHex,
-    created.channelID,
     created.channelKey,
     created.manifest,
   )
@@ -167,9 +165,7 @@ describe('integration: a channel’s published conversation reaches a reader', (
       description: '',
     })
     await commitChannelManifest(
-      alice.client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )

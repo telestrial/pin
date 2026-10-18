@@ -247,13 +247,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     const current = await resolveOrThrow(author, channel)
     const { manifest } = await deletePublishedItem(current, item.id)
-    await commitChannelManifest(
-      author.client,
-      author.appKeyHex,
-      channel.channelID,
-      channel.channelKey,
-      manifest,
-    )
+    await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
     const outcome = await makePortalResolver(reader.client).resolve(
       portal(channel.channelID, item),
@@ -395,13 +389,7 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { channel, item } = await aChannelWorthReposting(author)
     const current = await resolveOrThrow(author, channel)
     const { manifest } = await deletePublishedItem(current, item.id)
-    await commitChannelManifest(
-      author.client,
-      author.appKeyHex,
-      channel.channelID,
-      channel.channelKey,
-      manifest,
-    )
+    await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
     const outcome = await makePortalResolver(
       reader.client,
@@ -547,13 +535,7 @@ describe('integration: a portal brings the source’s counts with it', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     const current = await resolveOrThrow(author, channel)
     const { manifest } = await deletePublishedItem(current, item.id)
-    await commitChannelManifest(
-      author.client,
-      author.appKeyHex,
-      channel.channelID,
-      channel.channelKey,
-      manifest,
-    )
+    await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
     const { resolver, reads } = warming()
     const outcome = await resolver.resolve(portal(channel.channelID, item))

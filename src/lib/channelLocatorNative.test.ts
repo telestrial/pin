@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./openExternal', () => ({ inTauri: () => true }))
 
-const publishLocator = vi.fn(async () => ({
+const commitOwnManifest = vi.fn(async () => ({
   locatorKey: 'k',
   objectId: 'id',
   itemURL: 'sia://x',
@@ -23,7 +23,7 @@ const republishPointer = vi.fn(async () => {})
 
 vi.mock('./tauriChannelLocator', () => ({
   makeTauriChannelLocator: async () => ({
-    publishLocator,
+    commitOwnManifest,
     resolveLocator,
     republishPointer,
   }),
@@ -37,7 +37,7 @@ vi.mock('../core/wasm', () => ({
   },
 }))
 vi.mock('../../crates/pin-core/pkg/pin_core.js', () => ({
-  channel_publish: () => {
+  channel_commit: () => {
     throw new Error('reached wasm on desktop')
   },
   channel_resolve: () => {
@@ -54,13 +54,13 @@ describe('the channel round-trip under Tauri', () => {
     vi.clearAllMocks()
   })
 
-  it('publishes through the native backend, not the WebView', async () => {
-    const { publishLocator: publish } = await import('./channelLocatorNative')
+  it('commits through the native backend, not the WebView', async () => {
+    const { commitOwnManifest: commit } = await import('./channelLocatorNative')
     const key = new Uint8Array(32)
-    await expect(publish('00'.repeat(32), key, '{}')).resolves.toMatchObject({
+    await expect(commit('00'.repeat(32), key, '{}')).resolves.toMatchObject({
       objectId: 'id',
     })
-    expect(publishLocator).toHaveBeenCalledWith('00'.repeat(32), key, '{}')
+    expect(commitOwnManifest).toHaveBeenCalledWith('00'.repeat(32), key, '{}')
   })
 
   it('resolves and republishes through the native backend too', async () => {

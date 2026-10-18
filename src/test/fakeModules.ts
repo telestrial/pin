@@ -19,6 +19,7 @@
 
 import {
   channel_check_followers,
+  channel_id,
   channel_open,
   channel_open_blob,
   channel_open_follower_count,
@@ -28,13 +29,19 @@ import {
   comment_collection,
   comment_plan,
   comment_withdrawal_plan,
+  decrypt_for_channel,
   derive_did_dht_seed,
+  derive_published_key,
+  encrypt_for_channel,
   endorse_collection,
   gesture_record,
   gesture_rkey,
   pkarr_chunk_txt,
   pkarr_public_key,
   pkarr_rejoin_txt,
+  publish_state_after,
+  published_channel_rkey,
+  published_collection,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import type { FakeWorld } from './fakeSia'
@@ -94,6 +101,28 @@ function locatorKeyFor(channelKey: Uint8Array): string {
   return `loc-${fakePublicKey(channelKey)}`
 }
 
+/** Publish a channel's manifest into the fake world alone — the object and the pointer, and
+ *  nothing in this identity's doc. How a test puts up somebody ELSE's channel; this
+ *  identity's own go through the commit, which also records them. */
+export function publishInWorld(
+  appKeyHex: string,
+  channelKey: Uint8Array,
+  manifestJson: string,
+) {
+  const world = getCurrentWorld()
+  const id = world.nextObjectID()
+  const blob = channel_seal(appKeyHex, channelKey, 'manifest', manifestJson)
+  world.objects.set(id, {
+    id,
+    bytes: new TextEncoder().encode(blob),
+    createdAt: new Date(),
+    metadata: '',
+  })
+  const itemURL = fakeShareURL(id)
+  world.pkarr.set(locatorKeyFor(channelKey), [{ name: '_c0', value: itemURL }])
+  return { locatorKey: locatorKeyFor(channelKey), objectId: id, itemURL, blob }
+}
+
 export function fakeChannelLocatorNativeModule() {
   // A channel's tallies live under their OWN pkarr key, not the manifest's. Modelled
   // that way here too: sharing one key would let a test pass over a arrangement where
@@ -106,30 +135,46 @@ export function fakeChannelLocatorNativeModule() {
     `cnv-${fakePublicKey(channelKey)}`
 
   return {
-    publishLocator: async (
+    // The commit's network half over the fake world, and its doc half by the Rust rule
+    // (`publish_state_after`) applied to the fake doc: the publish state, the blob under
+    // `channel/<id>`, and the generation two back reclaimed.
+    commitOwnManifest: async (
       appKeyHex: string,
       channelKey: Uint8Array,
       manifestJson: string,
     ) => {
       const world = getCurrentWorld()
-      const id = world.nextObjectID()
-      const blob = channel_seal(appKeyHex, channelKey, 'manifest', manifestJson)
-      world.objects.set(id, {
-        id,
-        bytes: new TextEncoder().encode(blob),
-        createdAt: new Date(),
-        metadata: '',
-      })
-      const itemURL = fakeShareURL(id)
-      world.pkarr.set(locatorKeyFor(channelKey), [
-        { name: '_c0', value: itemURL },
-      ])
-      return {
-        locatorKey: locatorKeyFor(channelKey),
-        objectId: id,
-        itemURL,
-        blob,
+      const published = publishInWorld(appKeyHex, channelKey, manifestJson)
+      const { objectId: id, itemURL, blob } = published
+
+      const docs = fakeDocsModule()
+      const channelID = channel_id(channelKey)
+      const coll = published_collection()
+      const rkey = published_channel_rkey(channelID)
+      const key = derive_published_key(Uint8Array.fromHex(appKeyHex))
+      // A record that will not open reads as absent, as `read_published` reads it.
+      const held = fakeDocStore.get(`${coll}/${rkey}`)
+      let prev: string | undefined
+      try {
+        prev = held
+          ? decrypt_for_channel(key, new TextDecoder().decode(held))
+          : undefined
+      } catch {
+        prev = undefined
       }
+      const { state, reclaim } = JSON.parse(
+        publish_state_after(prev, id, itemURL),
+      ) as { state: unknown; reclaim: string | null }
+      await docs.putRecord(
+        coll,
+        rkey,
+        new TextEncoder().encode(
+          encrypt_for_channel(key, JSON.stringify(state)),
+        ),
+      )
+      await docs.putRecord('channel', channelID, new TextEncoder().encode(blob))
+      if (reclaim) world.objects.delete(reclaim)
+      return published
     },
 
     resolveLocator: async (channelKey: Uint8Array, author: string) => {

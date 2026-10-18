@@ -1,5 +1,4 @@
 import { channelKeyFromBase64 } from '../../core/crypto'
-import type { SiaClient } from '../../core/siaClient'
 import type { BlockAction, UnblockAction } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
@@ -30,7 +29,6 @@ import { targetOf } from '../repost'
 // its name being recorded.
 
 export type BlockContext = {
-  client: SiaClient | null
   appKeyHex: string
   setPhase: (phase: string, progress?: number) => void
   markStep: (step: string) => void
@@ -59,11 +57,6 @@ function channelOf(channelID: string): {
     .myChannels.find((c) => c.channelID === channelID)
   if (!owned) throw new Error(`not a channel of yours: ${channelID}`)
   return { channelID, channelKey: owned.channelKey }
-}
-
-function needsClient(ctx: BlockContext): SiaClient {
-  if (!ctx.client) throw new Error('Not connected to Sia yet')
-  return ctx.client
 }
 
 export async function runBlock(
@@ -117,11 +110,7 @@ export async function runBlock(
       name: `repost:${i}`,
       phase: 'Taking down reposts',
       run: async () => {
-        await unrepostFromChannel(
-          needsClient(ctx),
-          channelOf(r.channelID),
-          targetOf(r.repost),
-        )
+        await unrepostFromChannel(channelOf(r.channelID), targetOf(r.repost))
         // Withdrawn once no channel of this identity's carries it any more.
         const stillCarried = undo.reposts.some(
           (other, j) =>
@@ -213,11 +202,7 @@ export async function runUnblock(
       name: `repost:${i}`,
       phase: 'Reposting again',
       run: async () => {
-        await repostInChannel(
-          needsClient(ctx),
-          channelOf(r.channelID),
-          r.repost,
-        )
+        await repostInChannel(channelOf(r.channelID), r.repost)
         await writeEndorsement(
           hex,
           'repost',

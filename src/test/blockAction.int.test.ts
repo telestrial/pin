@@ -125,7 +125,7 @@ describe('integration: blocking and unblocking', () => {
       publishedAt: POSTED,
       repostedAt: POSTED,
     }
-    const withRepost = await repostInChannel(me.client, mine, repost)
+    const withRepost = await repostInChannel(mine, repost)
     // A post of his this identity keeps, and the pin record that counts it.
     const davesManifest = await resolveChannelViaLocator(
       daves.channelKey,
@@ -193,7 +193,6 @@ describe('integration: blocking and unblocking', () => {
 
     const steps: string[] = []
     const ctx: BlockContext = {
-      client: me.client,
       appKeyHex: hex,
       setPhase: () => {},
       markStep: (s) => steps.push(s),

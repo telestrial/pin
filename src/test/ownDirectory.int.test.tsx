@@ -642,8 +642,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // The other rung, and the reason the one above is a preference rather than the only
     // path: a stranger's channel is in nobody's cache the first time.
     signedInWith([owned()])
-    const { publishLocator } = await import('../lib/channelLocatorNative')
-    await publishLocator(
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Resolved channel')),
@@ -693,8 +693,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     hold(THEM, 'them', 'full', [
       { channelID: 'theirs', key: KEY, name: 'Their channel' },
     ])
-    const { publishLocator } = await import('../lib/channelLocatorNative')
-    await publishLocator(
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Only from the network')),
@@ -728,8 +728,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // place that stopped honouring it.
     signedInWith([owned()])
     await inTheCache('theirs', 'Stale name')
-    const { publishLocator } = await import('../lib/channelLocatorNative')
-    await publishLocator(
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Current name')),
@@ -783,8 +783,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // pass, so a stranger's manifest recorded here is deleted on the next one — the write
     // and the delete each re-mirroring the whole doc to Sia, to cache nothing.
     signedInWith([owned()])
-    const { publishLocator } = await import('../lib/channelLocatorNative')
-    await publishLocator(
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Resolved channel')),
@@ -875,15 +875,15 @@ describe('integration: a profile is a feed of what its channels published', () =
     // The published half. The author decides what stands for them, and a reader's page
     // has to read that decision off the blob rather than deciding for itself.
     signedInWith([owned()])
-    const { publishLocator } = await import('../lib/channelLocatorNative')
-    await publishLocator(
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
       JSON.stringify(
         manifest('Shown', [post('theirs, shown', '2026-09-01T00:00:00.000Z')]),
       ),
     )
-    await publishLocator(
+    publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY2),
       JSON.stringify(

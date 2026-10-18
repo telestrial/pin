@@ -107,8 +107,8 @@ function manifest(
 
 /** What their channel currently publishes, behind the locator K derives. */
 async function published(items: ItemRef[], visibility = 'public') {
-  const { publishLocator } = await import('../lib/channelLocatorNative')
-  await publishLocator(
+  const { publishInWorld } = await import('./fakeModules')
+  publishInWorld(
     THEIR_APP_KEY,
     channelKeyFromBase64(KEY),
     JSON.stringify(manifest('Their channel', items, visibility)),

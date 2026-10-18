@@ -20,13 +20,9 @@ import {
   published_collection,
   published_settings_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import {
-  decryptForChannel,
-  derivePublishedKey,
-  encryptForChannel,
-} from '../core/crypto'
+import { decryptForChannel, derivePublishedKey } from '../core/crypto'
 import { ensureWasm } from '../core/wasm'
-import { deleteRecord, getRecord, openDocs, putRecord } from './docs'
+import { deleteRecord, getRecord, openDocs } from './docs'
 
 /** One publisher's current Sia object, plus the generation it just superseded.
  *  `olderId` is kept ALIVE deliberately where a grace window is wanted (see
@@ -84,26 +80,6 @@ export async function readPublished(
     return JSON.parse(json) as PublishedObject
   } catch {
     return null
-  }
-}
-
-/** Record what we just published. Best-effort — the manifest is already live by the
- *  time this runs, so failing the publish over its bookkeeping would be the worse
- *  error — but noisy, because a lost write means an object nothing will ever reclaim. */
-export async function writePublished(
-  appKeyHex: string,
-  rkey: string,
-  value: PublishedObject,
-): Promise<void> {
-  try {
-    await openDocs(appKeyHex)
-    const sealed = await encryptForChannel(
-      await key(appKeyHex),
-      JSON.stringify(value),
-    )
-    await putRecord(await collection(), rkey, new TextEncoder().encode(sealed))
-  } catch (e) {
-    console.warn(`publish state write failed for ${rkey}:`, e)
   }
 }
 

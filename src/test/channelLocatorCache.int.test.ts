@@ -58,9 +58,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
       description: '',
     })
     await commitChannelManifest(
-      alice.client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -88,9 +86,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
     // Publish the locator so it resolves (createChannel builds the manifest;
     // commit is what puts the pointer + Sia object in place).
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -130,9 +126,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
       description: '',
     })
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -162,9 +156,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
       description: '',
     })
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -202,9 +194,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
       description: '',
     })
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -254,9 +244,7 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
       description: '',
     })
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -430,9 +418,7 @@ describe('integration: revalidate fills the feed in out of band', () => {
       description: '',
     })
     await commitChannelManifest(
-      client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )
@@ -445,13 +431,7 @@ describe('integration: revalidate fills the feed in out of band', () => {
     // The author publishes, and a pass caches the new manifest. Reads serve the cache,
     // so nothing the user does would surface this on its own.
     const v2 = withPost(created.manifest, 'fresh post')
-    await commitChannelManifest(
-      client,
-      alice.appKeyHex,
-      created.channelID,
-      created.channelKey,
-      v2,
-    )
+    await commitChannelManifest(alice.appKeyHex, created.channelKey, v2)
     // What the Rust loop does: seal under K, write to sub/<id>. Nothing about the
     // blob is loop-specific — it's byte-identical to Sia's copy either way.
     docStore.set(
@@ -497,9 +477,7 @@ describe('integration: revalidate fills the feed in out of band', () => {
       description: '',
     })
     await commitChannelManifest(
-      alice.client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )

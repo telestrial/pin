@@ -153,7 +153,6 @@ export async function runPublish(
           editedAt: new Date().toISOString(),
         }
         const { orphanedObjectIDs } = await editPublishedItem(
-          client,
           ch,
           intent.editingItemID,
           editedItem,
@@ -161,7 +160,7 @@ export async function runPublish(
         )
         for (const id of orphanedObjectIDs) orphanedFromEdits.add(id)
       } else {
-        await publishItemToChannel(client, ch, itemRef)
+        await publishItemToChannel(ch, itemRef)
       }
       // Record this channel as done (and persist) before the next one.
       markPublished(ch.channelID)

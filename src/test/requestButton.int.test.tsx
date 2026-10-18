@@ -84,8 +84,8 @@ beforeAll(async () => {
 })
 
 async function publishedPrivate() {
-  const { publishLocator } = await import('../lib/channelLocatorNative')
-  await publishLocator(
+  const { publishInWorld } = await import('./fakeModules')
+  publishInWorld(
     THEIR_APP_KEY,
     channelKeyFromBase64(KEY),
     JSON.stringify({

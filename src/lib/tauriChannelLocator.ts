@@ -11,12 +11,12 @@ export async function makeTauriChannelLocator() {
   const { invoke } = await import('@tauri-apps/api/core')
 
   return {
-    publishLocator: (
+    commitOwnManifest: (
       appKeyHex: string,
       channelKey: Uint8Array,
       manifestJson: string,
     ) =>
-      invoke<PublishedLocator>('channel_publish', {
+      invoke<PublishedLocator>('channel_commit', {
         appKeyHex,
         channelKey: Array.from(channelKey),
         manifestJson,

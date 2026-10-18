@@ -235,7 +235,7 @@ describe('integration: custody', () => {
   })
 
   it("Alice retracts; the post disappears from Bob's feed but his pinned snapshot persists", async () => {
-    const { alice, channel, sub, postItemID } =
+    const { channel, sub, postItemID } =
       await setupAlicePublishesBobSubscribes()
 
     render(
@@ -257,7 +257,7 @@ describe('integration: custody', () => {
     // and commits the update to the channel's locator (Sia + pkarr). Bob's
     // independent pin keeps the bytes alive because he's still a pinner; his
     // snapshot is unaffected by alice's retract regardless.
-    await deleteItemFromChannel(alice.client, channel, postItemID)
+    await deleteItemFromChannel(channel, postItemID)
 
     // Read the updated manifest back off the locator into bob's feed.
     await act(async () => {

@@ -531,19 +531,15 @@ if (import.meta.env.DEV || inTauri()) {
       return 'no client / no owned channel'
     const manifest = useFeedStore.getState().manifests[ch.channelID]
     if (!manifest) return `manifest for ${ch.channelID} not loaded yet`
-    const { publishChannelLocator, resolveChannelViaLocator } = await import(
+    const { commitChannelManifest, resolveChannelViaLocator } = await import(
       './lib/channelLocator'
     )
-    const pub = await publishChannelLocator(
-      auth.storedKeyHex,
-      ch.channelKey,
-      manifest,
-    )
+    await commitChannelManifest(auth.storedKeyHex, ch.channelKey, manifest)
     const me = auth.myDidDht ?? ''
     const got = await resolveChannelViaLocator(ch.channelKey, me)
     const match =
       got?.name === manifest.name && got?.items.length === manifest.items.length
-    return `locator ${pub.locatorKey.slice(0, 12)}… → reader resolved "${got?.name}" (${got?.items.length ?? 0}/${manifest.items.length} items) — ${match ? 'MATCH' : 'MISMATCH'}`
+    return `reader resolved "${got?.name}" (${got?.items.length ?? 0}/${manifest.items.length} items) — ${match ? 'MATCH' : 'MISMATCH'}`
   }
   // "One repo" Slice A proof (DESKTOP ONLY): drive the native Curator's persistent
   // iroh-docs replica through put / get / list / delete over Tauri IPC. Proves the

@@ -152,14 +152,14 @@ export function RepostButton({
     setBusy(c.channelID)
     try {
       if (c.carries) {
-        await unrepostFromChannel(client, c, target)
+        await unrepostFromChannel(c, target)
       } else {
         const repost: RepostRef = {
           ...target,
           repostedAt: new Date().toISOString(),
           cachedName: sourceName,
         }
-        await repostInChannel(client, c, repost)
+        await repostInChannel(c, repost)
       }
       // The endorsement is about this IDENTITY, not about the channel, so it turns on the
       // first of your channels to carry the post and off with the last. Reposting into

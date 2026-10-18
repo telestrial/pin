@@ -143,56 +143,35 @@ export async function createAndPublishChannel(
   args: Parameters<typeof createChannel>[1],
 ): Promise<CreatedChannel> {
   const created = await createChannel(client, args)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    created.channelID,
-    created.channelKey,
-    created.manifest,
-  )
+  await commitChannelManifest(appKey(), created.channelKey, created.manifest)
   useFeedStore.getState().setManifest(created.channelID, created.manifest)
   return created
 }
 
 export async function saveChannelEdits(
-  client: SiaClient,
   channel: Channel,
   patch: EditChannelPatch,
 ): Promise<{ manifest: ChannelManifest; reclaimURLs: string[] }> {
   const current = await loadCurrentManifest(channel)
   const { manifest, reclaimURLs } = await editChannel(current, patch)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, manifest)
   reflectInFeed(channel.channelID, manifest)
   return { manifest, reclaimURLs }
 }
 
 export async function publishItemToChannel(
-  client: SiaClient,
   channel: Channel,
   itemRef: ItemRef,
 ): Promise<ChannelManifest> {
   const current = await loadCurrentManifest(channel)
   const manifest = await appendItemToChannel(current, itemRef)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, manifest)
   reflectInFeed(channel.channelID, manifest)
   await endorseOwn(channel.channelID, manifest, itemRef)
   return manifest
 }
 
 export async function editPublishedItem(
-  client: SiaClient,
   channel: Channel,
   oldItemID: string,
   newItem: ItemRef,
@@ -209,13 +188,7 @@ export async function editPublishedItem(
     newItem,
     removedAttachmentObjectIDs,
   )
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    result.manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
   reflectInFeed(channel.channelID, result.manifest)
   // An edit keeps the item's `publishedAt`, so the endorsement's subject is unchanged and
   // the same record is rewritten with the version it now stands against.
@@ -224,7 +197,6 @@ export async function editPublishedItem(
 }
 
 export async function deleteItemFromChannel(
-  client: SiaClient,
   channel: Channel,
   itemID: string,
   protectedObjectIDs?: ReadonlySet<string>,
@@ -234,20 +206,13 @@ export async function deleteItemFromChannel(
   // available while the item is still in the manifest.
   const retracted = current.items.find((i) => i.id === itemID)?.publishedAt
   const result = await deletePublishedItem(current, itemID, protectedObjectIDs)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    result.manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
   reflectInFeed(channel.channelID, result.manifest)
   await unendorseOwn(channel.channelID, retracted ? [retracted] : [])
   return result
 }
 
 export async function removeAttachment(
-  client: SiaClient,
   channel: Channel,
   itemID: string,
   attachmentURL: string,
@@ -264,13 +229,7 @@ export async function removeAttachment(
     attachmentURL,
     protectedObjectIDs,
   )
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    result.manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
   reflectInFeed(channel.channelID, result.manifest)
   return result
 }
@@ -286,19 +245,12 @@ export async function removeAttachment(
 // put it — which is what lets their edit show through, their retraction show through as a
 // gap, and their un-advertising take it back down.
 export async function repostInChannel(
-  client: SiaClient,
   channel: Channel,
   repost: RepostRef,
 ): Promise<ChannelManifest> {
   const current = await loadCurrentManifest(channel)
   const manifest = await repostToChannel(current, repost)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, manifest)
   reflectInFeed(channel.channelID, manifest)
   return manifest
 }
@@ -306,19 +258,12 @@ export async function repostInChannel(
 // Stop circulating a post here. Nothing to reclaim — a portal never held bytes, so unlike
 // every other removal on a channel this frees nothing and journals nothing.
 export async function unrepostFromChannel(
-  client: SiaClient,
   channel: Channel,
   target: PortalTarget,
 ): Promise<ChannelManifest> {
   const current = await loadCurrentManifest(channel)
   const manifest = await removeRepostFromChannel(current, target)
-  await commitChannelManifest(
-    client,
-    appKey(),
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(appKey(), channel.channelKey, manifest)
   reflectInFeed(channel.channelID, manifest)
   return manifest
 }

@@ -166,7 +166,6 @@ export function useActionRunner() {
           if (!appKeyHex)
             return Promise.reject(new SilentActionError('Not signed in'))
           const ctx: BlockContext = {
-            client,
             appKeyHex,
             setPhase: (phase, progress) =>
               store.setPhase(action.id, phase, progress),

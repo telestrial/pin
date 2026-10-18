@@ -12,23 +12,17 @@
 
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { FetchChannel } from '../core/feed'
-import type { SiaClient } from '../core/siaClient'
 import { CHANNEL_MANIFEST_VERSION, type ChannelManifest } from '../core/types'
 import { warmChannelConversations } from './channelConversations'
 import {
+  commitOwnManifest,
   openBlob,
-  publishLocator,
   resolveLocator,
   resolveProfile,
 } from './channelLocatorNative'
 import { warmChannelTallies } from './channelTallies'
 import { deleteRecord, getRecord, openDocs, putRecord } from './docs'
 import { deriveDidDht } from './pkarr'
-import {
-  channelPublishKey,
-  readPublished,
-  writePublished,
-} from './publishState'
 
 // Collection in the shared iroh-docs doc where resolved subscribed-channel
 // manifests are cached (the resolution-ladder "keep" step). Value = the EXACT Sia
@@ -41,30 +35,6 @@ const SUB_COLLECTION = 'sub'
 // two answer different questions — what I follow, versus what I publish — and only
 // one of them is mine to rewrite.
 const OWN_COLLECTION = 'channel'
-
-/** Mirror a channel's manifest to its own Sia object (sealed as its author) and publish
- *  the pointer to that object under the channel's K-derived pkarr locator. Call
- *  (background) whenever the manifest changes. ~5s (Mainline store latency).
- *
- *  Returns the locator key, the Sia object's id/URL, and the sealed blob it uploaded.
- *  The caller (the publish hook) deletes the superseded object using the returned id. */
-export async function publishChannelLocator(
-  appKeyHex: string,
-  channelKeyB64: string,
-  manifest: ChannelManifest,
-): Promise<{ locatorKey: string; id: string; url: string; blob: string }> {
-  const published = await publishLocator(
-    appKeyHex,
-    channelKeyFromBase64(channelKeyB64),
-    JSON.stringify(manifest),
-  )
-  return {
-    locatorKey: published.locatorKey,
-    id: published.objectId,
-    url: published.itemURL,
-    blob: published.blob,
-  }
-}
 
 /** Decrypt + parse a channel-manifest ciphertext blob with K, checking that `author`
  *  signed it and that its version is one this reads. The blob is exactly what the Sia
@@ -175,30 +145,6 @@ async function cacheSubscribedManifest(
   } catch {
     // Doc unavailable / write failed — a re-resolve re-caches next time.
   }
-}
-
-/** Record an OWNED channel's manifest in the doc, under its channelID.
- *
- *  The owner's counterpart to `sub/<id>`: the same sealed blob, for a channel you
- *  publish rather than one you follow. It exists because a manifest can now be
- *  rewritten by something that isn't the tab you're looking at — the Curator's repack
- *  moves an item's bytes and swaps the URLs — and a screen still holding the old
- *  manifest would be pointing at objects that no longer exist. The doc is how that
- *  reaches the screen. It travels too, so your own channels arrive on your other
- *  devices without each one resolving every locator.
- *
- *  Part of the commit rather than best-effort beside it: a doc that lags the locator
- *  is precisely the stale read this is meant to prevent.
- *
- *  Records the blob the publish uploaded, so the doc's copy and the object on Sia are
- *  the same bytes. */
-async function recordOwnManifest(
-  appKeyHex: string,
-  channelID: string,
-  blob: string,
-): Promise<void> {
-  await openDocs(appKeyHex)
-  await putRecord(OWN_COLLECTION, channelID, new TextEncoder().encode(blob))
 }
 
 /** An owned channel's manifest as the doc has it, or null when the doc doesn't hold
@@ -334,46 +280,23 @@ export function makeCachingLocatorReader(
   }
 }
 
-/** Commit a channel's manifest as its canonical published state: upload the new
- *  Sia object under K + publish the K-derived pkarr locator, then reclaim an
- *  OLD generation. Awaited — when it resolves, the Sia object and the DHT
- *  pointer are both live (the "done" bar for a channel write).
+/** Commit a channel's manifest as its canonical published state, through the Curator:
+ *  the Sia object under K, the K-derived pkarr locator, the publish state the keep-alive
+ *  re-signs the pointer from, and the sealed blob in the doc under `channel/<id>` — which
+ *  the screen reads, since a manifest can be rewritten by something other than this tab
+ *  (repack swaps item URLs) and the doc is how that reaches it. Awaited: when it resolves,
+ *  the object and the pointer are both live and the doc says so.
  *
- *  Grace deletion (keep-2): a pkarr publish takes seconds to propagate on the
- *  Mainline DHT, so right after a commit a reader can still resolve the PREVIOUS
- *  pointer. If we deleted the previous object immediately, that reader would hit
- *  "object not found". So we keep the current + the immediately-previous
- *  generation alive, and only reclaim the one TWO commits back (which no
- *  up-to-date-within-one-commit reader can still be pointed at). Bounded to two
- *  live manifest objects per channel. */
+ *  Keep-two: the generation this supersedes stays alive for a reader still handed the
+ *  previous pointer, and the one before it is reclaimed. */
 export async function commitChannelManifest(
-  client: SiaClient,
   appKeyHex: string,
-  channelID: string,
   channelKeyB64: string,
   manifest: ChannelManifest,
 ): Promise<void> {
-  const rkey = await channelPublishKey(channelID)
-  const prev = await readPublished(appKeyHex, rkey)
-  const { id, url, blob } = await publishChannelLocator(
+  await commitOwnManifest(
     appKeyHex,
-    channelKeyB64,
-    manifest,
+    channelKeyFromBase64(channelKeyB64),
+    JSON.stringify(manifest),
   )
-  // New current = id; keep prev.id as the grace generation; reclaim prev.olderId.
-  await writePublished(appKeyHex, rkey, {
-    id,
-    url,
-    olderId: prev && prev.id !== id ? prev.id : prev?.olderId,
-  })
-  // Record it in the doc too, awaited: the screen reads this, and a doc that lagged
-  // the locator would be the stale read it exists to prevent.
-  await recordOwnManifest(appKeyHex, channelID, blob)
-  const toReclaim = prev?.olderId
-  if (toReclaim && toReclaim !== id && toReclaim !== prev?.id) {
-    await client
-      .deleteObject(toReclaim)
-      .then(() => client.pruneSlabs())
-      .catch(() => {})
-  }
 }

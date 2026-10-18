@@ -26,15 +26,14 @@ import {
   resolveChannelProfile,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
-import { publishLocator } from '../lib/channelLocatorNative'
-import { didOf } from './fakeModules'
+import { didOf, publishInWorld } from './fakeModules'
 import { createFakeApp, FAKE_APP_KEY_HEX, resetAllStores } from './setupFakeApp'
 
 async function published(visibility: 'public' | 'private' | 'secret') {
   createFakeApp()
   const key = await newChannelKey()
   const author = await didOf(FAKE_APP_KEY_HEX)
-  await publishLocator(
+  publishInWorld(
     FAKE_APP_KEY_HEX,
     channelKeyFromBase64(key),
     JSON.stringify({

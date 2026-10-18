@@ -56,7 +56,6 @@ export function PinButton({ input }: { input: PinInput }) {
         ])
         // Commits the updated manifest to the locator + reflects it in the feed.
         const { orphanedObjectIDs } = await deleteItemFromChannel(
-          client,
           ownedChannel,
           input.item.id,
           protectedIDs,

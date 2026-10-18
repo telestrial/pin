@@ -104,7 +104,7 @@ async function post(
   })
   // The production write path, not the test helper's direct commit — this is the one
   // that endorses.
-  await publishItemToChannel(alice.client, channel, item)
+  await publishItemToChannel(channel, item)
   return item
 }
 
@@ -148,7 +148,7 @@ describe('integration: a pin is recorded as an endorsement too', () => {
     const item = await post(alice, channel)
     await settle(() => endorsements().length > 0)
 
-    await deleteItemFromChannel(alice.client, channel, item.id)
+    await deleteItemFromChannel(channel, item.id)
     await settle(() => endorsements().length === 0)
     expect(endorsements()).toEqual([])
   })
@@ -169,7 +169,7 @@ describe('integration: a pin is recorded as an endorsement too', () => {
       bytes,
     })
     const { editPublishedItem } = await import('../lib/channelWrites')
-    await editPublishedItem(alice.client, channel, item.id, {
+    await editPublishedItem(channel, item.id, {
       ...edited,
       publishedAt: item.publishedAt,
     })
@@ -331,7 +331,7 @@ describe('integration: the reference names a public channel’s author', () => {
       mimeType: 'text/markdown',
       bytes,
     })
-    await publishItemToChannel(alice.client, channel, item)
+    await publishItemToChannel(channel, item)
 
     await settle(() => endorsements().length > 0)
     const held = record(endorsements()[0])

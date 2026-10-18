@@ -72,7 +72,6 @@ export function FilePinButton({
       ])
       // Commits the updated manifest to the locator + reflects it in the feed.
       const { orphanedObjectIDs } = await removeAttachment(
-        client,
         ownedChannel,
         itemID,
         attachment.url,

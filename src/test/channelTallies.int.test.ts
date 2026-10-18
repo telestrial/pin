@@ -57,9 +57,7 @@ async function aChannelWithCounts(did: string, count: number) {
     description: '',
   })
   await commitChannelManifest(
-    alice.client,
     alice.appKeyHex,
-    created.channelID,
     created.channelKey,
     created.manifest,
   )
@@ -132,9 +130,7 @@ describe('integration: a channel’s published counts reach a reader', () => {
       description: '',
     })
     await commitChannelManifest(
-      alice.client,
       alice.appKeyHex,
-      created.channelID,
       created.channelKey,
       created.manifest,
     )

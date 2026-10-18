@@ -77,7 +77,7 @@ export function DeadRepost({
     if (busy) return
     setBusy(true)
     try {
-      await unrepostFromChannel(client, channel, targetOf(repost))
+      await unrepostFromChannel(channel, targetOf(repost))
     } catch (e) {
       addToast(
         `Could not remove it: ${e instanceof Error ? e.message : String(e)}`,

@@ -75,7 +75,6 @@ export async function runChannelEdit(
 
   setPhase('Saving', 97)
   const { manifest, reclaimURLs } = await saveChannelEdits(
-    client,
     { channelID: intent.channelID, channelKey: intent.channelKey },
     {
       name: intent.name,

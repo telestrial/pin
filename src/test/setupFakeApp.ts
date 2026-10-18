@@ -143,13 +143,7 @@ export async function publishTextPost(
   })
   const current = await loadChannelManifest(author, channel)
   const manifest = await appendItemToChannel(current, item)
-  await commitChannelManifest(
-    client,
-    author.appKeyHex,
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
   return item
 }
 
@@ -174,13 +168,7 @@ export async function editTextPost(
   const newItem: ItemRef = { ...built, editedAt: new Date().toISOString() }
   const current = await loadChannelManifest(author, channel)
   const { manifest, item } = await editItem(current, oldItemID, newItem)
-  await commitChannelManifest(
-    client,
-    author.appKeyHex,
-    channel.channelID,
-    channel.channelKey,
-    manifest,
-  )
+  await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
   return item
 }
 
@@ -196,9 +184,7 @@ export async function authorCreateChannel(
     description: args.description ?? '',
   })
   await commitChannelManifest(
-    client,
     author.appKeyHex,
-    created.channelID,
     created.channelKey,
     created.manifest,
   )
