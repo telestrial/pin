@@ -223,11 +223,12 @@ export function activity_page(app_key_hex, offset, limit) {
 }
 
 /**
- * Ask the identity and deliver loops to run now — after a gesture's record was deleted some
- * way other than `withdraw_gesture`, as the web's withdrawal ledger retries one.
+ * Ask the deliver, identity and engagement loops to run now — after an own act's record was
+ * deleted some way other than through its command, as the web's withdrawal ledger retries
+ * one.
  */
-export function ask_delivery_and_directory() {
-    const ret = wasm.ask_delivery_and_directory();
+export function ask_after_own_act() {
+    const ret = wasm.ask_after_own_act();
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
