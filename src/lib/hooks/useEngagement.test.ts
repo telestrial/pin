@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { showsUncounted, showsWithdrawn } from './useEngagement'
+import {
+  showsUncounted,
+  showsWithdrawn,
+  type Tracked,
+  track,
+} from './useEngagement'
 
 // The rule that lets a row add this identity's own gesture to somebody else's published
 // count without ever being wrong about it. Pure, so it is tested here rather than through
@@ -42,8 +47,8 @@ describe('showsUncounted', () => {
   })
 })
 
-// The mirror, and the weaker claim: a count is only dropped where the author's own
-// published sample proves it counted us.
+// The mirror: a count is dropped where the author's sample proves it counted us, or where
+// this device saw us take back a gesture the count was folded after — instant for you.
 describe('showsWithdrawn', () => {
   const ME = 'did:dht:me'
   const HELD = '2026-08-17T12:00:00.000Z'
@@ -60,10 +65,9 @@ describe('showsWithdrawn', () => {
     expect(showsWithdrawn(ME, HELD, [ME])).toBe(false)
   })
 
-  it('drops nothing when the sample cannot say whether we were counted', () => {
+  it('drops nothing from the sample alone when it cannot say whether we were counted', () => {
     // Above five actors we are not in the sample, so being absent from it is not evidence
-    // of anything. The row shows one high until the author folds again, which is what it
-    // did before this existed — never a count lower than the truth.
+    // of anything — with no withdrawal seen here either, nothing is subtracted.
     expect(showsWithdrawn(ME, null, ['did:dht:a', 'did:dht:b'])).toBe(false)
     expect(showsWithdrawn(ME, null, [])).toBe(false)
     expect(showsWithdrawn(ME, null, undefined)).toBe(false)
@@ -82,5 +86,49 @@ describe('showsWithdrawn', () => {
       const removed = showsWithdrawn(ME, heldAt, [ME])
       expect(added && removed).toBe(false)
     }
+  })
+})
+
+describe('showsWithdrawn, from a withdrawal seen here', () => {
+  const ME = 'did:dht:me'
+  const MADE = '2026-08-17T11:00:00.000Z'
+  const FOLD = '2026-08-17T12:00:00.000Z'
+  const GONE = '2026-08-17T13:00:00.000Z'
+  const gone = { heldAt: MADE, at: GONE }
+
+  it('drops a gesture made before the fold and taken back after it, sample or not', () => {
+    // Above five actors the sample cannot name us; the withdrawal we saw can.
+    expect(showsWithdrawn(ME, null, ['did:dht:a'], gone, FOLD)).toBe(true)
+  })
+
+  it('drops nothing from a fold stamped after the withdrawal', () => {
+    // That fold has already let the gesture go.
+    expect(showsWithdrawn(ME, null, [], gone, '2026-08-17T14:00:00.000Z')).toBe(
+      false,
+    )
+  })
+
+  it('drops nothing from a fold stamped before the gesture was made', () => {
+    // That fold never counted it.
+    expect(showsWithdrawn(ME, null, [], gone, '2026-08-17T10:00:00.000Z')).toBe(
+      false,
+    )
+  })
+
+  it('drops nothing while the record is held, whatever was seen before', () => {
+    expect(showsWithdrawn(ME, MADE, [], gone, FOLD)).toBe(false)
+  })
+})
+
+describe('track', () => {
+  it('sees a withdrawal when a held record goes, and only then', () => {
+    const t: Tracked = { lastHeld: null, gone: null }
+    expect(track(t, null, 't0')).toBeNull()
+    expect(track(t, 'made', 't1')).toBeNull()
+    expect(track(t, null, 't2')).toEqual({ heldAt: 'made', at: 't2' })
+    // Still gone on the next read, at the moment it went.
+    expect(track(t, null, 't3')).toEqual({ heldAt: 'made', at: 't2' })
+    // Made again clears it.
+    expect(track(t, 'again', 't4')).toBeNull()
   })
 })

@@ -15,7 +15,7 @@
 // count is asked at, and `Aggregate` is shaped for exactly that — every kind for one
 // subject, so rendering a row is one read rather than a scan.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { type Aggregate, readTally } from '../channelTallies'
 import { openDocs, subscribeDocChanges } from '../docs'
@@ -98,35 +98,58 @@ export function showsUncounted(
   return heldAt > talliedAt
 }
 
+/** A gesture of this identity's that was held and is no longer: when it was made, and when
+ *  this device saw it gone. */
+export type Withdrawal = { heldAt: string; at: string }
+
+/** What one gesture's record was last seen as, kept across a row's re-reads so a
+ *  withdrawal can be told from a gesture never made. */
+export type Tracked = { lastHeld: string | null; gone: Withdrawal | null }
+
+/** Fold the latest reading of a gesture's record into what is tracked about it, answering
+ *  the withdrawal standing, if any. A record held clears it; a record that was held and is
+ *  now gone is a withdrawal seen at `now`. */
+export function track(
+  tracked: Tracked,
+  heldAt: string | null,
+  now: string,
+): Withdrawal | null {
+  if (heldAt !== null) {
+    tracked.lastHeld = heldAt
+    tracked.gone = null
+  } else if (tracked.lastHeld !== null) {
+    tracked.gone = { heldAt: tracked.lastHeld, at: now }
+    tracked.lastHeld = null
+  }
+  return tracked.gone
+}
+
 /** Whether the published count still includes a gesture this identity has taken back.
  *
- *  The mirror of {@link showsUncounted}, and deliberately the weaker claim of the two.
- *  Subtracting is only honest with evidence the author's fold actually counted us, and the
- *  one piece of that evidence a row holds locally is `sampleActors`: it is drawn from the
- *  same fold as the count, so our own DID appearing there means that count includes us.
- *  No record held any more, and named in the sample, is a count that is one high.
+ *  ALWAYS INSTANT FOR YOU (John, 2026-10-18): your own withdrawal shows the moment you make
+ *  it, even while the author's fold settles. Two pieces of evidence that the count counted
+ *  you, either enough:
  *
- *  Partial by construction — the sample is five actors — so above that we cannot tell
- *  whether we were counted, nothing is subtracted, and the row shows what it showed
- *  before: one high until the author folds again. Sound in both directions, which is the
- *  point: it never subtracts from a count that didn't include us, and that failure would
- *  show a row LOWER than the truth over a gesture somebody else made.
+ *  - your DID in `sampleActors`, which is drawn from the same fold as the count — proof;
+ *  - the withdrawal this device saw (`gone`): a gesture made before the fold was stamped and
+ *    taken back after it. Not proof — the author may never have received it — so in that
+ *    rare case the row reads one low until the next fold arrives, which is the price of
+ *    instant and corrects itself. A fold stamped after the withdrawal is one that has
+ *    already let the gesture go, so nothing is subtracted from it.
  *
- *  The complete alternative — remembering the withdrawal locally and subtracting until a
- *  newer fold arrives — was not taken. It cannot tell a gesture the author counted from
- *  one whose knock never reached them, so it would read a count too low exactly when
- *  delivery had failed. A definitive membership test needs an inclusion proof against
- *  `setRoot`, which is the `audit` verb, and not something a row can do locally. */
+ *  `gone` lives for the session; after a reload only the sample remains, and by then the
+ *  author's next fold has normally arrived. */
 export function showsWithdrawn(
   myDid: string | null,
   heldAt: string | null,
   sampleActors: string[] | undefined,
+  gone?: Withdrawal | null,
+  talliedAt?: string,
 ): boolean {
   if (heldAt !== null) return false
-  // Narrows the type rather than deciding anything: a sample of actor DIDs could not name
-  // an absent one either way. It resolves a moment after boot.
-  if (!myDid) return false
-  return (sampleActors ?? []).includes(myDid)
+  if (myDid && (sampleActors ?? []).includes(myDid)) return true
+  if (!gone || !talliedAt) return false
+  return gone.heldAt <= talliedAt && talliedAt < gone.at
 }
 
 /** What a row shows: the author's count, adjusted by the two things we can prove about it.
@@ -158,6 +181,13 @@ export function useEngagement(item: EndorsedItem): Engagement {
     like: false,
     pin: false,
     repost: false,
+  })
+  // What each gesture's record was last seen as, so taking one back can be told from never
+  // having made it.
+  const tracked = useRef<Record<'like' | 'pin' | 'repost', Tracked>>({
+    like: { lastHeld: null, gone: null },
+    pin: { lastHeld: null, gone: null },
+    repost: { lastHeld: null, gone: null },
   })
 
   // Destructured so the effect depends on the item's identity rather than on the object,
@@ -203,10 +233,22 @@ export function useEngagement(item: EndorsedItem): Engagement {
           pin: showsUncounted(pinnedAt, counts?.updatedAt),
           repost: showsUncounted(repostedAt, counts?.updatedAt),
         })
+        const now = new Date().toISOString()
+        const withdrawnOf = (
+          kind: 'like' | 'pin' | 'repost',
+          heldAt: string | null,
+        ) =>
+          showsWithdrawn(
+            myDid,
+            heldAt,
+            sampleOf(counts, kind),
+            track(tracked.current[kind], heldAt, now),
+            counts?.updatedAt,
+          )
         setWithdrawn({
-          like: showsWithdrawn(myDid, likedAt, sampleOf(counts, 'like')),
-          pin: showsWithdrawn(myDid, pinnedAt, sampleOf(counts, 'pin')),
-          repost: showsWithdrawn(myDid, repostedAt, sampleOf(counts, 'repost')),
+          like: withdrawnOf('like', likedAt),
+          pin: withdrawnOf('pin', pinnedAt),
+          repost: withdrawnOf('repost', repostedAt),
         })
       } catch {
         // The engine may not be open yet, or a record not downloaded. The next change
@@ -275,10 +317,9 @@ export function useEngagement(item: EndorsedItem): Engagement {
     // A record written now is stamped now, so it is certainly newer than any tally that
     // exists — and having withdrawn one, there is nothing of ours left to add.
     setMine((m) => ({ ...m, like: next }))
-    // The subtraction is deliberately NOT optimistic. Deleting the record is a local doc
-    // write, so the change feed announces it and `refresh` re-reads within a tick — and
-    // the heart has already emptied, so the gesture doesn't read as failed in the way an
-    // unmoved count would. One less piece of state that can disagree with the doc.
+    // The subtraction follows the record rather than the click: deleting it is a local doc
+    // write, so the change feed announces it and `refresh` re-reads within a tick and sees
+    // the withdrawal — see `showsWithdrawn`.
     setBusy(true)
     void (async () => {
       try {
