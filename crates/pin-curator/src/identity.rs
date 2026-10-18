@@ -1304,6 +1304,8 @@ enum Woke {
     Timeout,
     /// The doc's stream closed and will not wake us again.
     Ended,
+    /// A command asked for the directory: something it is assembled from was just made.
+    Asked,
 }
 
 /// Publish, wait, repeat — forever. Clocks come from the caller, since neither
@@ -1342,6 +1344,7 @@ enum Woke {
 /// signed packet. Bounded by what a person did, which is why it is acceptable.
 pub async fn run_identity_loop(
     ctx: IdentityContext,
+    asked: crate::Asked,
     cadence: Duration,
     retry: Duration,
     settle: Duration,
@@ -1367,6 +1370,10 @@ pub async fn run_identity_loop(
             on_pass(outcome);
             let wait = if reachable { cadence } else { retry };
 
+            let asked_now = async {
+                asked.wait().await;
+                Woke::Asked
+            };
             let woke = match events.as_mut() {
                 Some(stream) => {
                     let woken = async {
@@ -1388,15 +1395,23 @@ pub async fn run_identity_loop(
                         n0_future::time::sleep(wait).await;
                         Woke::Timeout
                     };
-                    n0_future::future::race(woken, timeout).await
+                    n0_future::future::race(n0_future::future::race(woken, timeout), asked_now)
+                        .await
                 }
                 None => {
-                    n0_future::time::sleep(wait).await;
-                    Woke::Timeout
+                    n0_future::future::race(
+                        async {
+                            n0_future::time::sleep(wait).await;
+                            Woke::Timeout
+                        },
+                        asked_now,
+                    )
+                    .await
                 }
             };
             match woke {
-                Woke::Written => n0_future::time::sleep(settle).await,
+                // Settled either way, so a burst of gestures is one publish.
+                Woke::Written | Woke::Asked => n0_future::time::sleep(settle).await,
                 Woke::Timeout => {}
                 // Dropped rather than re-polled: a closed stream yields `None` forever, so
                 // racing it again would return instantly and turn the cadence into a spin.

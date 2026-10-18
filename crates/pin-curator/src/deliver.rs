@@ -1480,6 +1480,9 @@ enum Woke {
     Timeout,
     /// The doc's stream closed and will not wake us again.
     Ended,
+    /// A command asked for delivery: a gesture of this identity's was just made or taken
+    /// back.
+    Asked,
 }
 
 /// Pass, wait, repeat — forever.
@@ -1496,6 +1499,7 @@ enum Woke {
 /// The clock belongs to the caller for the same reason every other loop's does.
 pub async fn run_deliver_loop(
     ctx: DeliverContext,
+    asked: crate::Asked,
     own_did: String,
     cadence: Duration,
     retry: Duration,
@@ -1523,6 +1527,10 @@ pub async fn run_deliver_loop(
             on_pass(&outcome);
             let wait = if outstanding { retry } else { cadence };
 
+            let asked_now = async {
+                asked.wait().await;
+                Woke::Asked
+            };
             let woke = match events.as_mut() {
                 Some(stream) => {
                     let woken = async {
@@ -1544,16 +1552,25 @@ pub async fn run_deliver_loop(
                         n0_future::time::sleep(wait).await;
                         Woke::Timeout
                     };
-                    n0_future::future::race(woken, timeout).await
+                    n0_future::future::race(n0_future::future::race(woken, timeout), asked_now)
+                        .await
                 }
                 None => {
-                    n0_future::time::sleep(wait).await;
-                    Woke::Timeout
+                    n0_future::future::race(
+                        async {
+                            n0_future::time::sleep(wait).await;
+                            Woke::Timeout
+                        },
+                        asked_now,
+                    )
+                    .await
                 }
             };
             match woke {
                 Woke::Written => n0_future::time::sleep(settle).await,
-                Woke::Timeout => {}
+                // At once: a knock is idempotent, and the wait is the delay between a like and
+                // its author holding it.
+                Woke::Timeout | Woke::Asked => {}
                 // Dropped rather than re-polled: a closed stream yields `None` forever, so
                 // racing it again would return instantly and turn the cadence into a spin.
                 Woke::Ended => events = None,

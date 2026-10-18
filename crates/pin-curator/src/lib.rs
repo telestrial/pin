@@ -79,6 +79,7 @@ mod drain;
 mod due;
 mod engagement;
 pub mod followers;
+mod gesture;
 mod identity;
 mod instance;
 mod keepalive;
@@ -107,6 +108,10 @@ pub use discover::{
 pub use engagement::{
     engagement_once, run_engagement_loop, take_knocks, EngagementContext, EngagementOutcome,
     FoldLock,
+};
+pub use gesture::{
+    endorse, endorse_rkey, item_from_json, record_for, withdraw, Asked, Asks, Endorsed,
+    GestureContext,
 };
 pub use identity::{
     publish_identity_once, run_identity_loop, IdentityContext, IdentityOutcome,

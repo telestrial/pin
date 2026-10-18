@@ -733,10 +733,24 @@ mod loops {
         F: FnOnce(Arc<Mutex<Vec<Result<crate::IdentityOutcome, String>>>>) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        driving_asked(me, &crate::Asks::default(), drive).await
+    }
+
+    /// `driving`, with the asks the loop waits on held by the test.
+    async fn driving_asked<F, Fut>(
+        me: &Identity,
+        asks: &crate::Asks,
+        drive: F,
+    ) -> Vec<Result<crate::IdentityOutcome, String>>
+    where
+        F: FnOnce(Arc<Mutex<Vec<Result<crate::IdentityOutcome, String>>>>) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let passes = Arc::new(Mutex::new(Vec::new()));
         let recorder = passes.clone();
         let spinning = crate::run_identity_loop(
             me.identity_ctx(),
+            asks.identity_asked(),
             NEVER,
             NEVER,
             SETTLE,
@@ -766,6 +780,26 @@ mod loops {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         passes.lock().unwrap().len() >= n
+    }
+
+    /// A command asking for the directory wakes the publisher with nothing written, which
+    /// is how a gesture made as a command reaches the directory without the doc.
+    #[tokio::test]
+    async fn being_asked_wakes_a_second_pass() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let asks = crate::Asks::default();
+        let asker = asks.clone();
+
+        driving_asked(&me, &asks, |passes| async move {
+            assert!(passes_reach(&passes, 1, Duration::from_secs(5)).await);
+            asker.publish_directory();
+            assert!(
+                passes_reach(&passes, 2, Duration::from_secs(5)).await,
+                "asked, it publishes rather than waiting out the cadence",
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

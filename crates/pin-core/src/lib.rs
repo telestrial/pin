@@ -50,6 +50,9 @@ use wasm_bindgen::prelude::*;
 // an await.
 struct Engine {
     doc: Doc,
+    /// How a gesture asks the identity and deliver loops to run now; the loops started on
+    /// this engine wait on the same.
+    asks: pin_curator::Asks,
     /// Channel docs, keyed by namespace id — one replica per channel this instance
     /// serves (as author) or follows (as subscriber). Separate docs rather than
     /// entries in `doc` because iroh-docs' read capability is whole-namespace: a
@@ -242,12 +245,102 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         engagement_running: Cell::new(false),
         discover_running: Cell::new(false),
         deliver_running: Cell::new(false),
+        asks: pin_curator::Asks::default(),
         _gossip: gossip,
         docs,
         _router: router,
     });
     ENGINE.with(|e| *e.borrow_mut() = Some(eng));
     Ok(namespace_id)
+}
+
+/// The gesture command's context, from the open engine.
+fn gesture_ctx(app_key_hex: &str) -> Result<pin_curator::GestureContext, JsValue> {
+    let eng = engine()?;
+    let app_key = decode_app_key(app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    Ok(pin_curator::GestureContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key,
+        asks: eng.asks.clone(),
+    })
+}
+
+/// Make a gesture — like, pin, repost — on the item the frontend names, and ask delivery
+/// and the directory to run now. Answers whether a record was written.
+#[wasm_bindgen]
+pub async fn endorse_gesture(
+    app_key_hex: String,
+    kind: String,
+    item_json: String,
+    reference: Option<String>,
+    now: String,
+) -> Result<bool, JsValue> {
+    let ctx = gesture_ctx(&app_key_hex)?;
+    let (target, version) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    pin_curator::endorse(&ctx, &kind, &target, &version, reference.as_deref(), &now)
+        .await
+        .map_err(|e| {
+            log::warn!("curator gesture: {kind}: {e}");
+            je(e)
+        })
+}
+
+/// Withdraw a gesture, and ask delivery and the directory to run now.
+#[wasm_bindgen]
+pub async fn withdraw_gesture(
+    app_key_hex: String,
+    kind: String,
+    item_json: String,
+) -> Result<(), JsValue> {
+    let ctx = gesture_ctx(&app_key_hex)?;
+    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    pin_curator::withdraw(&ctx, &kind, &target)
+        .await
+        .map_err(|e| {
+            log::warn!("curator gesture: withdraw {kind}: {e}");
+            je(e)
+        })
+}
+
+/// Where a gesture on the item the frontend names lives in `endorse/`.
+#[wasm_bindgen]
+pub fn gesture_rkey(kind: String, item_json: String) -> Result<String, JsValue> {
+    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    Ok(pin_curator::endorse_rkey(&kind, &target))
+}
+
+/// The record a gesture would write over `held_json`, as the exact JSON to store, or
+/// `undefined` when what is held already says the same — `endorse_gesture`'s rules apart
+/// from any doc. For the integration tier, whose doc is a map.
+#[wasm_bindgen]
+pub fn gesture_record(
+    app_key_hex: String,
+    kind: String,
+    item_json: String,
+    reference: Option<String>,
+    held_json: Option<String>,
+    now: String,
+) -> Result<Option<String>, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let (target, version) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    let held: Option<serde_json::Value> = held_json.and_then(|h| serde_json::from_str(&h).ok());
+    let record = pin_curator::record_for(
+        &app_key,
+        &kind,
+        &target,
+        &version,
+        reference.as_deref(),
+        held.as_ref(),
+        &now,
+    )
+    .map_err(je)?;
+    record
+        .map(|r| serde_json::to_string(&r).map_err(je))
+        .transpose()
 }
 
 /// Write a record. `value` is opaque bytes (the app's encrypted blob).
@@ -957,9 +1050,11 @@ pub async fn start_deliver_loop(
         app_key,
         sia: Some(sia()),
     };
+    let asked = eng.asks.deliver_asked();
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_deliver_loop(
             ctx,
+            asked,
             own_did,
             std::time::Duration::from_secs(cadence_secs as u64),
             std::time::Duration::from_secs(retry_secs as u64),
@@ -1025,9 +1120,11 @@ pub async fn start_identity_loop(
         app_key,
         namespace_id,
     };
+    let asked = eng.asks.identity_asked();
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_identity_loop(
             ctx,
+            asked,
             std::time::Duration::from_secs(cadence_secs as u64),
             std::time::Duration::from_secs(retry_secs as u64),
             std::time::Duration::from_secs(settle_secs as u64),

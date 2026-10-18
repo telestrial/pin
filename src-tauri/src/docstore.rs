@@ -75,6 +75,9 @@ pub struct DocEngine {
     /// The iroh node id this engine is serving on — this instance's dial coordinate,
     /// and the rkey it registers itself under.
     pub node_id: String,
+    /// How a gesture command asks the identity and deliver loops to run now; the loops
+    /// started on this engine wait on the same.
+    pub asks: pin_curator::Asks,
     /// True if the marker was already present on load — i.e. the doc persisted from
     /// a prior run. False on first-ever creation. This is the persistence proof.
     pub reopened: bool,
@@ -186,6 +189,7 @@ pub async fn open_or_create(
         author_id,
         namespace_id,
         node_id: endpoint.id().to_string(),
+        asks: pin_curator::Asks::default(),
         reopened,
         channels: Mutex::new(HashMap::new()),
         changes_subscribed: AtomicBool::new(false),

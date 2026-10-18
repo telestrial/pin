@@ -134,6 +134,8 @@ pub fn run() {
             curator::docs_put_record,
             curator::docs_get_record,
             curator::docs_delete_record,
+            curator::curator_endorse,
+            curator::curator_withdraw,
             curator::docs_list_records,
             curator::docs_list_all,
             curator::docs_open_channel,
