@@ -1,8 +1,8 @@
 // The reach ladder: what the crawl already holds is preferred over resolving somebody
 // again.
 //
-// `makeReach` backs the walk in `core/network` — the mention pool's candidate list and the
-// reachable-people count both run through it. It has two rungs, and the thing worth
+// `makeReach` backs the walk in `core/network` — the reachable-people count runs through
+// it. It has two rungs, and the thing worth
 // locking is the ORDER, which is invisible to a test that only stocks one of them: with
 // only the network stocked, a broken index still passes. So every case here stocks the two
 // rungs with DIFFERENT answers and asserts which one came back.
@@ -100,10 +100,9 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch, resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
-    expect((await resolve(THEM))?.username).toBe('from-the-index')
   })
 
   it('resolves anyone the crawl has not reached', async () => {
@@ -111,10 +110,9 @@ describe('the reach ladder', () => {
     // crawled is the ordinary state, not a failure.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch, resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
-    expect((await resolve(THEM))?.username).toBe('from-the-network')
   })
 
   it('skips the index entirely when given no key', async () => {
@@ -123,10 +121,9 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch, resolve } = makeReach(me.client)
+    const { fetch } = makeReach(me.client)
 
     expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
-    expect((await resolve(THEM))?.username).toBe('from-the-network')
   })
 
   it('keeps answering for a held identity whose record is off the DHT', async () => {
@@ -135,10 +132,9 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     unpublishFakeDirectory(THEM)
 
-    const { fetch, resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
-    expect((await resolve(THEM))?.username).toBe('from-the-index')
   })
 
   it('asks the crawl to read anyone it had to resolve', async () => {
@@ -147,8 +143,8 @@ describe('the reach ladder', () => {
     // records that this person was wanted.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
-    await resolve(THEM)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    await fetch(THEM)
 
     await waitFor(() =>
       expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(true),
@@ -157,15 +153,13 @@ describe('the reach ladder', () => {
 
   it('walks through a reduced record on the edges it still carries', async () => {
     // The reduced tier exists so distance keeps propagating and the horizon fades rather
-    // than cutting. Its profile is gone, which degrades to a short did — the same fallback
-    // as somebody who chose no @-name — but its edges are real and cost nothing.
+    // than cutting. Its profile is gone, but its edges are real and cost nothing.
     hold(THEM, '', [HELD_FOLLOW], 'reduced')
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch, resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
-    expect((await resolve(THEM))?.handle).toBe('did:dht:…them')
   })
 
   it('resolves a minimal record rather than reading it as nobody to walk to', async () => {
@@ -201,8 +195,8 @@ describe('the reach ladder', () => {
     // would have the crawl spend its budget re-reading what it already has.
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
 
-    const { resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
-    await resolve(THEM)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    await fetch(THEM)
 
     expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(false)
   })
@@ -214,26 +208,24 @@ describe('the reach ladder', () => {
     // re-uploaded an idle account's entire doc every seventeen seconds.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
-    await resolve(THEM)
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    await fetch(THEM)
     await waitFor(() =>
       expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(true),
     )
     const first = docStore.get(`${request_collection()}/${THEM}`)
 
     // A fresh build, so the per-build memo does not answer instead of the doc.
-    await makeReach(me.client, FAKE_APP_KEY_HEX).resolve(THEM)
+    await makeReach(me.client, FAKE_APP_KEY_HEX).fetch(THEM)
     await new Promise((r) => setTimeout(r, 10))
 
     expect(docStore.get(`${request_collection()}/${THEM}`)).toBe(first)
   })
 
-  it('names an identity it can reach on neither rung by a short did', async () => {
-    // Never dropped for being unreachable: a walk that omitted them would make a person
-    // vanish from a mention pool because a lookup failed once.
-    const { fetch, resolve } = makeReach(me.client, FAKE_APP_KEY_HEX)
+  it('walks on from an identity it can reach on neither rung', async () => {
+    // Nobody to walk to is an answer rather than a failure, so the walk carries on.
+    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([])
-    expect((await resolve(THEM))?.handle).toBe('did:dht:…them')
   })
 })

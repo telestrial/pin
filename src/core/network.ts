@@ -86,59 +86,14 @@ export async function countReachablePeople(
 // A reachable identity, resolved for display: enough to render a picker row
 // (face + name) and record a pick (the id/did:dht). `distance` carries how far
 // out they were found (0 = held directly), so a consumer can rank near-first.
+/** One person a mention picker can offer. Field names are `pin_curator::people::
+ *  MentionCandidate`'s, which is what fills them. */
 export type ReachablePerson = {
   did: string
   handle: string
   username?: string
   avatarURL?: string
-  distance: number
-}
-
-// Resolves an id to its displayable identity. Injectable so the socialGraph
-// harness (no pkarr layer) can drive buildReachablePeople in tests.
-export type IdentityResolver = (
-  id: string,
-) => Promise<{ handle: string; username?: string; avatarURL?: string } | null>
-
-// The reachable-people index a mention picker (and, later, network search)
-// draws its candidate pool from: walk the graph (depth via `hops`), then resolve
-// each identity for display. Sorted nearest-first, then by name. Resolution is
-// the cost here, so callers should cache the result per session; deeper reach is
-// where progressive/lazy resolution will eventually earn its keep.
-export async function buildReachablePeople(
-  myId: string,
-  r0: readonly string[],
-  opts: {
-    fetch: ReachFetcher
-    resolve: IdentityResolver
-    hops?: number
-    maxSeeds?: number
-  },
-): Promise<ReachablePerson[]> {
-  const distance = await walkReachable(myId, r0, opts)
-  const resolve = opts.resolve
-
-  const resolved = await Promise.all(
-    [...distance.entries()].map(
-      async ([id, dist]): Promise<ReachablePerson | null> => {
-        const idr = await resolve(id).catch(() => null)
-        if (!idr) return null
-        return {
-          did: id,
-          distance: dist,
-          handle: idr.handle,
-          username: idr.username,
-          avatarURL: idr.avatarURL,
-        }
-      },
-    ),
-  )
-
-  return resolved
-    .filter((p): p is ReachablePerson => p !== null)
-    .sort(
-      (a, b) =>
-        a.distance - b.distance ||
-        (a.username ?? a.handle).localeCompare(b.username ?? b.handle),
-    )
+  /** Hops from this identity's own graph: 0 for somebody it follows. Absent when the graph
+   *  does not reach them. */
+  distance?: number
 }
