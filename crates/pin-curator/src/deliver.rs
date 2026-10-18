@@ -1455,19 +1455,17 @@ fn deliverable_written(event: &LiveEvent) -> bool {
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
-    // A gesture made here asks for delivery itself (`gesture`), and so does the identity
-    // loop for the follows it signs. One that syncs in from another instance of this
+    // A gesture or a comment made here asks for delivery itself (`gesture`), and so does the
+    // identity loop for the follows it signs. One that syncs in from another instance of this
     // identity is the one that wakes it: that instance may have stopped before it knocked.
-    if key.starts_with(&pin_derive::collection_prefix(
-        pin_derive::ENDORSE_COLLECTION,
-    )) {
-        return remote;
-    }
-    Lane::ALL
+    if Lane::ALL
         .iter()
         .any(|lane| key.starts_with(&pin_derive::collection_prefix(lane.records())))
-        // An invitation: the seating is written after its box, so the seating is the wake.
-        || key.starts_with(&pin_derive::collection_prefix(pin_derive::MEMBERS_COLLECTION))
+    {
+        return remote;
+    }
+    // An invitation: the seating is written after its box, so the seating is the wake.
+    key.starts_with(&pin_derive::collection_prefix(pin_derive::MEMBERS_COLLECTION))
         // A request, or its withdrawal, made on a screen a moment ago.
         || key.starts_with(&pin_derive::collection_prefix(
             pin_derive::JOIN_REQUEST_COLLECTION,
@@ -1703,7 +1701,10 @@ mod tests {
         )));
         // Both lanes, or a comment would wait out a whole cadence — and a comment is a
         // thing a person just wrote, sitting on somebody else's post.
-        assert!(deliverable_written(&wrote("comment/abc:def")));
+        assert!(!deliverable_written(&wrote("comment/abc:def")));
+        assert!(deliverable_written(&crate::testnet::synced(
+            "comment/abc:def"
+        )));
         assert!(!deliverable_written(&wrote("comment-deliver/abc:def")));
         // An invitation lands as a seating; its own delivery marks must not wake the loop.
         assert!(deliverable_written(&wrote("members/chan:seat")));

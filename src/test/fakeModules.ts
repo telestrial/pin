@@ -25,6 +25,7 @@ import {
   channel_open_profile,
   channel_seal,
   channel_seal_tallies,
+  comment_collection,
   comment_plan,
   comment_withdrawal_plan,
   derive_did_dht_seed,
@@ -598,9 +599,12 @@ export function fakeGesturesModule() {
       ) as { collection: string; rkey: string }[]
       for (const d of deletes) await docs.deleteRecord(d.collection, d.rkey)
     },
-    isGestureCollection: async (collection: string) => {
+    isOwnActCollection: async (collection: string) => {
       await ensureWasm()
-      return collection === endorse_collection()
+      return (
+        collection === endorse_collection() ||
+        collection === comment_collection()
+      )
     },
     withdrawGesture: async (appKeyHex: string, kind: string, item: unknown) => {
       void appKeyHex

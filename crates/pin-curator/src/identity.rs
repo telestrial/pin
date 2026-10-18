@@ -1282,19 +1282,22 @@ fn directory_moved(event: &LiveEvent) -> bool {
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
-    // A gesture made here asks for the directory itself (`gesture`), and the follows this
-    // loop signs are written by its own pass. One that syncs in from another instance of
-    // this identity is the one that wakes it: that instance may have stopped before it
-    // published.
-    if key.starts_with(&pin_derive::collection_prefix(
+    // A gesture or a comment made here asks for the directory itself (`gesture`), the follows
+    // this loop signs are written by its own pass, and so are the body urls it fills into
+    // comments. One that syncs in from another instance of this identity is the one that
+    // wakes it: that instance may have stopped before it published.
+    if [
         pin_derive::ENDORSE_COLLECTION,
-    )) {
+        pin_derive::COMMENT_COLLECTION,
+        pin_derive::COMMENT_SEAL_COLLECTION,
+    ]
+    .iter()
+    .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
+    {
         return remote;
     }
     [
         crate::SETTINGS_COLLECTION,
-        pin_derive::COMMENT_COLLECTION,
-        pin_derive::COMMENT_SEAL_COLLECTION,
         // Written by the engagement loop, gated on substance, so it converges.
         pin_derive::PERSON_TALLY_COLLECTION,
         // An invitation or a removal, which adds a box to the directory or takes one out.
@@ -1453,8 +1456,13 @@ mod tests {
         // instance of this identity wakes it, since that instance may have stopped first.
         assert!(!directory_moved(&wrote("endorse/like:abc")));
         assert!(directory_moved(&crate::testnet::synced("endorse/like:abc")));
-        assert!(directory_moved(&wrote("comment/abc:def")));
-        assert!(directory_moved(&wrote("comment-seal/abc:def")));
+        // So does a comment and its seal mark.
+        assert!(!directory_moved(&wrote("comment/abc:def")));
+        assert!(directory_moved(&crate::testnet::synced("comment/abc:def")));
+        assert!(!directory_moved(&wrote("comment-seal/abc:def")));
+        assert!(directory_moved(&crate::testnet::synced(
+            "comment-seal/abc:def"
+        )));
         assert!(directory_moved(&wrote("members/chan:abc")));
         assert!(directory_moved(&wrote("membership/chan")));
 

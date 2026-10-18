@@ -8,6 +8,7 @@
 
 import {
   ask_delivery_and_directory,
+  comment_collection,
   comment_command,
   endorse_collection,
   endorse_gesture,
@@ -71,12 +72,14 @@ export async function askDeliveryAndDirectory(): Promise<void> {
   ask_delivery_and_directory()
 }
 
-/** Whether records in `collection` are gestures — the Curator's own spelling of it. */
-export async function isGestureCollection(
-  collection: string,
-): Promise<boolean> {
+/** Whether records in `collection` are this identity's own acts — gestures or comments —
+ *  whose delete has to ask the Curator, which no longer wakes on them. The Curator's own
+ *  spellings of both. */
+export async function isOwnActCollection(collection: string): Promise<boolean> {
   await ensureWasm()
-  return collection === endorse_collection()
+  return (
+    collection === endorse_collection() || collection === comment_collection()
+  )
 }
 
 /** A comment as handed to the Curator: what it is on, what it says, and what only the screen

@@ -40,7 +40,8 @@ vi.mock('../lib/gestures', () => ({
   askDeliveryAndDirectory: async () => {
     asked.count += 1
   },
-  isGestureCollection: async (collection: string) => collection === 'endorse',
+  isOwnActCollection: async (collection: string) =>
+    collection === 'endorse' || collection === 'comment',
 }))
 
 import {
@@ -70,7 +71,7 @@ describe('integration: settling the withdrawal ledger', () => {
     runningOnDesktop(false)
   })
 
-  it('asks the Curator to deliver and publish after retrying a gesture, and only then', async () => {
+  it('asks the Curator after retrying a gesture or a comment, and for nothing else', async () => {
     doc.push({ collection: 'endorse', rkey: 'like:subject-one' })
     rememberWithdrawn('endorse', 'like:subject-one')
     await settleWithdrawals()
@@ -79,7 +80,12 @@ describe('integration: settling the withdrawal ledger', () => {
     doc.push({ collection: 'comment', rkey: 'post:one' })
     rememberWithdrawn('comment', 'post:one')
     await settleWithdrawals()
-    expect(asked.count).toBe(1)
+    expect(asked.count).toBe(2)
+
+    doc.push({ collection: 'pinned', rkey: 'chan:at' })
+    rememberWithdrawn('pinned', 'chan:at')
+    await settleWithdrawals()
+    expect(asked.count).toBe(2)
   })
 
   afterEach(() => {
