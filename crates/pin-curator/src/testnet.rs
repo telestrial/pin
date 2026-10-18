@@ -913,21 +913,21 @@ mod loops {
                 "the loop publishes once before it ever waits",
             );
 
-            // Following somebody is a settings write. The cadence is ten minutes away, so
-            // a second pass can only have come from the doc.
+            // Inviting somebody is a members write. The cadence is ten minutes away, so a
+            // second pass can only have come from the doc.
             crate::write_record(
                 &doc,
                 author,
-                crate::SETTINGS_COLLECTION,
-                "self",
+                pin_derive::MEMBERS_COLLECTION,
+                "chan:abc",
                 b"x".to_vec(),
             )
             .await
-            .expect("write settings");
+            .expect("write members");
 
             assert!(
                 passes_reach(&passes, 2, Duration::from_secs(5)).await,
-                "a settings write wakes the publisher rather than waiting out the cadence",
+                "a members write wakes the publisher rather than waiting out the cadence",
             );
         })
         .await;
@@ -938,7 +938,7 @@ mod loops {
     /// The spin guard, and the half that makes it mean anything is the END.
     ///
     /// "No second pass" is satisfied just as well by a loop that died, so this writes
-    /// publish state, insists nothing happened, and THEN writes settings to prove the loop
+    /// publish state, insists nothing happened, and THEN writes members to prove the loop
     /// was listening the whole time. Without that, the test passes for the one reason it
     /// is meant to rule out.
     #[tokio::test]
@@ -976,12 +976,12 @@ mod loops {
             crate::write_record(
                 &doc,
                 author,
-                crate::SETTINGS_COLLECTION,
-                "self",
+                pin_derive::MEMBERS_COLLECTION,
+                "chan:abc",
                 b"x".to_vec(),
             )
             .await
-            .expect("write settings");
+            .expect("write members");
 
             assert!(
                 passes_reach(&passes, 2, Duration::from_secs(5)).await,
@@ -1023,9 +1023,15 @@ mod loops {
             );
 
             for i in 0..4u8 {
-                crate::write_record(&doc, author, crate::SETTINGS_COLLECTION, "self", vec![i])
-                    .await
-                    .expect("write settings");
+                crate::write_record(
+                    &doc,
+                    author,
+                    pin_derive::MEMBERS_COLLECTION,
+                    "chan:abc",
+                    vec![i],
+                )
+                .await
+                .expect("write members");
             }
 
             // Five: the first pass plus one per write. Waiting well past the settle, so

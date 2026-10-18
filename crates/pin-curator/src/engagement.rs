@@ -2855,6 +2855,8 @@ fn crawl_this_pass(ticks: u32, crawl_every: u32, out_of_band: bool) -> bool {
 ///   the next pass writes nothing.
 /// - `settings` is where a follow lands. A woken pass reads a newly followed person, whose
 ///   profile feed is empty on screen until their record is held — see `unread_follows`.
+///   Only as a write from another instance: one made here comes through the settings
+///   command, which asks for the pass itself.
 /// - `members` is where an invitation or a removal lands. A woken pass publishes the
 ///   channel's member tree, so a removal locks its member out in seconds rather than at
 ///   the next cadence. The pass writes only the tree's publish state, which is in
@@ -2869,16 +2871,18 @@ fn crawl_this_pass(ticks: u32, crawl_every: u32, out_of_band: bool) -> bool {
 /// tree: `comment/` has SIX siblings it must not match — `comment-object/`, `-seal/`,
 /// `-files/`, `-log/`, `-crawl/` and `-deliver/` — and this pass writes three of them.
 fn fold_input_moved(event: &LiveEvent) -> bool {
-    let key = match event {
-        LiveEvent::InsertLocal { entry } => entry.key(),
-        LiveEvent::InsertRemote { entry, .. } => entry.key(),
+    let (key, remote) = match event {
+        LiveEvent::InsertLocal { entry } => (entry.key(), false),
+        LiveEvent::InsertRemote { entry, .. } => (entry.key(), true),
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
+    if key.starts_with(&pin_derive::collection_prefix(crate::SETTINGS_COLLECTION)) {
+        return remote;
+    }
     [
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
-        crate::SETTINGS_COLLECTION,
         pin_derive::MEMBERS_COLLECTION,
         // A block made or lifted, here or on another instance, moves every count at once.
         pin_derive::BLOCK_COLLECTION,
@@ -2910,9 +2914,9 @@ enum Woke {
 /// tally the moment it lands, and at the start finishes any fold the doc says is owed, while
 /// a pass may be minutes into a crawl; the two meet only at the fold, under `fold_lock`.
 ///
-/// A DOC WRITE WAKES A PASS EARLY: a gesture of this identity's own lands in `endorse`,
-/// written by the frontend, and without a wake the cadence exists to poll for it. That wake
-/// never crawls — see `crawl_this_pass`.
+/// A DOC WRITE OR AN ASK WAKES A PASS EARLY: a gesture of this identity's own lands in
+/// `endorse`, and a follow is a settings command, which asks. Without either the cadence
+/// exists to poll for them. A woken pass never crawls — see `crawl_this_pass`.
 pub async fn run_engagement_loop<N: crate::net::Network>(
     ctx: EngagementContext<N>,
     own_did: String,
@@ -3875,7 +3879,10 @@ mod tests {
         assert!(fold_input_moved(&wrote("endorse/like:abc")));
         assert!(fold_input_moved(&wrote("comment/abc:def")));
         // A follow lands in settings, and a woken pass is what reads the person followed.
-        assert!(fold_input_moved(&wrote("settings/self")));
+        // A follow made here asks through the settings command; one synced from another
+        // instance wakes it.
+        assert!(!fold_input_moved(&wrote("settings/self")));
+        assert!(fold_input_moved(&synced("settings/self")));
         assert!(!fold_input_moved(&wrote("settings-pointer/x")));
         // An invitation or a removal, which republishes the member tree.
         assert!(fold_input_moved(&wrote("members/chan:abc")));

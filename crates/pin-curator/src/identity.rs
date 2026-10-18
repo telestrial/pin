@@ -1282,11 +1282,13 @@ fn directory_moved(event: &LiveEvent) -> bool {
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
-    // A gesture or a comment made here asks for the directory itself (`gesture`), the follows
-    // this loop signs are written by its own pass, and so are the body urls it fills into
-    // comments. One that syncs in from another instance of this identity is the one that
-    // wakes it: that instance may have stopped before it published.
+    // A gesture, a comment or a settings write made here asks for the directory itself
+    // (`gesture`, `settings`), the follows this loop signs are written by its own pass, and so
+    // are the body urls it fills into comments. One that syncs in from another instance of
+    // this identity is the one that wakes it: that instance may have stopped before it
+    // published.
     if [
+        crate::SETTINGS_COLLECTION,
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
         pin_derive::COMMENT_SEAL_COLLECTION,
@@ -1297,7 +1299,6 @@ fn directory_moved(event: &LiveEvent) -> bool {
         return remote;
     }
     [
-        crate::SETTINGS_COLLECTION,
         // Written by the engagement loop, gated on substance, so it converges.
         pin_derive::PERSON_TALLY_COLLECTION,
         // An invitation or a removal, which adds a box to the directory or takes one out.
@@ -1349,11 +1350,11 @@ enum Woke {
 /// The retry costs a local doc read, so an identity that stays in one of those states is
 /// polling its own doc rather than the network.
 ///
-/// A WRITE TO WHAT THE PACKET IS MADE OF WAKES IT, which is what the cadence alone cannot
-/// be short enough for: following somebody writes settings, and everyone waiting to read
-/// that edge — a crawler's frontier, a profile page, a follower count — sits behind this
-/// loop republishing. See `directory_moved` for what counts as such a write, and for the
-/// two collections that must not.
+/// A COMMAND'S ASK, OR A WRITE TO WHAT THE PACKET IS MADE OF, WAKES IT, which is what the
+/// cadence alone cannot be short enough for: following somebody is a settings command, and
+/// everyone waiting to read that edge — a crawler's frontier, a profile page, a follower
+/// count — sits behind this loop republishing. See `directory_moved` for what counts as
+/// such a write, and for the collections that must not.
 ///
 /// `settle` delays the woken pass so it sees more of a burst that is still landing. It does
 /// NOT coalesce one: the wait takes a single event and the rest stay queued, so N writes
@@ -1449,9 +1450,10 @@ mod tests {
 
     #[test]
     fn a_write_to_what_the_packet_is_made_of_wakes_the_publisher() {
-        // The case the whole wake exists for: following somebody writes settings, and
-        // every reader of that edge waits on this loop republishing.
-        assert!(directory_moved(&wrote("settings/self")));
+        // Following somebody writes settings, and every reader of that edge waits on this
+        // loop republishing. Made here, the settings command asks; synced in, it wakes.
+        assert!(!directory_moved(&wrote("settings/self")));
+        assert!(directory_moved(&crate::testnet::synced("settings/self")));
         // A gesture made here asks for the directory itself; one synced in from another
         // instance of this identity wakes it, since that instance may have stopped first.
         assert!(!directory_moved(&wrote("endorse/like:abc")));
