@@ -118,6 +118,7 @@ export const put_channel_record: (a: number, b: number, c: number, d: number, e:
 export const put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const request_collection: () => [number, number];
+export const settings_command: (a: number, b: number, c: number, d: number) => any;
 export const settings_pad_size: () => number;
 export const settings_pointer_prefix: () => [number, number];
 export const share: () => any;

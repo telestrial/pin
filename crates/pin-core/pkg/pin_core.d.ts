@@ -803,6 +803,12 @@ export function reading_channels(settings_json: string, held_json: string): stri
 export function request_collection(): string;
 
 /**
+ * Write this identity's settings, sealed under its settings key, and ask the directory and
+ * the engagement pass to run now.
+ */
+export function settings_command(app_key_hex: string, settings_json: string): Promise<void>;
+
+/**
  * The settings pad size, exposed so the app has one definition of it rather than a
  * copy that could drift out of step with what the padding actually does.
  */
@@ -1262,6 +1268,7 @@ export interface InitOutput {
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly request_collection: () => [number, number];
+    readonly settings_command: (a: number, b: number, c: number, d: number) => any;
     readonly settings_pad_size: () => number;
     readonly settings_pointer_prefix: () => [number, number];
     readonly share: () => any;
