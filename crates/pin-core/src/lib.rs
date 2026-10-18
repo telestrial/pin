@@ -1009,6 +1009,7 @@ pub async fn start_engagement_loop(
                         "folded": o.folded,
                         "owed": o.owed,
                         "owedLeft": o.owed_left,
+                        "floors": o.floors,
                         "tallies": o.tallies,
                         "cleared": o.cleared,
                         "rejected": o.rejected,

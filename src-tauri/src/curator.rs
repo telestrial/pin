@@ -1674,9 +1674,9 @@ pub async fn curator_start_engagement(
                         // separately, and which one did the work is half of reading the line.
                         let what = if o.knocks_taken { "knocks" } else { "engagement" };
                         log::info!(
-                            "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
+                            "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} floors {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
                             o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.owed,
-                            o.owed_left, o.tallies,
+                            o.owed_left, o.floors, o.tallies,
                             o.cleared, o.rejected, o.not_ours, o.published,
                             o.publish_failed, o.members_published, o.members_failed,
                             o.invitations, o.requests, o.denials, o.members_left, held_back,

@@ -178,6 +178,10 @@ pub struct EngagementOutcome {
     pub owed_left: usize,
     /// Whether this report is from taking knocks rather than from a pass.
     pub knocks_taken: bool,
+    /// Channels whose floor was checked: those whose subjects folded, and every owned one on
+    /// a crawling pass. What a pass read to decide whether to upload, where `published` is
+    /// what it uploaded.
+    pub floors: usize,
     /// Subjects whose tally was rewritten.
     pub tallies: usize,
     /// Subjects whose tally was removed because nothing endorses them any more.
@@ -1541,13 +1545,17 @@ pub async fn engagement_once<N: crate::net::Network>(
         .await;
     }
 
-    // Then the floor, for every owned channel rather than only the ones that moved.
-    // Each call is a local read and a fingerprint compare, and doing it unconditionally
-    // is what makes a failed upload self-healing: the fingerprint doesn't advance until
-    // a publish lands, so the next pass retries on its own rather than waiting for some
-    // unrelated endorsement to mark the channel dirty again.
+    // Then the floor, for the channels whose subjects this pass folded — the only ones whose
+    // tallies and conversations can have moved, a fold being their one writer. A crawling
+    // pass checks every owned channel, which is what makes a failed upload self-healing: the
+    // fingerprint does not advance until a publish lands, so the crawl retries it. Checking
+    // every channel on every pass instead read every tally and conversation of every channel
+    // owned, every thirty seconds, to conclude almost always that nothing had moved.
     let seated = crate::members::seated_channels(&ctx.doc, ctx.author_id).await?;
     for owned in &settings.my_channels {
+        if !crawl && !folded.channels.contains(&owned.channel_id) {
+            continue;
+        }
         let Some(k) = pin_crypto::channel_key_from_base64(&owned.channel_key) else {
             continue;
         };
@@ -1956,6 +1964,7 @@ async fn publish_floor<N: crate::net::Network>(
     seated: bool,
     outcome: &mut EngagementOutcome,
 ) {
+    outcome.floors += 1;
     match publish_channel_conversations(ctx, channel_id, k).await {
         Ok(true) => outcome.comments.published_floor += 1,
         Ok(false) => {}

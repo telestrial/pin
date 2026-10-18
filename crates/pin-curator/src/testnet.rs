@@ -2053,6 +2053,35 @@ mod visibility {
         assert_eq!(folded.knocks_refused, 1, "the refusal reaches the outcome");
     }
 
+    /// A PASS CHECKS THE FLOOR ONLY WHERE IT FOLDED, AND A CRAWL CHECKS EVERY CHANNEL.
+    ///
+    /// A fold is the only writer of a channel's tallies and conversations, so a channel with
+    /// nothing folded has nothing new to put on Sia. The crawl checks them all, which is what
+    /// retries an upload that failed.
+    #[tokio::test]
+    async fn a_pass_checks_the_floor_only_where_it_folded() {
+        let world = World::new();
+        let alice = Identity::new(&world, 1).await;
+        alice.publishing_n(serde_json::json!({}), 1).await;
+        let ctx = alice.engagement_ctx();
+        let pass = |crawl: bool| {
+            let (ctx, did) = (&ctx, alice.did.clone());
+            async move {
+                crate::engagement_once(ctx, &did, "2026-10-18T00:00:00.000Z".into(), crawl, false)
+                    .await
+                    .expect("engagement pass")
+            }
+        };
+        // The first pass folds everything, a block mark never having been written.
+        pass(false).await;
+        assert_eq!(pass(false).await.floors, 0, "nothing folded, no floor read");
+        assert_eq!(
+            pass(true).await.floors,
+            1,
+            "the crawl checks the one channel"
+        );
+    }
+
     /// A pass publishes the member tree of an owned channel somebody is seated in, and of no
     /// other. Through the real pass: the roster is written as `invite` writes it, and the
     /// session is disconnected, so an attempt is visible as a failure and its absence as
@@ -2061,7 +2090,9 @@ mod visibility {
     async fn a_pass_publishes_the_member_tree_of_a_seated_channel_only() {
         let world = World::new();
         let alice = Identity::new(&world, 1).await;
-        alice.publishing_n(serde_json::json!({}), 1).await;
+        // Members-only, the one kind with a member tree: seating somebody moves who may be
+        // counted, which folds the channel and so checks its floor.
+        alice.publishing_private(serde_json::json!({})).await;
         let ctx = alice.engagement_ctx();
         let pass = || async {
             crate::engagement_once(
