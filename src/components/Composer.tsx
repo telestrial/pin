@@ -7,6 +7,7 @@ import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import {
   type MentionTarget,
   useMentionAudience,
+  useMentionContext,
 } from '../lib/hooks/useMentionAudience'
 import { useMentionBox } from '../lib/hooks/useMentionBox'
 import { useComposeStore } from '../stores/compose'
@@ -170,12 +171,14 @@ export function Composer({
   // mention by virtue of the DID underneath it, and two implementations of the anchoring is
   // two chances for one of them to resolve to nobody.
   const audience = useMentionAudience(mentionTarget)
+  const context = useMentionContext(mentionTarget)
   const mentionBox = useMentionBox({
     value: body,
     setValue: setBody,
     textarea: textareaRef,
     initial: initialMentions,
     audience,
+    context,
   })
 
   const trimmed = body.trim()

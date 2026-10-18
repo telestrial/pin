@@ -52,6 +52,7 @@ export function useMentionBox({
   textarea,
   initial,
   audience,
+  context,
 }: {
   value: string
   setValue: (next: string) => void
@@ -65,12 +66,14 @@ export function useMentionBox({
    *  people narrowed to them: a member of a channel is mentionable there whether or not the
    *  graph reaches them. */
   audience?: Set<string> | null
+  /** Who this box is most likely to mention, offered first — see `useMentionContext`. */
+  context?: readonly string[]
 }): MentionBox {
   const {
     candidates,
     loading,
     ensureLoaded: ensureCandidates,
-  } = useMentionCandidates()
+  } = useMentionCandidates(context)
   // The audience as people a picker can show, named as a row names them.
   const [audiencePeople, setAudiencePeople] = useState<ReachablePerson[]>([])
   useEffect(() => {

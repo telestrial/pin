@@ -1,64 +1,73 @@
-import { useCallback, useState } from 'react'
-import { buildReachablePeople, type ReachablePerson } from '../../core/network'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { directory_collection } from '../../../crates/pin-core/pkg/pin_core.js'
+import type { ReachablePerson } from '../../core/network'
 import { useAuthStore } from '../../stores/auth'
-import { deriveDidDht } from '../pkarr'
-import { makeReach } from '../reach'
+import { subscribeDocChanges } from '../docs'
+import { mentionCandidates } from '../people'
 
-// Session cache of the resolved reachable-people index, keyed by my did:dht.
-// Building it resolves an identity-doc per reachable person, so we do it once
-// per session and lazily — only when the composer actually needs candidates
-// (first `@`).
-const cache = new Map<string, ReachablePerson[]>()
-const inFlight = new Map<string, Promise<ReachablePerson[]>>()
+// Everyone the picker can offer, read from the Curator's crawl index (`lib/people`).
+//
+// Loaded when a picker first opens, then kept current while this box is mounted: read again
+// whenever the index or the settings move, so somebody followed a moment ago is offered as
+// soon as the Curator has read them, rather than on the next session.
 
-export function useMentionCandidates(): {
+/** How long to let a burst of index writes settle before reading again — the crawl can
+ *  write several records in one pass. */
+const REFRESH_SETTLE_MS = 500
+
+/** The pool, ranked with `context` — the people this box is most likely to mention — first. */
+export function useMentionCandidates(context: readonly string[] = []): {
   candidates: ReachablePerson[]
   loading: boolean
   ensureLoaded: () => void
 } {
-  const client = useAuthStore((s) => s.client)
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const [candidates, setCandidates] = useState<ReachablePerson[]>([])
   const [loading, setLoading] = useState(false)
+  // Nothing is read until a picker opens; once one has, the pool follows the index.
+  const [wanted, setWanted] = useState(false)
+  const contextKey = context.join(',')
+  const contextRef = useRef(context)
+  contextRef.current = context
 
-  const ensureLoaded = useCallback(() => {
-    if (!client || !storedKeyHex) return
+  const load = useCallback(async () => {
+    if (!storedKeyHex) return
     setLoading(true)
-    void (async () => {
-      const { did: me } = await deriveDidDht(Uint8Array.fromHex(storedKeyHex))
-      const cached = cache.get(me)
-      if (cached) {
-        setCandidates(cached)
-        setLoading(false)
-        return
-      }
-      if (inFlight.has(me)) {
-        setLoading(false)
-        return
-      }
-      // Read subscriptions at load time so this doesn't re-run on every sub
-      // tweak; seed with the did:dht-native subs.
-      const subs = useAuthStore.getState().subscriptions
-      const r0 = [
-        ...new Set(subs.map((s) => s.didDht).filter((d): d is string => !!d)),
-      ]
-      const { fetch, resolve } = makeReach(client, storedKeyHex)
-      const p = buildReachablePeople(me, r0, { fetch, resolve })
-      inFlight.set(me, p)
-      p.then((people) => {
-        cache.set(me, people)
-        setCandidates(people)
-      })
-        .catch(() => {
-          /* leave candidates empty; picker just shows no matches */
-        })
-        .finally(() => {
-          inFlight.delete(me)
-          setLoading(false)
-        })
-    })()
-  }, [client, storedKeyHex])
+    try {
+      setCandidates(
+        await mentionCandidates(storedKeyHex, [...contextRef.current]),
+      )
+    } catch (e) {
+      // The picker shows what it last had, or nothing; the box still takes text.
+      console.warn('mention candidates could not be read:', e)
+    } finally {
+      setLoading(false)
+    }
+  }, [storedKeyHex])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new context is a reason to read again
+  useEffect(() => {
+    if (wanted) void load()
+  }, [wanted, load, contextKey])
+
+  useEffect(() => {
+    if (!wanted) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const unsub = subscribeDocChanges(({ collection }) => {
+      // A record the crawl wrote, or a follow — the settings record is the one the frontend
+      // mirror names `settings` too.
+      if (collection !== directory_collection() && collection !== 'settings')
+        return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => void load(), REFRESH_SETTLE_MS)
+    })
+    return () => {
+      if (timer) clearTimeout(timer)
+      unsub()
+    }
+  }, [wanted, load])
+
+  const ensureLoaded = useCallback(() => setWanted(true), [])
   return { candidates, loading, ensureLoaded }
 }
 

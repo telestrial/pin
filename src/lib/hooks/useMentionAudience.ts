@@ -61,13 +61,13 @@ export function useMentionAudience(target?: MentionTarget): Set<string> | null {
           people.add(seat.did)
         }
       } else {
-        if (author) people.add(author)
-        if (appKeyHex && publishedAt) {
-          const held = await readConversation(appKeyHex, {
-            channelID,
-            publishedAt,
-          })
-          for (const c of held?.comments ?? []) people.add(c.actor)
+        for (const did of await threadPeople(
+          appKeyHex,
+          channelID,
+          publishedAt,
+          author,
+        )) {
+          people.add(did)
         }
         const key = readChannels().find(
           (c) => c.channelID === channelID,
@@ -95,4 +95,51 @@ export function useMentionAudience(target?: MentionTarget): Set<string> | null {
   }, [open, channelID, publishedAt, own, author, visibility])
 
   return audience
+}
+
+/** The people a thread names: the post's author, and whoever has spoken under it. */
+async function threadPeople(
+  appKeyHex: string | null,
+  channelID: string,
+  publishedAt: string | undefined,
+  author: string | undefined,
+): Promise<string[]> {
+  const people = new Set<string>()
+  if (author) people.add(author)
+  if (appKeyHex && publishedAt) {
+    const held = await readConversation(appKeyHex, { channelID, publishedAt })
+    for (const c of held?.comments ?? []) people.add(c.actor)
+  }
+  return [...people]
+}
+
+/** Who the box is most likely to mention, for the picker to offer first: on a comment, the
+ *  post's author and whoever has spoken under it; on a post, nobody in particular. Never
+ *  this identity. */
+export function useMentionContext(target?: MentionTarget): string[] {
+  const channelID = target?.channelID
+  const publishedAt = target?.publishedAt
+  const author = useFeedStore((s) =>
+    channelID ? s.manifests[channelID]?.authorDidDht : undefined,
+  )
+  const [context, setContext] = useState<string[]>([])
+
+  useEffect(() => {
+    setContext([])
+    if (!channelID || !publishedAt) return
+    let cancelled = false
+    const { storedKeyHex, myDidDht } = useAuthStore.getState()
+    void threadPeople(storedKeyHex, channelID, publishedAt, author)
+      .then((people) => {
+        if (!cancelled) setContext(people.filter((did) => did !== myDidDht))
+      })
+      .catch(() => {
+        // Nothing to put first; the picker still offers everyone.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [channelID, publishedAt, author])
+
+  return context
 }

@@ -16,12 +16,16 @@ vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
 // Reachable through the graph, and neither a member of anything below.
-vi.mock('../core/network', () => ({
-  buildReachablePeople: async () => [
-    { did: 'did:dht:alice', handle: 'alice.test', username: 'alice', hop: 1 },
-    { did: 'did:dht:bob', handle: 'bob.test', username: 'bob', hop: 2 },
+vi.mock('../lib/people', () => ({
+  mentionCandidates: async () => [
+    {
+      did: 'did:dht:alice',
+      handle: 'alice.test',
+      username: 'alice',
+      distance: 0,
+    },
+    { did: 'did:dht:bob', handle: 'bob.test', username: 'bob', distance: 1 },
   ],
-  countReachablePeople: async () => 0,
 }))
 const auditFollowers = vi.fn(async (..._a: unknown[]) =>
   JSON.stringify({ count: 1, followers: ['did:dht:fern'], problems: [] }),

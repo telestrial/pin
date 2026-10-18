@@ -13,15 +13,19 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The candidate pool only. Resolving it walks the network (an identity-doc per reachable
-// person), which is its own subject with its own tests — what is under test here starts at
-// the moment somebody is offered.
-vi.mock('../core/network', () => ({
-  buildReachablePeople: async () => [
-    { did: 'did:dht:alice', handle: 'alice.test', username: 'alice', hop: 1 },
-    { did: 'did:dht:bob', handle: 'bob.test', username: 'bob', hop: 2 },
+// The candidate pool only. It is read from the Curator's index (`pin_curator::people`), which
+// is its own subject with its own tests — what is under test here starts at the moment
+// somebody is offered.
+vi.mock('../lib/people', () => ({
+  mentionCandidates: async () => [
+    {
+      did: 'did:dht:alice',
+      handle: 'alice.test',
+      username: 'alice',
+      distance: 0,
+    },
+    { did: 'did:dht:bob', handle: 'bob.test', username: 'bob', distance: 1 },
   ],
-  countReachablePeople: async () => 0,
 }))
 
 import { Composer, type ComposerSubmission } from '../components/Composer'
