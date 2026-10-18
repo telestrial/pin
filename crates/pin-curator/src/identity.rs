@@ -92,6 +92,9 @@ pub struct IdentityContext {
     pub app_key: [u8; 32],
     /// This identity's doc namespace id, published as `_ns`.
     pub namespace_id: String,
+    /// What this loop waits on to be asked for the directory, and how a pass asks delivery
+    /// for the follows it signs.
+    pub asks: crate::Asks,
 }
 
 /// What one pass did.
@@ -1101,6 +1104,11 @@ pub async fn publish_identity_once(
         outcome.follows_withdrawn,
         outcome.follows_unsettled,
     ) = reconcile_follows(ctx, &settings, &now_iso).await;
+    // Asked at the write, not after the pass: the follow is held whether or not the rest of
+    // the pass publishes, and delivery no longer wakes on this loop's writes to `endorse`.
+    if outcome.follows_written + outcome.follows_withdrawn > 0 {
+        ctx.asks.deliver();
+    }
     // Bodies get their objects before the blob that carries them is assembled, so a comment
     // reaches a reader already pinnable rather than becoming so a pass later.
     outcome.bodies =
@@ -1268,15 +1276,23 @@ async fn read_published(
 /// body is minted once and the next pass writes nothing, so a new comment costs one extra
 /// pass rather than a run of them.
 fn directory_moved(event: &LiveEvent) -> bool {
-    let key = match event {
-        LiveEvent::InsertLocal { entry } => entry.key(),
-        LiveEvent::InsertRemote { entry, .. } => entry.key(),
+    let (key, remote) = match event {
+        LiveEvent::InsertLocal { entry } => (entry.key(), false),
+        LiveEvent::InsertRemote { entry, .. } => (entry.key(), true),
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
+    // A gesture made here asks for the directory itself (`gesture`), and the follows this
+    // loop signs are written by its own pass. One that syncs in from another instance of
+    // this identity is the one that wakes it: that instance may have stopped before it
+    // published.
+    if key.starts_with(&pin_derive::collection_prefix(
+        pin_derive::ENDORSE_COLLECTION,
+    )) {
+        return remote;
+    }
     [
         crate::SETTINGS_COLLECTION,
-        pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
         pin_derive::COMMENT_SEAL_COLLECTION,
         // Written by the engagement loop, gated on substance, so it converges.
@@ -1344,7 +1360,6 @@ enum Woke {
 /// signed packet. Bounded by what a person did, which is why it is acceptable.
 pub async fn run_identity_loop(
     ctx: IdentityContext,
-    asked: crate::Asked,
     cadence: Duration,
     retry: Duration,
     settle: Duration,
@@ -1352,6 +1367,7 @@ pub async fn run_identity_loop(
     now_secs: impl Fn() -> u64,
     on_pass: impl Fn(Result<IdentityOutcome, String>),
 ) -> ! {
+    let asked = ctx.asks.identity_asked();
     // A doc whose stream is unavailable falls back to the cadence alone, which is slower
     // but never wrong.
     // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
@@ -1433,7 +1449,10 @@ mod tests {
         // The case the whole wake exists for: following somebody writes settings, and
         // every reader of that edge waits on this loop republishing.
         assert!(directory_moved(&wrote("settings/self")));
-        assert!(directory_moved(&wrote("endorse/like:abc")));
+        // A gesture made here asks for the directory itself; one synced in from another
+        // instance of this identity wakes it, since that instance may have stopped first.
+        assert!(!directory_moved(&wrote("endorse/like:abc")));
+        assert!(directory_moved(&crate::testnet::synced("endorse/like:abc")));
         assert!(directory_moved(&wrote("comment/abc:def")));
         assert!(directory_moved(&wrote("comment-seal/abc:def")));
         assert!(directory_moved(&wrote("members/chan:abc")));
@@ -1486,6 +1505,7 @@ mod tests {
     /// `assemble_directory` only reads the doc — but the type asks for one.
     fn ctx_over(id: &crate::testnet::Identity) -> IdentityContext {
         IdentityContext {
+            asks: Default::default(),
             doc: id.doc.clone(),
             blobs: id.blobs.clone(),
             author_id: id.author_id,

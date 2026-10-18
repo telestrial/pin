@@ -1449,12 +1449,20 @@ async fn write_mark(ctx: &DeliverContext, marks: &str, rkey: &str, mark: &Delive
 /// marks — is other work, and waking on it would run a pass per doc write. The marks
 /// matter most: waking on those is a loop feeding itself.
 fn deliverable_written(event: &LiveEvent) -> bool {
-    let key = match event {
-        LiveEvent::InsertLocal { entry } => entry.key(),
-        LiveEvent::InsertRemote { entry, .. } => entry.key(),
+    let (key, remote) = match event {
+        LiveEvent::InsertLocal { entry } => (entry.key(), false),
+        LiveEvent::InsertRemote { entry, .. } => (entry.key(), true),
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
+    // A gesture made here asks for delivery itself (`gesture`), and so does the identity
+    // loop for the follows it signs. One that syncs in from another instance of this
+    // identity is the one that wakes it: that instance may have stopped before it knocked.
+    if key.starts_with(&pin_derive::collection_prefix(
+        pin_derive::ENDORSE_COLLECTION,
+    )) {
+        return remote;
+    }
     Lane::ALL
         .iter()
         .any(|lane| key.starts_with(&pin_derive::collection_prefix(lane.records())))
@@ -1687,7 +1695,12 @@ mod tests {
 
     #[test]
     fn only_a_deliverable_record_wakes_delivery() {
-        assert!(deliverable_written(&wrote("endorse/like:abc")));
+        // A gesture made here asks for delivery itself; one synced in from another instance
+        // of this identity wakes it, since that instance may have stopped before it knocked.
+        assert!(!deliverable_written(&wrote("endorse/like:abc")));
+        assert!(deliverable_written(&crate::testnet::synced(
+            "endorse/like:abc"
+        )));
         // Both lanes, or a comment would wait out a whole cadence — and a comment is a
         // thing a person just wrote, sitting on somebody else's post.
         assert!(deliverable_written(&wrote("comment/abc:def")));

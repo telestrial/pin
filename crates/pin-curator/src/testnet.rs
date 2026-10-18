@@ -527,6 +527,7 @@ impl Identity {
             sia: std::sync::Arc::new(pin_sia::Session::new()),
             app_key: self.app_key,
             namespace_id: ns.id().to_string(),
+            asks: Default::default(),
         }
     }
 
@@ -748,9 +749,10 @@ mod loops {
     {
         let passes = Arc::new(Mutex::new(Vec::new()));
         let recorder = passes.clone();
+        let mut ctx = me.identity_ctx();
+        ctx.asks = asks.clone();
         let spinning = crate::run_identity_loop(
-            me.identity_ctx(),
-            asks.identity_asked(),
+            ctx,
             NEVER,
             NEVER,
             SETTLE,
@@ -780,6 +782,101 @@ mod loops {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         passes.lock().unwrap().len() >= n
+    }
+
+    /// A pass that signs a follow asks delivery for it: the record is the loop's own write
+    /// to `endorse`, which delivery no longer wakes on.
+    #[tokio::test]
+    async fn signing_a_follow_asks_for_delivery() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        me.follows(&[alice.did.as_str()]).await;
+        let asks = crate::Asks::default();
+        let delivery = asks.deliver_asked();
+        let (doc, blobs, author) = (me.doc.clone(), me.blobs.clone(), me.author_id);
+        let follow = pin_derive::endorse_rkey(pin_engagement::KIND_FOLLOW, &alice.did);
+
+        driving_asked(&me, &asks, |passes| async move {
+            assert!(passes_reach(&passes, 1, Duration::from_secs(5)).await);
+            // The pass fails at the upload, having no Sia session — after the follow is
+            // signed, which is the case the ask has to survive.
+            assert!(
+                crate::read_record(
+                    &doc,
+                    &blobs,
+                    author,
+                    pin_derive::ENDORSE_COLLECTION,
+                    &follow,
+                )
+                .await
+                .expect("read")
+                .is_some(),
+                "the pass signed the follow"
+            );
+            tokio::time::timeout(Duration::from_secs(1), delivery.wait())
+                .await
+                .expect("and asked for its delivery");
+        })
+        .await;
+    }
+
+    /// Delivery runs when asked, with nothing written: how a gesture made as a command is
+    /// knocked without the doc.
+    #[tokio::test]
+    async fn delivery_runs_when_asked() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        me.follows(&[]).await;
+        let endpoint = iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .expect("bind");
+        let ctx = crate::DeliverContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            endpoint,
+            app_key: me.app_key,
+            sia: None,
+        };
+        let asks = crate::Asks::default();
+        let passes = Arc::new(Mutex::new(0usize));
+        let counter = passes.clone();
+        let spinning = crate::run_deliver_loop(
+            ctx,
+            asks.deliver_asked(),
+            me.did.clone(),
+            NEVER,
+            NEVER,
+            SETTLE,
+            || "2026-10-18T00:00:00.000Z".to_string(),
+            move |_| *counter.lock().unwrap() += 1,
+        );
+        let drive = async {
+            let reach = |n: usize| {
+                let passes = passes.clone();
+                async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    while tokio::time::Instant::now() < deadline {
+                        if *passes.lock().unwrap() >= n {
+                            return true;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    false
+                }
+            };
+            assert!(reach(1).await, "the loop delivers once before it waits");
+            asks.deliver();
+            assert!(
+                reach(2).await,
+                "asked, it delivers rather than waiting out the cadence"
+            );
+        };
+        tokio::select! {
+            _ = spinning => unreachable!("the loop never returns"),
+            () = drive => {}
+        }
     }
 
     /// A command asking for the directory wakes the publisher with nothing written, which

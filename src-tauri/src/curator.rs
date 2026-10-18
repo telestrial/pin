@@ -726,6 +726,18 @@ pub async fn curator_endorse(
         .inspect_err(|e| log::warn!("curator gesture: {kind}: {e}"))
 }
 
+/// Ask the identity and deliver loops to run now — after a gesture's record was deleted some
+/// way other than `curator_withdraw`, as the web's withdrawal ledger retries one.
+#[tauri::command]
+pub fn curator_ask_delivery_and_directory(
+    state: tauri::State<'_, CuratorState>,
+) -> Result<(), String> {
+    let engine = current_engine(&state)?;
+    engine.asks.deliver();
+    engine.asks.publish_directory();
+    Ok(())
+}
+
 /// Withdraw a gesture, and ask delivery and the directory to run now.
 #[tauri::command]
 pub async fn curator_withdraw(
@@ -1960,13 +1972,12 @@ pub async fn curator_start_identity(
         sia: sia.session(),
         app_key,
         namespace_id: engine.namespace_id.clone(),
+        asks: engine.asks.clone(),
     };
     let report = curator.report_handle();
-    let identity_asked = engine.asks.identity_asked();
     let loop_handle = sia.detach(async move {
         pin_curator::run_identity_loop(
             ctx,
-            identity_asked,
             IDENTITY_CADENCE,
             IDENTITY_RETRY,
             IDENTITY_SETTLE,

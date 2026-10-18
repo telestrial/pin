@@ -305,6 +305,16 @@ pub async fn withdraw_gesture(
         })
 }
 
+/// Ask the identity and deliver loops to run now — after a gesture's record was deleted some
+/// way other than `withdraw_gesture`, as the web's withdrawal ledger retries one.
+#[wasm_bindgen]
+pub fn ask_delivery_and_directory() -> Result<(), JsValue> {
+    let eng = engine()?;
+    eng.asks.deliver();
+    eng.asks.publish_directory();
+    Ok(())
+}
+
 /// Where a gesture on the item the frontend names lives in `endorse/`.
 #[wasm_bindgen]
 pub fn gesture_rkey(kind: String, item_json: String) -> Result<String, JsValue> {
@@ -1119,12 +1129,11 @@ pub async fn start_identity_loop(
         sia: sia(),
         app_key,
         namespace_id,
+        asks: eng.asks.clone(),
     };
-    let asked = eng.asks.identity_asked();
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_identity_loop(
             ctx,
-            asked,
             std::time::Duration::from_secs(cadence_secs as u64),
             std::time::Duration::from_secs(retry_secs as u64),
             std::time::Duration::from_secs(settle_secs as u64),
