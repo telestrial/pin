@@ -460,7 +460,7 @@ struct CommentFiles {
 /// Only a comment with words and no object yet. A record that already carries one is left
 /// alone — minting again would mean a second object for the same bytes and a pin pointed at
 /// whichever the last pass happened to write.
-fn needs_minting(record: &Endorsement) -> bool {
+pub(crate) fn needs_minting(record: &Endorsement) -> bool {
     record
         .body
         .as_deref()

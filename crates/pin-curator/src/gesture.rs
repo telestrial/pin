@@ -359,6 +359,9 @@ pub struct CommentDraft {
     /// Sia objects this comment uploaded for its files, to give back when it is withdrawn.
     /// Only what it minted: a file referenced from the library keeps its own reason to exist.
     pub minted: Vec<String>,
+    /// The Sia object its words were uploaded as before the record, the way a post's are:
+    /// `(id, url)`. Absent, the identity pass mints one afterwards (`comments::mint_bodies`).
+    pub body_object: Option<(String, String)>,
 }
 
 /// A comment as the frontend names it, in one parser for both platforms.
@@ -380,6 +383,13 @@ pub fn comment_draft_from_json(json: &str) -> Result<CommentDraft, String> {
         seal_channel: Option<String>,
         #[serde(default)]
         minted: Vec<String>,
+        #[serde(default)]
+        body_object: Option<BodyObjectRef>,
+    }
+    #[derive(serde::Deserialize)]
+    struct BodyObjectRef {
+        id: String,
+        url: String,
     }
     let draft: Draft = serde_json::from_str(json).map_err(|e| format!("comment: {e}"))?;
     let (target, version) = item_from_json(&draft.item.to_string())?;
@@ -404,6 +414,7 @@ pub fn comment_draft_from_json(json: &str) -> Result<CommentDraft, String> {
         facets: draft.facets,
         seal_channel: draft.seal_channel,
         minted: draft.minted,
+        body_object: draft.body_object.map(|b| (b.id, b.url)),
     })
 }
 
@@ -486,8 +497,18 @@ pub fn comment_writes(
         ),
     }?;
     record.verify()?;
+    let mut record = record;
     let id = record.comment_id();
     let rkey = pin_derive::comment_rkey(&record.subject, &id);
+    // The words' own object, uploaded first as a post's are. Its URL sits outside the
+    // signature, which is what lets it be named here or minted later alike.
+    let body_object = draft
+        .body_object
+        .as_ref()
+        .filter(|_| !draft.body.is_empty());
+    if let Some((_, url)) = body_object {
+        record.body_url = Some(url.clone());
+    }
 
     let mut writes = Vec::new();
     if let Some(channel) = &draft.seal_channel {
@@ -496,6 +517,16 @@ pub fn comment_writes(
             rkey: rkey.clone(),
             bytes: serde_json::to_vec(&serde_json::json!({ "channelID": channel }))
                 .map_err(|e| format!("encode seal mark: {e}"))?,
+        });
+    }
+    // The body's reclaim mark before the record, as the files mark: a record that then fails
+    // to write leaves the uploaded words named by a mark, which is what the reclaim collects.
+    if let Some((object_id, _)) = body_object {
+        writes.push(Write {
+            collection: pin_derive::COMMENT_OBJECT_COLLECTION,
+            rkey: rkey.clone(),
+            bytes: serde_json::to_vec(&serde_json::json!({ "id": object_id }))
+                .map_err(|e| format!("encode body mark: {e}"))?,
         });
     }
     if !draft.minted.is_empty() {
@@ -776,6 +807,41 @@ mod tests {
             record.post.as_ref().map(|p| p.did_dht.as_str()),
             Some("did:dht:author"),
             "it names the post it sits under"
+        );
+    }
+
+    /// Words uploaded first, as a post's are: the body's reclaim mark before the record, and
+    /// the record naming the object, its signature untouched by the URL.
+    #[test]
+    fn a_comment_uploaded_first_names_its_words_object() {
+        let d = draft(serde_json::json!({
+            "item": { "channelID": "chan", "publishedAt": "t" },
+            "reference": "did:dht:author",
+            "body": "a remark",
+            "bodyObject": { "id": "body1", "url": "sia://body1#encryption_key=k" },
+        }));
+        let (_, writes) = comment_writes(&[7u8; 32], &d, "2026-10-18T00:00:01.000Z").unwrap();
+        let order: Vec<&str> = writes.iter().map(|w| w.collection).collect();
+        assert_eq!(
+            order,
+            vec![
+                pin_derive::COMMENT_OBJECT_COLLECTION,
+                pin_derive::COMMENT_COLLECTION,
+            ]
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&writes[0].bytes).unwrap(),
+            serde_json::json!({ "id": "body1" })
+        );
+        let record: pin_engagement::Endorsement = serde_json::from_slice(&writes[1].bytes).unwrap();
+        assert_eq!(
+            record.body_url.as_deref(),
+            Some("sia://body1#encryption_key=k")
+        );
+        assert!(record.verify().is_ok(), "the URL is outside the signature");
+        assert!(
+            !crate::comments::needs_minting(&record),
+            "the identity pass leaves it alone"
         );
     }
 
