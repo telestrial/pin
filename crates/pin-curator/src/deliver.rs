@@ -1456,26 +1456,24 @@ fn deliverable_written(event: &LiveEvent) -> bool {
     };
     let key = String::from_utf8_lossy(key);
     // A gesture or a comment made here asks for delivery itself (`gesture`), and so does the
-    // identity loop for the follows it signs. One that syncs in from another instance of this
-    // identity is the one that wakes it: that instance may have stopped before it knocked.
+    // identity loop for the follows it signs; so do an invitation (`members`), a request or
+    // its withdrawal, and a denial (`access`). One that syncs in from another instance of
+    // this identity is the one that wakes it: that instance may have stopped before it
+    // knocked.
     if Lane::ALL
         .iter()
-        .any(|lane| key.starts_with(&pin_derive::collection_prefix(lane.records())))
+        .map(|lane| lane.records())
+        .chain([
+            pin_derive::MEMBERS_COLLECTION,
+            pin_derive::JOIN_REQUEST_COLLECTION,
+            pin_derive::JOIN_DECISION_COLLECTION,
+        ])
+        .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
     {
         return remote;
     }
-    // An invitation: the seating is written after its box, so the seating is the wake.
-    key.starts_with(&pin_derive::collection_prefix(pin_derive::MEMBERS_COLLECTION))
-        // A request, or its withdrawal, made on a screen a moment ago.
-        || key.starts_with(&pin_derive::collection_prefix(
-            pin_derive::JOIN_REQUEST_COLLECTION,
-        ))
-        // A denial, written when the author answers.
-        || key.starts_with(&pin_derive::collection_prefix(
-            pin_derive::JOIN_DECISION_COLLECTION,
-        ))
-        // A post published or edited: who it mentions is pointed at it.
-        || key.starts_with(&pin_derive::collection_prefix(OWN_CHANNEL_COLLECTION))
+    // A post published or edited: who it mentions is pointed at it.
+    key.starts_with(&pin_derive::collection_prefix(OWN_CHANNEL_COLLECTION))
 }
 
 /// What ended a wait.
@@ -1709,8 +1707,20 @@ mod tests {
             "comment/abc:def"
         )));
         assert!(!deliverable_written(&wrote("comment-deliver/abc:def")));
-        // An invitation lands as a seating; its own delivery marks must not wake the loop.
-        assert!(deliverable_written(&wrote("members/chan:seat")));
+        // An invitation lands as a seating, a request and a denial as their own records, all
+        // written by Curator code that asks; synced in, they wake it. Their delivery marks
+        // must not wake the loop.
+        for own in [
+            "members/chan:seat",
+            "join-request/chan",
+            "join-decision/chan:did:dht:x",
+        ] {
+            assert!(!deliverable_written(&wrote(own)), "{own} made here");
+            assert!(
+                deliverable_written(&crate::testnet::synced(own)),
+                "{own} synced in"
+            );
+        }
         assert!(!deliverable_written(&wrote("invite-deliver/chan:seat")));
         assert!(!deliverable_written(&wrote("invite-box/chan:seat")));
         // A post published: who it names is pointed at it now, not a cadence from now. Its

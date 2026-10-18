@@ -1284,38 +1284,36 @@ fn directory_moved(event: &LiveEvent) -> bool {
         _ => return false,
     };
     let key = String::from_utf8_lossy(key);
-    // A gesture, a comment or a settings write made here asks for the directory itself
-    // (`gesture`, `settings`), the follows this loop signs are written by its own pass, and so
-    // are the body urls it fills into comments. One that syncs in from another instance of
-    // this identity is the one that wakes it: that instance may have stopped before it
-    // published.
+    // Everything the directory carries that this instance writes comes with an ask: a
+    // gesture, a comment or a settings write (`gesture`, `settings`); an invitation or a
+    // removal, which adds a box or takes one out (`members`); a denial, which adds a box, and
+    // a newer request, which retires one (`access`); becoming a member, which can make a
+    // private follow (`membership`). The follows this loop signs are written by its own pass,
+    // and so are the body urls it fills into comments. One that syncs in from another
+    // instance of this identity is the one that wakes it: that instance may have stopped
+    // before it published.
     if [
         crate::SETTINGS_COLLECTION,
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
         pin_derive::COMMENT_SEAL_COLLECTION,
+        pin_derive::MEMBERS_COLLECTION,
+        pin_derive::JOIN_DECISION_COLLECTION,
+        pin_derive::JOIN_INBOX_COLLECTION,
+        // Not `sub`, though a private follow also waits on its channel being cached there:
+        // every watched channel's every post rewrites it, and each wake signs a DHT packet,
+        // so the follow waits out a cadence instead.
+        pin_derive::MEMBERSHIP_COLLECTION,
     ]
     .iter()
     .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
     {
         return remote;
     }
-    [
-        // Written by the engagement loop, gated on substance, so it converges.
+    // Written by the engagement loop, gated on substance, so it converges.
+    key.starts_with(&pin_derive::collection_prefix(
         pin_derive::PERSON_TALLY_COLLECTION,
-        // An invitation or a removal, which adds a box to the directory or takes one out.
-        pin_derive::MEMBERS_COLLECTION,
-        // A denial, which adds a box; a newer request, which retires one.
-        pin_derive::JOIN_DECISION_COLLECTION,
-        pin_derive::JOIN_INBOX_COLLECTION,
-        // Becoming a member, which can make a private follow. Written by other loops, and
-        // only on change. Not `sub`, though a private follow also waits on its channel being
-        // cached there: every watched channel's every post rewrites it, and each wake signs
-        // a DHT packet, so the follow waits out a cadence instead.
-        pin_derive::MEMBERSHIP_COLLECTION,
-    ]
-    .iter()
-    .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
+    ))
 }
 
 /// What ended a wait.
@@ -1467,8 +1465,18 @@ mod tests {
         assert!(directory_moved(&crate::testnet::synced(
             "comment-seal/abc:def"
         )));
-        assert!(directory_moved(&wrote("members/chan:abc")));
-        assert!(directory_moved(&wrote("membership/chan")));
+        // Invitations, removals, answers and memberships are written by Curator code that
+        // asks; synced in, they wake it.
+        for own in [
+            "members/chan:abc",
+            "membership/chan",
+            "join-decision/chan:did:dht:x",
+            "join-inbox/chan:did:dht:x",
+        ] {
+            assert!(!directory_moved(&wrote(own)), "{own} made here");
+            assert!(directory_moved(&synced(own)), "{own} synced in");
+        }
+        assert!(directory_moved(&wrote("person-tally/self")));
 
         // A neighbouring collection is not the same collection. `comment-object` is a
         // reclaim mark, written while minting a body, and prefix-matching it would wake a

@@ -2860,7 +2860,8 @@ fn crawl_this_pass(ticks: u32, crawl_every: u32, out_of_band: bool) -> bool {
 /// - `members` is where an invitation or a removal lands. A woken pass publishes the
 ///   channel's member tree, so a removal locks its member out in seconds rather than at
 ///   the next cadence. The pass writes only the tree's publish state, which is in
-///   `published` and wakes nothing.
+///   `published` and wakes nothing. Only from another instance too: `members::invite` and
+///   `members::remove` ask.
 ///
 /// DELIBERATELY ABSENT: `engagement-log`, `crawl`, `tally` and `thread`, which this pass
 /// writes as a consequence of running. All four are gated on substance and so would settle
@@ -2881,6 +2882,7 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
         crate::SETTINGS_COLLECTION,
+        pin_derive::MEMBERS_COLLECTION,
     ]
     .iter()
     .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
@@ -2888,7 +2890,6 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
         return remote;
     }
     [
-        pin_derive::MEMBERS_COLLECTION,
         // A block made or lifted, here or on another instance, moves every count at once.
         pin_derive::BLOCK_COLLECTION,
     ]
@@ -3888,8 +3889,10 @@ mod tests {
             assert!(fold_input_moved(&synced(own)), "{own} synced in");
         }
         assert!(!fold_input_moved(&synced("settings-pointer/x")));
-        // An invitation or a removal, which republishes the member tree.
-        assert!(fold_input_moved(&wrote("members/chan:abc")));
+        // An invitation or a removal, which republishes the member tree, asks; synced in, it
+        // wakes the pass.
+        assert!(!fold_input_moved(&wrote("members/chan:abc")));
+        assert!(fold_input_moved(&synced("members/chan:abc")));
     }
 
     #[test]
