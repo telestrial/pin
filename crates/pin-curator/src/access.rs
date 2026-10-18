@@ -32,6 +32,7 @@ pub async fn request_access(
     author: &str,
     withdrawn: bool,
     now_iso: &str,
+    asks: &crate::Asks,
 ) -> Result<Request, String> {
     let request =
         pin_channel::request::sign_request(app_key, channel_key, author, withdrawn, now_iso)?;
@@ -44,6 +45,7 @@ pub async fn request_access(
         bytes,
     )
     .await?;
+    asks.deliver();
     Ok(request)
 }
 
@@ -69,6 +71,7 @@ pub(crate) async fn take_requests(
     settings: &SettingsView,
     own_did: &str,
     knocks: &[serde_json::Value],
+    asks: &crate::Asks,
 ) -> usize {
     take_requests_capped(
         doc,
@@ -78,6 +81,7 @@ pub(crate) async fn take_requests(
         own_did,
         knocks,
         MAX_REQUESTS_PER_CHANNEL,
+        asks,
     )
     .await
 }
@@ -92,6 +96,7 @@ async fn take_requests_capped(
     own_did: &str,
     knocks: &[serde_json::Value],
     cap: usize,
+    asks: &crate::Asks,
 ) -> usize {
     let mut taken = 0;
     for knock in knocks {
@@ -132,6 +137,10 @@ async fn take_requests_capped(
         {
             taken += 1;
         }
+    }
+    // A newer request retires the denial the directory carries for the older one.
+    if taken > 0 {
+        asks.publish_directory();
     }
     taken
 }
@@ -243,6 +252,7 @@ pub async fn approve(
     channel_key: &[u8; 32],
     did: &str,
     now_iso: &str,
+    asks: &crate::Asks,
 ) -> Result<pin_channel::tree::Seat, String> {
     let channel_id = pin_crypto::channel_id(channel_key);
     let request = standing_request(doc, blobs, author_id, &channel_id, did).await?;
@@ -255,6 +265,7 @@ pub async fn approve(
         &request.actor,
         &request.enc_key_bytes()?,
         now_iso,
+        asks,
     )
     .await?;
     write_decision(
@@ -269,6 +280,9 @@ pub async fn approve(
         },
     )
     .await?;
+    // Asked again once the answer is written, which a pass reads beside the seating.
+    asks.deliver();
+    asks.publish_directory();
     Ok(seat)
 }
 
@@ -281,6 +295,7 @@ pub async fn deny(
     app_key: &[u8; 32],
     channel_id: &str,
     did: &str,
+    asks: &crate::Asks,
 ) -> Result<(), String> {
     let request = standing_request(doc, blobs, author_id, channel_id, did).await?;
     let sealed = pin_channel::denial::seal_denial(
@@ -301,7 +316,11 @@ pub async fn deny(
             sealed: Some(sealed),
         },
     )
-    .await
+    .await?;
+    // Delivery knocks the denial; the directory carries its box.
+    asks.deliver();
+    asks.publish_directory();
+    Ok(())
 }
 
 /// A denial still answering the request it was made for: who it is for and its box.
@@ -519,6 +538,7 @@ mod tests {
             author,
             withdrawn,
             at,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -547,8 +567,96 @@ mod tests {
             settings,
             &author.did,
             knocks,
+            &Default::default(),
         )
         .await
+    }
+
+    /// Each step asks the loops whose work follows it, since none of them wakes on these
+    /// writes made here: a request is knocked, a request taken retires a denial's box, an
+    /// approval seats and is knocked, a denial is knocked and boxed.
+    #[tokio::test]
+    async fn each_step_of_a_request_asks_the_loops_that_follow_it() {
+        let world = World::new();
+        let author = Identity::new(&world, 1).await;
+        let bob = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        let (k, settings) = owning(&author, "private").await;
+        let channel_id = pin_crypto::channel_id(&k);
+        let asks = crate::Asks::default();
+
+        let mut knocks = Vec::new();
+        for asker in [&bob, &carol] {
+            let request = request_access(
+                &asker.doc,
+                asker.author_id,
+                &asker.app_key,
+                &k,
+                &author.did,
+                false,
+                "2026-10-01T00:00:00Z",
+                &asks,
+            )
+            .await
+            .unwrap();
+            assert_eq!(asks.taken(), (false, true, false), "a request is knocked");
+            knocks.push(request_knock(&request));
+        }
+
+        let took = |knocks: Vec<serde_json::Value>| {
+            let (author, settings, asks) = (&author, &settings, &asks);
+            async move {
+                take_requests(
+                    &author.doc,
+                    &author.blobs,
+                    author.author_id,
+                    settings,
+                    &author.did,
+                    &knocks,
+                    asks,
+                )
+                .await
+            }
+        };
+        assert_eq!(took(knocks.clone()).await, 2);
+        assert_eq!(asks.taken(), (true, false, false), "taken, the directory");
+        assert_eq!(took(knocks).await, 0);
+        assert_eq!(
+            asks.taken(),
+            (false, false, false),
+            "nothing new, nothing asked"
+        );
+
+        approve(
+            &author.doc,
+            &author.blobs,
+            author.author_id,
+            &author.app_key,
+            &k,
+            &bob.did,
+            "2026-10-02T00:00:00Z",
+            &asks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asks.taken(), (true, true, true), "an approval seats bob");
+
+        deny(
+            &author.doc,
+            &author.blobs,
+            author.author_id,
+            &author.app_key,
+            &channel_id,
+            &carol.did,
+            &asks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            asks.taken(),
+            (true, true, false),
+            "a denial is knocked and boxed"
+        );
     }
 
     #[tokio::test]
@@ -622,6 +730,7 @@ mod tests {
             &k,
             &bob.did,
             "2026-10-03T00:00:02Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -659,6 +768,7 @@ mod tests {
             &author.app_key,
             &channel_id,
             &bob.did,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -675,6 +785,7 @@ mod tests {
             bob.author_id,
             &bob.app_key,
             &blob,
+            &Default::default(),
         )
         .await;
         assert_eq!(
@@ -747,6 +858,7 @@ mod tests {
             &author.app_key,
             &pin_crypto::channel_id(&k),
             &bob.did,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -779,6 +891,7 @@ mod tests {
         let bob = Identity::new(&world, 2).await;
         let (k, settings) = owning(&author, "private").await;
         let channel_id = pin_crypto::channel_id(&k);
+        let none = crate::Asks::default();
         let answer = || {
             deny(
                 &author.doc,
@@ -787,6 +900,7 @@ mod tests {
                 &author.app_key,
                 &channel_id,
                 &bob.did,
+                &none,
             )
         };
         assert!(answer().await.is_err(), "never asked");
@@ -824,6 +938,7 @@ mod tests {
                     &author.did,
                     &[knock],
                     1,
+                    &Default::default(),
                 )
                 .await
             }

@@ -1636,6 +1636,7 @@ mod tests {
                     did,
                     &pin_crypto::enc_public(&[2u8; 32]),
                     "2026-10-01T00:00:00Z",
+                    &Default::default(),
                 )
                 .await
                 .unwrap()
@@ -1654,6 +1655,7 @@ mod tests {
             &me.did,
             &pin_crypto::enc_public(&pin_derive::enc_key_seed(&me.app_key)),
             "2026-10-01T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1685,6 +1687,7 @@ mod tests {
             &channel_id,
             "did:dht:bob",
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();

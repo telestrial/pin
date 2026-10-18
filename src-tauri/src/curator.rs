@@ -454,6 +454,7 @@ pub async fn members_invite(
         &did,
         &enc_key,
         &now_iso,
+        &engine.asks,
     )
     .await
 }
@@ -481,6 +482,7 @@ pub async fn access_request(
         &author,
         withdrawn,
         &now_iso,
+        &engine.asks,
     )
     .await
 }
@@ -508,6 +510,7 @@ pub async fn access_approve(
         &key,
         &did,
         &now_iso,
+        &engine.asks,
     )
     .await
 }
@@ -530,6 +533,7 @@ pub async fn access_deny(
         &app_key,
         &channel_id,
         &did,
+        &engine.asks,
     )
     .await
 }
@@ -551,6 +555,7 @@ pub async fn members_remove(
         &channel_id,
         &did,
         &now_iso,
+        &engine.asks,
     )
     .await
 }
@@ -1746,6 +1751,7 @@ pub async fn curator_start_discover(
         author_id: engine.author_id,
         net: pin_curator::net::LiveNetwork::new(sia.session()),
         app_key,
+        asks: engine.asks.clone(),
     };
     // Marked started only once everything the loop needs is in hand, for the reason
     // `curator_start_engagement` spells out: a flag set before setup makes a transient

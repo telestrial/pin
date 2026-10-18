@@ -83,6 +83,17 @@ impl Asks {
     pub fn engagement_asked(&self) -> Asked {
         Asked(self.engagement.1.clone())
     }
+
+    /// Which loops were asked since this was last called, as `(identity, deliver,
+    /// engagement)`, taking the asks so the next call reports afresh.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> (bool, bool, bool) {
+        (
+            self.identity.1.try_recv().is_ok(),
+            self.deliver.1.try_recv().is_ok(),
+            self.engagement.1.try_recv().is_ok(),
+        )
+    }
 }
 
 /// What a gesture is about.

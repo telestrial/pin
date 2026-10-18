@@ -1943,6 +1943,7 @@ mod tests {
             &me.did,
             false,
             "2026-10-03T00:00:01Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1953,6 +1954,7 @@ mod tests {
             &settings,
             &me.did,
             &[crate::access::request_knock(&request)],
+            &Default::default(),
         )
         .await;
         crate::access::deny(
@@ -1962,6 +1964,7 @@ mod tests {
             &me.app_key,
             &channel_id,
             &bob.did,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -2002,6 +2005,7 @@ mod tests {
             "did:dht:bob",
             &pin_crypto::enc_public(&[2u8; 32]),
             "2026-10-01T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();

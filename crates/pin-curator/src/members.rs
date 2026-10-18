@@ -93,6 +93,7 @@ pub async fn invite(
     did: &str,
     enc_key: &[u8; 32],
     now_iso: &str,
+    asks: &crate::Asks,
 ) -> Result<Seat, String> {
     let channel_id = pin_crypto::channel_id(channel_key);
     let seats = roster(doc, blobs, author_id, &channel_id).await?;
@@ -105,6 +106,8 @@ pub async fn invite(
             .is_none()
         {
             seal_box(doc, author_id, app_key, channel_key, seat).await?;
+            asks.deliver();
+            asks.publish_directory();
         }
         return Ok(seat.clone());
     }
@@ -120,7 +123,17 @@ pub async fn invite(
     };
     seal_box(doc, author_id, app_key, channel_key, &seat).await?;
     write_seat(doc, author_id, &channel_id, &seat).await?;
+    seated(asks);
     Ok(seat)
+}
+
+/// What a seating or a removal asks for: delivery knocks the invitation, the directory carries
+/// the box or drops it, and the engagement pass republishes the member tree and re-folds the
+/// channel's counts for its new audience.
+fn seated(asks: &crate::Asks) {
+    asks.deliver();
+    asks.publish_directory();
+    asks.engage();
 }
 
 /// Seal one seating's invitation and keep it.
@@ -238,6 +251,7 @@ pub async fn remove(
     channel_id: &str,
     did: &str,
     now_iso: &str,
+    asks: &crate::Asks,
 ) -> Result<usize, String> {
     let mut removed = 0;
     for mut seat in roster(doc, blobs, author_id, channel_id).await? {
@@ -247,6 +261,9 @@ pub async fn remove(
         seat.removed_at = Some(now_iso.to_string());
         write_seat(doc, author_id, channel_id, &seat).await?;
         removed += 1;
+    }
+    if removed > 0 {
+        seated(asks);
     }
     Ok(removed)
 }
@@ -472,6 +489,56 @@ mod tests {
         (format!("did:dht:m{i}"), pin_crypto::enc_public(&[i; 32]))
     }
 
+    /// A seating and a removal each ask delivery, the directory and the engagement pass, none
+    /// of which wakes on a seating written here; a removal of nobody writes and asks nothing.
+    #[tokio::test]
+    async fn seating_and_removing_ask_the_loops_that_follow() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let asks = crate::Asks::default();
+        let (did, key) = member(1);
+        let at = "2026-10-01T00:00:00Z";
+        invite(
+            &me.doc,
+            &me.blobs,
+            me.author_id,
+            &me.app_key,
+            &CK,
+            &did,
+            &key,
+            at,
+            &asks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asks.taken(), (true, true, true), "seated");
+        invite(
+            &me.doc,
+            &me.blobs,
+            me.author_id,
+            &me.app_key,
+            &CK,
+            &did,
+            &key,
+            at,
+            &asks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asks.taken(), (false, false, false), "already standing");
+
+        let removed = remove(&me.doc, &me.blobs, me.author_id, &chan(), &did, at, &asks)
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(asks.taken(), (true, true, true), "removed");
+        let removed = remove(&me.doc, &me.blobs, me.author_id, &chan(), &did, at, &asks)
+            .await
+            .unwrap();
+        assert_eq!(removed, 0);
+        assert_eq!(asks.taken(), (false, false, false), "nobody to remove");
+    }
+
     async fn seat(me: &Identity, i: u8, at: &str) -> Seat {
         let (did, key) = member(i);
         invite(
@@ -483,6 +550,7 @@ mod tests {
             &did,
             &key,
             at,
+            &Default::default(),
         )
         .await
         .unwrap()
@@ -574,6 +642,7 @@ mod tests {
             &did,
             &key,
             "2026-10-01T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap()
@@ -588,6 +657,7 @@ mod tests {
             &channel(),
             &did,
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -811,6 +881,7 @@ mod tests {
             &chan(),
             &did,
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -852,6 +923,7 @@ mod tests {
             &chan(),
             &did,
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -878,6 +950,7 @@ mod tests {
             &chan(),
             "did:dht:nobody",
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -900,6 +973,7 @@ mod tests {
             &did,
             &key,
             "2026-10-01T00:00:02Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -930,6 +1004,7 @@ mod tests {
             &did,
             &key,
             "2026-10-01T00:00:03Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -949,6 +1024,7 @@ mod tests {
         let me = Identity::new(&world, 1).await;
         let bob = Identity::new(&world, 2).await;
         let bob_enc = pin_crypto::enc_public(&pin_derive::enc_key_seed(&bob.app_key));
+        let asks = crate::Asks::default();
         let invite_bob = || {
             invite(
                 &me.doc,
@@ -959,6 +1035,7 @@ mod tests {
                 &bob.did,
                 &bob_enc,
                 "2026-10-01T00:00:00Z",
+                &asks,
             )
         };
         let boxes = || invitation_boxes(&me.doc, &me.blobs, me.author_id);
@@ -980,6 +1057,7 @@ mod tests {
             &chan(),
             &bob.did,
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();

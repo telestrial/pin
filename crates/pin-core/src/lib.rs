@@ -1079,6 +1079,7 @@ pub async fn start_discover_loop(
         author_id: eng.author_id,
         net: pin_curator::net::LiveNetwork::new(sia()),
         app_key,
+        asks: eng.asks.clone(),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_discover_loop(
@@ -2566,6 +2567,7 @@ pub async fn members_invite(
         &did,
         &enc_key,
         &now_iso,
+        &eng.asks,
     )
     .await
     .map_err(je)?;
@@ -2588,6 +2590,7 @@ pub async fn members_remove(
         &channel_id,
         &did,
         &now_iso,
+        &eng.asks,
     )
     .await
     .map_err(je)
@@ -2622,6 +2625,7 @@ pub async fn access_request(
         &author,
         withdrawn,
         &now_iso,
+        &eng.asks,
     )
     .await
     .map_err(je)?;
@@ -2649,6 +2653,7 @@ pub async fn access_approve(
         &key,
         &did,
         &now_iso,
+        &eng.asks,
     )
     .await
     .map_err(je)?;
@@ -2672,6 +2677,7 @@ pub async fn access_deny(
         &app_key,
         &channel_id,
         &did,
+        &eng.asks,
     )
     .await
     .map_err(je)

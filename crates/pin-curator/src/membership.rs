@@ -83,6 +83,7 @@ pub(crate) async fn take_from_directory(
     author_id: AuthorId,
     app_key: &[u8; 32],
     blob: &serde_json::Value,
+    asks: &crate::Asks,
 ) -> usize {
     crate::access::take_denials(
         doc,
@@ -92,7 +93,7 @@ pub(crate) async fn take_from_directory(
         &crate::access::denial_boxes_in(blob),
     )
     .await;
-    take_invitations(doc, blobs, author_id, app_key, &boxes_in(blob)).await
+    take_invitations(doc, blobs, author_id, app_key, &boxes_in(blob), asks).await
 }
 
 /// The sealed boxes a directory blob publishes.
@@ -125,6 +126,7 @@ pub(crate) async fn take_invitations(
     author_id: AuthorId,
     app_key: &[u8; 32],
     boxes: &[String],
+    asks: &crate::Asks,
 ) -> usize {
     let me = crate::own_did(app_key);
     let mut taken = 0;
@@ -153,6 +155,10 @@ pub(crate) async fn take_invitations(
         if join(doc, author_id, &channel_id, &membership).await.is_ok() {
             taken += 1;
         }
+    }
+    // A membership can make a private follow, which the directory carries boxed.
+    if taken > 0 {
+        asks.publish_directory();
     }
     taken
 }
@@ -433,6 +439,46 @@ mod tests {
     use crate::testnet::{Identity, World};
     use std::sync::Arc;
 
+    /// A membership taken asks the directory, which may carry a private follow it makes; one
+    /// already held asks nothing.
+    #[tokio::test]
+    async fn taking_an_invitation_asks_the_directory() {
+        let world = World::new();
+        let author = Identity::new(&world, 1).await;
+        let bob = Identity::new(&world, 2).await;
+        invite(
+            &author.doc,
+            &author.blobs,
+            author.author_id,
+            &author.app_key,
+            &author.channel_key(),
+            &bob.did,
+            &pin_crypto::enc_public(&pin_derive::enc_key_seed(&bob.app_key)),
+            "2026-10-01T00:00:00Z",
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        let boxes = crate::members::invitation_boxes(&author.doc, &author.blobs, author.author_id)
+            .await
+            .unwrap();
+        let asks = crate::Asks::default();
+        let take = || {
+            take_invitations(
+                &bob.doc,
+                &bob.blobs,
+                bob.author_id,
+                &bob.app_key,
+                &boxes,
+                &asks,
+            )
+        };
+        assert_eq!(take().await, 1);
+        assert_eq!(asks.taken(), (true, false, false));
+        assert_eq!(take().await, 0);
+        assert_eq!(asks.taken(), (false, false, false));
+    }
+
     /// The author's sink, publishing into the world the members read from.
     struct WorldSink {
         world: Arc<World>,
@@ -501,6 +547,7 @@ mod tests {
                 &member.did,
                 &pin_crypto::enc_public(&pin_derive::enc_key_seed(&member.app_key)),
                 "2026-10-01T00:00:00Z",
+                &Default::default(),
             )
             .await
             .unwrap();
@@ -513,6 +560,7 @@ mod tests {
                 member.author_id,
                 &member.app_key,
                 &boxes,
+                &Default::default(),
             )
             .await;
         }
@@ -526,6 +574,7 @@ mod tests {
                 &self.id,
                 &member.did,
                 "2026-10-02T00:00:00Z",
+                &Default::default(),
             )
             .await
             .unwrap();
@@ -1063,7 +1112,15 @@ mod tests {
     }
 
     async fn take(who: &Identity, boxes: Vec<String>) -> usize {
-        take_invitations(&who.doc, &who.blobs, who.author_id, &who.app_key, &boxes).await
+        take_invitations(
+            &who.doc,
+            &who.blobs,
+            who.author_id,
+            &who.app_key,
+            &boxes,
+            &Default::default(),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1122,6 +1179,7 @@ mod tests {
             &bob.did,
             &pin_crypto::enc_public(&pin_derive::enc_key_seed(&bob.app_key)),
             "2026-10-01T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1158,6 +1216,7 @@ mod tests {
             &bob.did,
             &pin_crypto::enc_public(&pin_derive::enc_key_seed(&bob.app_key)),
             "2026-10-01T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();

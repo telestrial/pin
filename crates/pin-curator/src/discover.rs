@@ -523,6 +523,8 @@ pub struct DiscoverContext<N: crate::net::Network> {
     /// directory's contents live in a blob, so reading somebody new is exactly those two.
     pub net: N,
     pub app_key: [u8; 32],
+    /// What taking an invitation asks of the other loops.
+    pub asks: crate::Asks,
 }
 
 /// What one pass did.
@@ -928,6 +930,7 @@ async fn read_new<N: crate::net::Network>(
         ctx.author_id,
         &ctx.app_key,
         &blob,
+        &ctx.asks,
     )
     .await;
     record_directory(
@@ -1063,6 +1066,7 @@ pub async fn discover_once<N: crate::net::Network>(
             ctx.author_id,
             &ctx.app_key,
             &blob,
+            &Default::default(),
         )
         .await;
         // A new edge only WIDENS anything if it points at somebody neither held nor covered

@@ -592,6 +592,7 @@ impl Identity {
             author_id: self.author_id,
             net: self.net.clone(),
             app_key: self.app_key,
+            asks: Default::default(),
         }
     }
 }
@@ -2177,6 +2178,7 @@ mod visibility {
             "did:dht:member",
             &pin_crypto::enc_public(&[9u8; 32]),
             "2026-10-01T00:00:00.000Z",
+            &Default::default(),
         )
         .await
         .expect("invite");
@@ -2302,6 +2304,7 @@ mod visibility {
             &member.did,
             &pin_crypto::enc_public(&pin_derive::enc_key_seed(&member.app_key)),
             "2026-10-05T00:00:00.000Z",
+            &Default::default(),
         )
         .await
         .expect("invite");
@@ -2455,6 +2458,7 @@ mod visibility {
             &pin_crypto::channel_id(&alice.channel_key()),
             &bob.did,
             "2026-10-05T00:00:03.000Z",
+            &Default::default(),
         )
         .await
         .expect("remove");
@@ -5240,6 +5244,7 @@ mod content_keys {
                     did,
                     &pin_crypto::enc_public(&[2u8; 32]),
                     "2026-10-01T00:00:00Z",
+                    &Default::default(),
                 )
                 .await
                 .unwrap();
@@ -5255,6 +5260,7 @@ mod content_keys {
             &channel_id,
             "did:dht:bob",
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -5332,6 +5338,7 @@ mod content_keys {
                 did,
                 &pin_crypto::enc_public(&[2u8; 32]),
                 "2026-10-01T00:00:00Z",
+                &Default::default(),
             )
             .await
             .unwrap();
@@ -5343,6 +5350,7 @@ mod content_keys {
             &channel_id,
             "did:dht:bob",
             "2026-10-02T00:00:00Z",
+            &Default::default(),
         )
         .await
         .unwrap();

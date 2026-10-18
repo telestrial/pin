@@ -1345,6 +1345,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                     ctx.author_id,
                     &ctx.app_key,
                     &blob,
+                    &ctx.asks,
                 )
                 .await;
                 reached.insert(did.clone());
@@ -1676,6 +1677,7 @@ pub async fn take_knocks<N: crate::net::Network>(
         &settings,
         own_did,
         &request_knocks,
+        &ctx.asks,
     )
     .await;
     let knocked_boxes: Vec<String> = invitation_knocks
@@ -1688,6 +1690,7 @@ pub async fn take_knocks<N: crate::net::Network>(
         ctx.author_id,
         &ctx.app_key,
         &knocked_boxes,
+        &ctx.asks,
     )
     .await;
     // Taken with the drain, so the refusals reported cover the same window as the knocks
@@ -1810,6 +1813,7 @@ pub async fn take_knocks<N: crate::net::Network>(
                                     &record.subject,
                                     &record.actor,
                                     &now_iso,
+                                    &ctx.asks,
                                 )
                                 .await
                                 {
