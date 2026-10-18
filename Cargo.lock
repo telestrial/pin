@@ -4633,6 +4633,7 @@ dependencies = [
  "iroh-docs",
  "iroh-gossip",
  "js-sys",
+ "log",
  "pin-channel",
  "pin-crypto",
  "pin-curator",

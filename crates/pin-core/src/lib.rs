@@ -101,6 +101,47 @@ thread_local! {
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    // Ours at info, everything else at warn — the desktop log's filter — so a warning the
+    // shared crates raise reaches a tab's console exactly as it reaches the desktop's file.
+    if log::set_logger(&CONSOLE).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(s: &str);
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn console_warn(s: &str);
+    #[wasm_bindgen(js_namespace = console, js_name = info)]
+    fn console_info(s: &str);
+}
+
+/// `log` into the browser console. Inert natively, where the desktop installs its own.
+struct Console;
+
+static CONSOLE: Console = Console;
+
+impl log::Log for Console {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+            || (metadata.level() <= log::Level::Info && metadata.target().starts_with("pin_"))
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let line = format!("{}", record.args());
+        match record.level() {
+            log::Level::Error => console_error(&line),
+            log::Level::Warn => console_warn(&line),
+            _ => console_info(&line),
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 fn je<E: std::fmt::Display>(e: E) -> JsValue {

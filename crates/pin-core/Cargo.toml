@@ -60,6 +60,8 @@ futures-lite = "2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
+# Where the shared crates' warnings go in a tab: a console logger installed at start.
+log = "0.4"
 js-sys = "0.3"
 
 # getrandom needs the js backend to build for wasm; native uses its default.
