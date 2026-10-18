@@ -74,6 +74,12 @@ export function activity_mark_shown(items_json: string): Promise<number>;
 export function activity_page(app_key_hex: string, offset: number, limit: number): Promise<string>;
 
 /**
+ * Ask the identity and deliver loops to run now — after a gesture's record was deleted some
+ * way other than `withdraw_gesture`, as the web's withdrawal ledger retries one.
+ */
+export function ask_delivery_and_directory(): void;
+
+/**
  * Who follows a private channel, read from its published tallies and checked: the
  * follower list a member is shown, and what in it did not hold up. JSON, or `undefined`
  * when no tallies are published.
@@ -1199,6 +1205,7 @@ export interface InitOutput {
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;
+    readonly ask_delivery_and_directory: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_doc_namespaces: () => [number, number, number];

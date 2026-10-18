@@ -7,6 +7,7 @@ export const access_request: (a: number, b: number, c: number, d: number, e: num
 export const activity_collections: () => [number, number];
 export const activity_mark_shown: (a: number, b: number) => any;
 export const activity_page: (a: number, b: number, c: number, d: number) => any;
+export const ask_delivery_and_directory: () => [number, number];
 export const channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const channel_doc_namespaces: () => [number, number, number];

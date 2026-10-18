@@ -566,6 +566,11 @@ export function fakeGesturesModule() {
       await docs.putRecord(collection, rkey, new TextEncoder().encode(record))
       return true
     },
+    askDeliveryAndDirectory: async () => {},
+    isGestureCollection: async (collection: string) => {
+      await ensureWasm()
+      return collection === endorse_collection()
+    },
     withdrawGesture: async (appKeyHex: string, kind: string, item: unknown) => {
       void appKeyHex
       await ensureWasm()

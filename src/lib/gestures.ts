@@ -7,6 +7,8 @@
 // implementation (`pin_curator::gesture`) behind both.
 
 import {
+  ask_delivery_and_directory,
+  endorse_collection,
   endorse_gesture,
   withdraw_gesture,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -55,4 +57,22 @@ export async function withdrawGesture(
   }
   await ensureWasm()
   return withdraw_gesture(appKeyHex, kind, itemJson)
+}
+
+/** Ask delivery and the directory to run now, after a gesture's record was deleted some way
+ *  other than `withdrawGesture` — as the withdrawal ledger retries one. */
+export async function askDeliveryAndDirectory(): Promise<void> {
+  if (inTauri()) {
+    return call<void>('curator_ask_delivery_and_directory', {})
+  }
+  await ensureWasm()
+  ask_delivery_and_directory()
+}
+
+/** Whether records in `collection` are gestures — the Curator's own spelling of it. */
+export async function isGestureCollection(
+  collection: string,
+): Promise<boolean> {
+  await ensureWasm()
+  return collection === endorse_collection()
 }

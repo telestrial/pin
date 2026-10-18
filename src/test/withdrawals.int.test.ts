@@ -11,9 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The doc is keyed by the PAIR rather than by a joined string. Joining it back with the
 // same separator the ledger split on makes every split look correct — a lastIndexOf
 // sabotage passed against a map keyed that way, because both halves re-joined to one key.
-const { doc, deleted } = vi.hoisted(() => ({
+const { doc, deleted, asked } = vi.hoisted(() => ({
   doc: [] as { collection: string; rkey: string }[],
   deleted: [] as { collection: string; rkey: string }[],
+  asked: { count: 0 },
 }))
 
 const holds = (collection: string, rkey: string) =>
@@ -31,6 +32,15 @@ vi.mock('../lib/docs', () => ({
     )
     if (at >= 0) doc.splice(at, 1)
   },
+}))
+
+// A gesture's delete retried here has to ask the Curator for its delivery and the
+// directory, which no longer wake on this identity's own deletes.
+vi.mock('../lib/gestures', () => ({
+  askDeliveryAndDirectory: async () => {
+    asked.count += 1
+  },
+  isGestureCollection: async (collection: string) => collection === 'endorse',
 }))
 
 import {
@@ -56,7 +66,20 @@ describe('integration: settling the withdrawal ledger', () => {
     localStorage.clear()
     doc.length = 0
     deleted.length = 0
+    asked.count = 0
     runningOnDesktop(false)
+  })
+
+  it('asks the Curator to deliver and publish after retrying a gesture, and only then', async () => {
+    doc.push({ collection: 'endorse', rkey: 'like:subject-one' })
+    rememberWithdrawn('endorse', 'like:subject-one')
+    await settleWithdrawals()
+    expect(asked.count).toBe(1)
+
+    doc.push({ collection: 'comment', rkey: 'post:one' })
+    rememberWithdrawn('comment', 'post:one')
+    await settleWithdrawals()
+    expect(asked.count).toBe(1)
   })
 
   afterEach(() => {

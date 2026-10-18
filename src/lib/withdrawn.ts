@@ -20,6 +20,7 @@
 // resurrected by exactly the mechanism it exists to survive.
 
 import { deleteRecord, getRecord } from './docs'
+import { askDeliveryAndDirectory, isGestureCollection } from './gestures'
 import { inTauri } from './openExternal'
 
 const KEY = 'pin:withdrawn'
@@ -94,6 +95,7 @@ export async function settleWithdrawals(): Promise<number> {
   const docIsDurable = inTauri()
   const settled: string[] = []
   let retried = 0
+  let gestures = 0
   for (const address of held) {
     // Split on the FIRST separator: a collection carries no slash and an rkey may.
     const cut = address.indexOf('/')
@@ -107,13 +109,23 @@ export async function settleWithdrawals(): Promise<number> {
       if (await getRecord(collection, rkey)) {
         await deleteRecord(collection, rkey)
         retried += 1
+        if (await isGestureCollection(collection)) gestures += 1
       } else if (docIsDurable) {
         settled.push(address)
       }
-    } catch {
+    } catch (e) {
       // The engine is not up, or the write failed. The entry stays, which is the whole
-      // point of it being durable.
+      // point of it being durable — and the reason is said, so a retry that never lands is
+      // visible rather than assumed to be the engine starting.
+      console.warn(`withdrawal of ${address} not settled:`, e)
     }
+  }
+  // A gesture's delete made here, rather than through the Curator's withdraw, has to ask
+  // for its delivery and the directory: neither wakes on this identity's own deletes.
+  if (gestures > 0) {
+    await askDeliveryAndDirectory().catch((e) =>
+      console.warn('withdrawals retried; asking the Curator failed:', e),
+    )
   }
   forgetWithdrawn(settled)
   return retried
