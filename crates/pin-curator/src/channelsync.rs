@@ -216,8 +216,13 @@ async fn import_channel(
         .map_err(|e| format!("{channel_id}: start sync: {e}"))?;
 
     let id = channel_id.to_string();
-    let tagged: BoxStream<(String, LiveEvent)> =
-        Box::pin(stream.filter_map(move |ev| ev.ok().map(|ev| (id.clone(), ev))));
+    let tagged: BoxStream<(String, LiveEvent)> = Box::pin(stream.filter_map(move |ev| match ev {
+        Ok(ev) => Some((id.clone(), ev)),
+        Err(e) => {
+            log::warn!("curator channel sync: {id}: an event arrived as an error: {e}");
+            None
+        }
+    }));
     Ok(Some((doc, tagged)))
 }
 
@@ -599,10 +604,20 @@ const KEY_WAKE: &str = "key:";
 
 /// This identity's own doc, as the channels a content key was just written for.
 async fn key_wakes(doc: &Doc) -> Option<BoxStream<(String, LiveEvent)>> {
-    let stream = doc.subscribe().await.ok()?;
+    let stream = match doc.subscribe().await {
+        Ok(stream) => stream,
+        Err(e) => {
+            log::warn!(
+                "curator channel sync: no key wakes ({e}); a member's climb rescans on reconcile alone"
+            );
+            return None;
+        }
+    };
     let prefix = pin_derive::collection_prefix(pin_derive::CONTENT_KEY_COLLECTION);
     Some(Box::pin(stream.filter_map(move |ev| {
-        let ev = ev.ok()?;
+        let ev = ev
+            .map_err(|e| log::warn!("curator channel sync: a key event arrived as an error: {e}"))
+            .ok()?;
         let channel = key_wake_channel(&ev, &prefix)?;
         Some((format!("{KEY_WAKE}{channel}"), ev))
     })))
@@ -640,7 +655,8 @@ pub async fn run_channel_sync_loop(
     // Every replica's events, and this doc's key wakes, read without pause beside the
     // loop: a channel imported mid-reconcile starts syncing at once, and a burst nobody
     // reads stops every doc in the store. See `drain`.
-    let (drain, reader, events) = crate::drain::drain::<(String, LiveEvent)>();
+    let (drain, reader, events) =
+        crate::drain::drain::<(String, LiveEvent)>("curator channel sync");
     let mut events = Box::pin(events);
     // Carried into the next report: a push happens between reconciles, so counting it
     // there is the only way it gets counted at all.

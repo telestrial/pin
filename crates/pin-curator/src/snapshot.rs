@@ -334,9 +334,12 @@ pub async fn run_snapshot_loop(
     on_pass: impl Fn(Result<SnapshotOutcome, String>),
 ) -> ! {
     // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
-    let (drain, pump, events) = crate::drain::drain();
-    if let Ok(stream) = ctx.doc.subscribe().await {
-        drain.add(Box::pin(stream));
+    let (drain, pump, events) = crate::drain::drain("curator snapshot");
+    match ctx.doc.subscribe().await {
+        Ok(stream) => drain.add(Box::pin(stream)),
+        Err(e) => {
+            log::warn!("curator snapshot: no doc events ({e}); it wakes on its cadence alone")
+        }
     }
     let mut events = Some(Box::pin(events));
     let run = async {
@@ -349,7 +352,9 @@ pub async fn run_snapshot_loop(
             match events.as_mut() {
                 Some(stream) => {
                     let woken = async {
-                        let _ = stream.next().await;
+                        if let Some(Err(e)) = stream.next().await {
+                            log::warn!("curator snapshot: a doc event arrived as an error: {e}");
+                        }
                         n0_future::time::sleep(settle).await;
                     };
                     n0_future::future::race(woken, n0_future::time::sleep(cadence)).await;

@@ -26,6 +26,10 @@ n0-future = "0.3"
 # Already in the tree via iroh; the unbounded queue a drain reads doc events into, so the
 # doc never waits on a loop that is busy.
 async-channel = "2"
+# What can go wrong out of sight of any outcome — a doc stream that ended or erred, a queue
+# a loop is not keeping up with. The desktop routes it to its log, and pin-core installs a
+# console logger in a tab.
+log = "0.4"
 # A channel's round-trip, which is what a pull pass performs.
 pin-channel = { path = "../pin-channel" }
 pin-manifest = { path = "../pin-manifest" }

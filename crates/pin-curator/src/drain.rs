@@ -17,6 +17,24 @@ use std::future::Future;
 
 use n0_future::{boxed::BoxStream, StreamExt as _};
 
+/// Ten, a hundred, a thousand…: the depths a growing queue is reported at, so a backlog
+/// shows in the log without a line per event.
+trait PowerOfTen {
+    fn is_power_of_ten(self) -> bool;
+}
+
+impl PowerOfTen for usize {
+    fn is_power_of_ten(mut self) -> bool {
+        if self == 0 {
+            return false;
+        }
+        while self % 10 == 0 {
+            self /= 10;
+        }
+        self == 1
+    }
+}
+
 /// Where streams are handed to be drained. Cheap to clone; streams can be added at any time,
 /// including while the pump is running.
 pub(crate) struct Drain<T> {
@@ -43,7 +61,13 @@ impl<T> Drain<T> {
 /// A drain, the pump that must be polled for it to read anything, and the queue its events
 /// land in. Poll the pump beside whatever reads the queue — `n0_future::future::race` with
 /// the loop — for as long as the streams should be read. It never finishes.
-pub(crate) fn drain<T: 'static>() -> (
+///
+/// `label` names the loop in what the drain logs: a stream that ends, which leaves that loop
+/// waking on its cadence alone, and a queue growing past each power of ten from 10,000,
+/// which says the loop is not keeping up.
+pub(crate) fn drain<T: 'static>(
+    label: &'static str,
+) -> (
     Drain<T>,
     impl Future<Output = ()>,
     async_channel::Receiver<T>,
@@ -88,8 +112,19 @@ pub(crate) fn drain<T: 'static>() -> (
                 // Unbounded, so this never waits; a queue nobody reads any more is dropped.
                 Step::Read(Some(event)) => {
                     let _ = tell.try_send(event);
+                    let queued = tell.len();
+                    if queued >= 10_000 && queued.is_power_of_ten() {
+                        log::warn!(
+                            "{label}: {queued} doc events queued unread; the loop is not keeping up"
+                        );
+                    }
                 }
-                Step::Read(None) => live = false,
+                Step::Read(None) => {
+                    log::warn!(
+                        "{label}: every doc event stream it read has ended; it wakes on its cadence alone until another is added"
+                    );
+                    live = false;
+                }
             }
         }
     };
@@ -109,7 +144,7 @@ mod tests {
     async fn a_drained_subscription_never_stops_the_doc() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
-        let (drain, pump, queue) = super::drain();
+        let (drain, pump, queue) = super::drain("test");
         drain.add(Box::pin(me.doc.subscribe().await.expect("subscribe")));
 
         // A regression panics here naming the write, and the run then hangs in teardown: a
@@ -141,11 +176,21 @@ mod tests {
         assert!(queue.len() >= 1_000, "every write's event was queued");
     }
 
+    /// A growing queue is reported at 10,000, 100,000 and so on, and nowhere between.
+    #[test]
+    fn a_backlog_is_reported_at_each_power_of_ten() {
+        use super::PowerOfTen as _;
+        let reported: Vec<usize> = (1..=1_000_000)
+            .filter(|n: &usize| *n >= 10_000 && n.is_power_of_ten())
+            .collect();
+        assert_eq!(reported, vec![10_000, 100_000, 1_000_000]);
+    }
+
     /// A stream added while the pump is already running is read too — how channel sync hands
     /// over each channel it starts watching.
     #[tokio::test]
     async fn a_stream_added_later_is_read() {
-        let (drain, pump, queue) = super::drain::<u8>();
+        let (drain, pump, queue) = super::drain::<u8>("test");
         let later = drain.clone();
         n0_future::future::race(pump, async move {
             drain.add(Box::pin(n0_future::stream::iter([1u8, 2])));

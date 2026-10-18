@@ -1727,15 +1727,21 @@ pub async fn take_knocks<N: crate::net::Network>(
                         // the knock landed. The crawl is the backstop where there is one,
                         // and out of graph there isn't — so it is counted as ignored rather
                         // than applied, which is at least an honest number.
-                        if crate::receipts::release(
+                        let released = crate::receipts::release(
                             &ctx.doc,
                             ctx.author_id,
                             pin_derive::ENGAGEMENT_LOG_COLLECTION,
                             &key,
                         )
-                        .await
-                        .is_ok()
-                        {
+                        .await;
+                        if let Err(e) = &released {
+                            outcome.problems.push(problem(
+                                &record.subject,
+                                "release a withdrawn record",
+                                e,
+                            ));
+                        }
+                        if released.is_ok() {
                             outcome.retractions_applied += 1;
                             if leaves_members_channel(&record, &settings) {
                                 match crate::members::remove(
@@ -2850,9 +2856,12 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
     // A doc whose stream is unavailable falls back to the cadence and the inbox, which is
     // slower for a local gesture and never wrong.
     // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
-    let (drain, pump, events) = crate::drain::drain();
-    if let Ok(stream) = ctx.doc.subscribe().await {
-        drain.add(Box::pin(stream));
+    let (drain, pump, events) = crate::drain::drain("curator engagement");
+    match ctx.doc.subscribe().await {
+        Ok(stream) => drain.add(Box::pin(stream)),
+        Err(e) => {
+            log::warn!("curator engagement: no doc events ({e}); it wakes on its cadence alone")
+        }
     }
     let mut events = Some(Box::pin(events));
     let mut ticks: u32 = 0;
@@ -2889,6 +2898,12 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
                         loop {
                             match stream.next().await {
                                 Some(Ok(ev)) if fold_input_moved(&ev) => return Woke::Written,
+                                Some(Err(e)) => {
+                                    log::warn!(
+                                        "curator engagement: a doc event arrived as an error: {e}"
+                                    );
+                                    continue;
+                                }
                                 Some(_) => continue,
                                 None => return Woke::Ended,
                             }

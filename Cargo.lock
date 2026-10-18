@@ -4670,6 +4670,7 @@ dependencies = [
  "iroh-blobs",
  "iroh-docs",
  "iroh-gossip",
+ "log",
  "n0-future",
  "pin-channel",
  "pin-crypto",

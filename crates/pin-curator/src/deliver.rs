@@ -1506,9 +1506,10 @@ pub async fn run_deliver_loop(
     // A doc whose stream is unavailable falls back to the cadence alone, which is slower
     // but never wrong.
     // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
-    let (drain, pump, events) = crate::drain::drain();
-    if let Ok(stream) = ctx.doc.subscribe().await {
-        drain.add(Box::pin(stream));
+    let (drain, pump, events) = crate::drain::drain("curator deliver");
+    match ctx.doc.subscribe().await {
+        Ok(stream) => drain.add(Box::pin(stream)),
+        Err(e) => log::warn!("curator deliver: no doc events ({e}); it wakes on its cadence alone"),
     }
     let mut events = Some(Box::pin(events));
     let run = async {
@@ -1528,6 +1529,12 @@ pub async fn run_deliver_loop(
                         loop {
                             match stream.next().await {
                                 Some(Ok(ev)) if deliverable_written(&ev) => return Woke::Written,
+                                Some(Err(e)) => {
+                                    log::warn!(
+                                        "curator deliver: a doc event arrived as an error: {e}"
+                                    );
+                                    continue;
+                                }
                                 Some(_) => continue,
                                 None => return Woke::Ended,
                             }
