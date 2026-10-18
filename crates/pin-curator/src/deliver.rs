@@ -1505,47 +1505,56 @@ pub async fn run_deliver_loop(
 ) -> ! {
     // A doc whose stream is unavailable falls back to the cadence alone, which is slower
     // but never wrong.
-    let mut events = ctx.doc.subscribe().await.ok().map(Box::pin);
-    loop {
-        let outcome = deliver_once(&ctx, &own_did, &now_iso()).await;
-        // A FAILED pass counts as outstanding too. Its commonest cause is settings not
-        // being written yet, which is where every fresh instance starts — and settling on
-        // that would put the first knock a whole cadence away, on the one path engagement
-        // from outside the graph has.
-        let outstanding = !matches!(&outcome, Ok(o) if o.unreachable == 0 && o.no_target == 0 && o.retract_failed == 0);
-        on_pass(&outcome);
-        let wait = if outstanding { retry } else { cadence };
+    // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
+    let (drain, pump, events) = crate::drain::drain();
+    if let Ok(stream) = ctx.doc.subscribe().await {
+        drain.add(Box::pin(stream));
+    }
+    let mut events = Some(Box::pin(events));
+    let run = async {
+        loop {
+            let outcome = deliver_once(&ctx, &own_did, &now_iso()).await;
+            // A FAILED pass counts as outstanding too. Its commonest cause is settings not
+            // being written yet, which is where every fresh instance starts — and settling on
+            // that would put the first knock a whole cadence away, on the one path engagement
+            // from outside the graph has.
+            let outstanding = !matches!(&outcome, Ok(o) if o.unreachable == 0 && o.no_target == 0 && o.retract_failed == 0);
+            on_pass(&outcome);
+            let wait = if outstanding { retry } else { cadence };
 
-        let woke = match events.as_mut() {
-            Some(stream) => {
-                let woken = async {
-                    loop {
-                        match stream.next().await {
-                            Some(Ok(ev)) if deliverable_written(&ev) => return Woke::Written,
-                            Some(_) => continue,
-                            None => return Woke::Ended,
+            let woke = match events.as_mut() {
+                Some(stream) => {
+                    let woken = async {
+                        loop {
+                            match stream.next().await {
+                                Some(Ok(ev)) if deliverable_written(&ev) => return Woke::Written,
+                                Some(_) => continue,
+                                None => return Woke::Ended,
+                            }
                         }
-                    }
-                };
-                let timeout = async {
+                    };
+                    let timeout = async {
+                        n0_future::time::sleep(wait).await;
+                        Woke::Timeout
+                    };
+                    n0_future::future::race(woken, timeout).await
+                }
+                None => {
                     n0_future::time::sleep(wait).await;
                     Woke::Timeout
-                };
-                n0_future::future::race(woken, timeout).await
+                }
+            };
+            match woke {
+                Woke::Written => n0_future::time::sleep(settle).await,
+                Woke::Timeout => {}
+                // Dropped rather than re-polled: a closed stream yields `None` forever, so
+                // racing it again would return instantly and turn the cadence into a spin.
+                Woke::Ended => events = None,
             }
-            None => {
-                n0_future::time::sleep(wait).await;
-                Woke::Timeout
-            }
-        };
-        match woke {
-            Woke::Written => n0_future::time::sleep(settle).await,
-            Woke::Timeout => {}
-            // Dropped rather than re-polled: a closed stream yields `None` forever, so
-            // racing it again would return instantly and turn the cadence into a spin.
-            Woke::Ended => events = None,
         }
-    }
+    };
+    n0_future::future::race(pump, run).await;
+    unreachable!("the pump and the loop both run forever")
 }
 
 #[cfg(test)]

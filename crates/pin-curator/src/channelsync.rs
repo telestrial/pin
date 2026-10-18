@@ -106,14 +106,14 @@ struct Watched {
 async fn reconcile(
     ctx: &ChannelSyncContext,
     watched: &mut HashMap<String, Watched>,
-    events: &mut n0_future::MergeUnbounded<BoxStream<(String, LiveEvent)>>,
+    events: &crate::drain::Drain<(String, LiveEvent)>,
 ) -> Result<ChannelSyncOutcome, String> {
     let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
     let reading = crate::reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, &settings).await;
     let wanted = crate::wanted_channels(&settings, &reading);
     let mut outcome = ChannelSyncOutcome::default();
 
-    // A channel no longer read stops being watched. Its stream is left in the merge to
+    // A channel no longer read stops being watched. Its stream is left in the drain to
     // end on its own — dropping the `Doc` is what stops the sync, and a stray event for
     // a channel we no longer watch is ignored below. Only on a complete set, for the reason
     // the pull loop's drop waits: an unsettled follow is missing for want of a reading.
@@ -150,7 +150,7 @@ async fn reconcile(
         };
         match import_channel(ctx, channel_id, &content.key).await {
             Ok(Some((doc, stream))) => {
-                events.push(stream);
+                events.add(stream);
                 let w = Watched {
                     key: k,
                     author: (*author).to_string(),
@@ -637,8 +637,11 @@ pub async fn run_channel_sync_loop(
     on_pass: impl Fn(Result<ChannelSyncOutcome, String>),
 ) -> ! {
     let mut watched: HashMap<String, Watched> = HashMap::new();
-    let mut events: n0_future::MergeUnbounded<BoxStream<(String, LiveEvent)>> =
-        n0_future::MergeUnbounded::new();
+    // Every replica's events, and this doc's key wakes, read without pause beside the
+    // loop: a channel imported mid-reconcile starts syncing at once, and a burst nobody
+    // reads stops every doc in the store. See `drain`.
+    let (drain, reader, events) = crate::drain::drain::<(String, LiveEvent)>();
+    let mut events = Box::pin(events);
     // Carried into the next report: a push happens between reconciles, so counting it
     // there is the only way it gets counted at all.
     let mut pushed = 0usize;
@@ -652,120 +655,126 @@ pub async fn run_channel_sync_loop(
     // sealed at that epoch readable, so it rescans the channel's replica. Joined into the
     // same pump, tagged so it cannot be mistaken for a replica's own event.
     if let Some(wakes) = key_wakes(&ctx.doc).await {
-        events.push(wakes);
+        drain.add(wakes);
     }
 
-    loop {
-        let result = reconcile(&ctx, &mut watched, &mut events).await;
-        pending.retain(|id, _| watched.contains_key(id));
-        // Come back sooner while something is still unwatched. An author's ticket takes
-        // a little while to become resolvable after they publish it, so a subscriber
-        // that misses it on the first look would otherwise sit out the whole cadence
-        // over a few seconds of propagation.
-        let wait = match &result {
-            Ok(o) if o.unavailable == 0 && o.failed == 0 => cadence,
-            _ => retry,
-        };
-        on_pass(result.map(|mut o| {
-            o.pushed = std::mem::take(&mut pushed);
-            o.stale = std::mem::take(&mut stale);
-            // Added to, not assigned: an import scans the replica it just took on, and
-            // that count is already in the outcome.
-            o.tallies += std::mem::take(&mut tallies);
-            o.threads += std::mem::take(&mut threads);
-            o
-        }));
+    let run = async {
+        loop {
+            let result = reconcile(&ctx, &mut watched, &drain).await;
+            pending.retain(|id, _| watched.contains_key(id));
+            // Come back sooner while something is still unwatched. An author's ticket takes
+            // a little while to become resolvable after they publish it, so a subscriber
+            // that misses it on the first look would otherwise sit out the whole cadence
+            // over a few seconds of propagation.
+            let wait = match &result {
+                Ok(o) if o.unavailable == 0 && o.failed == 0 => cadence,
+                _ => retry,
+            };
+            on_pass(result.map(|mut o| {
+                o.pushed = std::mem::take(&mut pushed);
+                o.stale = std::mem::take(&mut stale);
+                // Added to, not assigned: an import scans the replica it just took on, and
+                // that count is already in the outcome.
+                o.tallies += std::mem::take(&mut tallies);
+                o.threads += std::mem::take(&mut threads);
+                o
+            }));
 
-        // Wait out the cadence, handling anything pushed in the meantime. The pump only
-        // finishes when every stream has ended, and then it waits too — so a subscriber
-        // with no live channels sleeps rather than spinning.
-        let pump = async {
-            while let Some((channel_id, event)) = events.next().await {
-                if let Some(id) = channel_id.strip_prefix(KEY_WAKE) {
-                    if let Some(w) = watched.get(id) {
-                        let (t, c) = scan_values(&ctx, id, w).await;
-                        tallies += t;
-                        threads += c;
+            // Wait out the cadence, handling anything pushed in the meantime. The queue never
+            // ends, so this always runs to the cadence.
+            let pump = async {
+                while let Some((channel_id, event)) = events.next().await {
+                    if let Some(id) = channel_id.strip_prefix(KEY_WAKE) {
+                        if let Some(w) = watched.get(id) {
+                            let (t, c) = scan_values(&ctx, id, w).await;
+                            tallies += t;
+                            threads += c;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if !is_remote_arrival(&event) {
-                    continue;
-                }
-                // A channel dropped from `watched` between the event and now is no
-                // longer subscribed; its stray events are ignored.
-                let Some(w) = watched.get(&channel_id) else {
-                    continue;
-                };
-                let key = arrival_key(&event);
-                // Not known yet means no manifest is cached to read it from, so nothing sealed
-                // under it can be opened: a named value waits as pending, like one whose
-                // content has not downloaded, and the manifest arm below still runs.
-                let content = content_for(&ctx, &channel_id, w).await;
-                match key.as_deref().and_then(named) {
-                    // A count landed and the event named it, so nothing else is re-read.
-                    Some(Named::Tally(subject)) => {
-                        let subject = subject.to_string();
-                        let pushed =
-                            push_tally(&ctx, &channel_id, w, content.as_ref(), &subject).await;
-                        match pushed {
-                            TallyPush::Cached => tallies += 1,
-                            TallyPush::NotReady => {
-                                pending
-                                    .entry(channel_id.clone())
-                                    .or_default()
-                                    .insert(subject);
+                    if !is_remote_arrival(&event) {
+                        continue;
+                    }
+                    // A channel dropped from `watched` between the event and now is no
+                    // longer subscribed; its stray events are ignored.
+                    let Some(w) = watched.get(&channel_id) else {
+                        continue;
+                    };
+                    let key = arrival_key(&event);
+                    // Not known yet means no manifest is cached to read it from, so nothing sealed
+                    // under it can be opened: a named value waits as pending, like one whose
+                    // content has not downloaded, and the manifest arm below still runs.
+                    let content = content_for(&ctx, &channel_id, w).await;
+                    match key.as_deref().and_then(named) {
+                        // A count landed and the event named it, so nothing else is re-read.
+                        Some(Named::Tally(subject)) => {
+                            let subject = subject.to_string();
+                            let pushed =
+                                push_tally(&ctx, &channel_id, w, content.as_ref(), &subject).await;
+                            match pushed {
+                                TallyPush::Cached => tallies += 1,
+                                TallyPush::NotReady => {
+                                    pending
+                                        .entry(channel_id.clone())
+                                        .or_default()
+                                        .insert(subject);
+                                }
+                                TallyPush::Nothing => {}
                             }
-                            TallyPush::Nothing => {}
                         }
-                    }
-                    Some(Named::Conversation(subject)) => {
-                        let subject = subject.to_string();
-                        let pushed =
-                            push_conversation(&ctx, &channel_id, w, content.as_ref(), &subject)
-                                .await;
-                        match pushed {
-                            TallyPush::Cached => threads += 1,
-                            TallyPush::NotReady => {
-                                pending
-                                    .entry(channel_id.clone())
-                                    .or_default()
-                                    .insert(subject);
+                        Some(Named::Conversation(subject)) => {
+                            let subject = subject.to_string();
+                            let pushed =
+                                push_conversation(&ctx, &channel_id, w, content.as_ref(), &subject)
+                                    .await;
+                            match pushed {
+                                TallyPush::Cached => threads += 1,
+                                TallyPush::NotReady => {
+                                    pending
+                                        .entry(channel_id.clone())
+                                        .or_default()
+                                        .insert(subject);
+                                }
+                                TallyPush::Nothing => {}
                             }
-                            TallyPush::Nothing => {}
                         }
-                    }
-                    // The manifest, or a content event — which says a value downloaded
-                    // without saying whose, and is the only thing that brings a tally
-                    // waiting on its content back.
-                    None => {
-                        match push_manifest(&ctx, &channel_id, w).await {
-                            Push::Wrote => pushed += 1,
-                            Push::Stale => stale += 1,
-                            Push::Nothing => {}
-                        }
-                        // A manifest that just landed may be the first that tells us the key.
-                        let content = match content {
-                            Some(c) => Some(c),
-                            None => content_for(&ctx, &channel_id, w).await,
-                        };
-                        let content = content.as_ref();
-                        for subject in pending.get(&channel_id).cloned().unwrap_or_default() {
-                            // Both, because a pending subject records that SOMETHING for it
-                            // wasn't downloadable yet and not which. Each retry is a local
-                            // lookup that answers Nothing when there is nothing there.
-                            let mut settled =
-                                match push_tally(&ctx, &channel_id, w, content, &subject).await {
-                                    TallyPush::Cached => {
-                                        tallies += 1;
-                                        true
-                                    }
-                                    TallyPush::Nothing => true,
-                                    TallyPush::NotReady => false,
-                                };
-                            settled &=
-                                match push_conversation(&ctx, &channel_id, w, content, &subject)
-                                    .await
+                        // The manifest, or a content event — which says a value downloaded
+                        // without saying whose, and is the only thing that brings a tally
+                        // waiting on its content back.
+                        None => {
+                            match push_manifest(&ctx, &channel_id, w).await {
+                                Push::Wrote => pushed += 1,
+                                Push::Stale => stale += 1,
+                                Push::Nothing => {}
+                            }
+                            // A manifest that just landed may be the first that tells us the key.
+                            let content = match content {
+                                Some(c) => Some(c),
+                                None => content_for(&ctx, &channel_id, w).await,
+                            };
+                            let content = content.as_ref();
+                            for subject in pending.get(&channel_id).cloned().unwrap_or_default() {
+                                // Both, because a pending subject records that SOMETHING for it
+                                // wasn't downloadable yet and not which. Each retry is a local
+                                // lookup that answers Nothing when there is nothing there.
+                                let mut settled =
+                                    match push_tally(&ctx, &channel_id, w, content, &subject).await
+                                    {
+                                        TallyPush::Cached => {
+                                            tallies += 1;
+                                            true
+                                        }
+                                        TallyPush::Nothing => true,
+                                        TallyPush::NotReady => false,
+                                    };
+                                settled &= match push_conversation(
+                                    &ctx,
+                                    &channel_id,
+                                    w,
+                                    content,
+                                    &subject,
+                                )
+                                .await
                                 {
                                     TallyPush::Cached => {
                                         threads += 1;
@@ -774,19 +783,22 @@ pub async fn run_channel_sync_loop(
                                     TallyPush::Nothing => true,
                                     TallyPush::NotReady => false,
                                 };
-                            if settled {
-                                if let Some(set) = pending.get_mut(&channel_id) {
-                                    set.remove(&subject);
+                                if settled {
+                                    if let Some(set) = pending.get_mut(&channel_id) {
+                                        set.remove(&subject);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            n0_future::time::sleep(wait).await;
-        };
-        n0_future::future::race(pump, n0_future::time::sleep(wait)).await;
-    }
+                n0_future::time::sleep(wait).await;
+            };
+            n0_future::future::race(pump, n0_future::time::sleep(wait)).await;
+        }
+    };
+    n0_future::future::race(reader, run).await;
+    unreachable!("the reader and the loop both run forever")
 }
 
 #[cfg(test)]

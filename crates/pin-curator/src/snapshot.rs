@@ -333,24 +333,33 @@ pub async fn run_snapshot_loop(
     settle: Duration,
     on_pass: impl Fn(Result<SnapshotOutcome, String>),
 ) -> ! {
-    let mut events = ctx.doc.subscribe().await.ok().map(Box::pin);
-    loop {
-        on_pass(snapshot_once(&ctx).await);
-
-        // Wait for something to change, or for the cadence to come round. A doc whose
-        // stream is unavailable falls back to the cadence alone, which is slower but
-        // never wrong.
-        match events.as_mut() {
-            Some(stream) => {
-                let woken = async {
-                    let _ = stream.next().await;
-                    n0_future::time::sleep(settle).await;
-                };
-                n0_future::future::race(woken, n0_future::time::sleep(cadence)).await;
-            }
-            None => n0_future::time::sleep(cadence).await,
-        }
+    // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
+    let (drain, pump, events) = crate::drain::drain();
+    if let Ok(stream) = ctx.doc.subscribe().await {
+        drain.add(Box::pin(stream));
     }
+    let mut events = Some(Box::pin(events));
+    let run = async {
+        loop {
+            on_pass(snapshot_once(&ctx).await);
+
+            // Wait for something to change, or for the cadence to come round. A doc whose
+            // stream is unavailable falls back to the cadence alone, which is slower but
+            // never wrong.
+            match events.as_mut() {
+                Some(stream) => {
+                    let woken = async {
+                        let _ = stream.next().await;
+                        n0_future::time::sleep(settle).await;
+                    };
+                    n0_future::future::race(woken, n0_future::time::sleep(cadence)).await;
+                }
+                None => n0_future::time::sleep(cadence).await,
+            }
+        }
+    };
+    n0_future::future::race(pump, run).await;
+    unreachable!("the pump and the loop both run forever")
 }
 
 #[cfg(test)]

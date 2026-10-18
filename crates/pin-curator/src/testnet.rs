@@ -75,11 +75,18 @@ pub struct World {
     /// Packets published but not yet propagated: what a resolve WOULD return once the
     /// store everyone reads catches up. Until then the old one is served, successfully.
     pending: Mutex<HashMap<String, Vec<TxtRecord>>>,
+    /// How long every resolve takes, so a pass can be caught waiting on the network.
+    resolve_delay: Mutex<std::time::Duration>,
 }
 
 impl World {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Make every resolve from now on take `delay` before it answers.
+    pub fn slow_resolves(self: &Arc<Self>, delay: std::time::Duration) {
+        *self.resolve_delay.lock().unwrap() = delay;
     }
 
     /// Publish a packet under a key, and the blob it points at.
@@ -168,6 +175,10 @@ impl FakeNetwork {
 
 impl crate::net::Network for FakeNetwork {
     async fn resolve(&self, did: &str) -> Result<Vec<TxtRecord>, String> {
+        let delay = *self.world.resolve_delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         if self
             .world
             .unreachable
@@ -931,6 +942,40 @@ mod loops {
         }
         let held = passes.lock().unwrap();
         held.clone()
+    }
+
+    /// A PASS WAITING ON THE NETWORK LEAVES THE DOC ANSWERING.
+    ///
+    /// The loop's first pass crawls, and the one person followed takes three seconds to
+    /// resolve. Writes made meanwhile each produce an event for the loop's subscription, which
+    /// it takes only between passes — so before the drain, the doc stopped at about the 321st
+    /// and every read and write waited on a pass that was itself waiting.
+    #[tokio::test]
+    async fn a_pass_waiting_on_the_network_leaves_the_doc_answering() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        me.follows_and_publishes(&[alice.did.as_str()]).await;
+        world.slow_resolves(Duration::from_secs(3));
+        let doc = me.doc.clone();
+        let author = me.author_id;
+
+        // A regression panics here naming the write, and the run then hangs in teardown: a
+        // store whose worker has stuck does not shut down behind it.
+        driving_engagement(&me, |passes| async move {
+            // Into the crawl, and waiting on the resolve.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(passes.lock().unwrap().is_empty(), "still in the first pass");
+            for i in 0..1_000 {
+                let rkey = format!("r{i};");
+                let write = crate::write_record(&doc, author, "probe", &rkey, vec![1]);
+                tokio::time::timeout(Duration::from_secs(2), write)
+                    .await
+                    .unwrap_or_else(|_| panic!("the doc stopped answering at write {i}"))
+                    .expect("write");
+            }
+        })
+        .await;
     }
 
     /// Wait for at least `n` engagement passes, or give up after `within`.

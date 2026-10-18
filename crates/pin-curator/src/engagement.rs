@@ -2778,62 +2778,72 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
 ) -> ! {
     // A doc whose stream is unavailable falls back to the cadence and the inbox, which is
     // slower for a local gesture and never wrong.
-    let mut events = ctx.doc.subscribe().await.ok().map(Box::pin);
+    // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
+    let (drain, pump, events) = crate::drain::drain();
+    if let Ok(stream) = ctx.doc.subscribe().await {
+        drain.add(Box::pin(stream));
+    }
+    let mut events = Some(Box::pin(events));
     let mut ticks: u32 = 0;
     let mut out_of_band = false;
     let mut by_knock = true;
-    loop {
-        // A knock left parked by a call that failed is taken with the next pass, whatever
-        // woke it. Reported only when there was something to take, so a start with nothing
-        // owed says nothing.
-        if (by_knock || pin_rpc::queued(&ctx.inbox) > 0) && knocked_or_owed(&ctx).await {
-            on_pass(take_knocks(&ctx, &own_did, now_iso()).await);
-        }
-        if !by_knock || (ticks == 0 && !out_of_band) {
-            let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
-            on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
-        }
+    let run = async {
+        loop {
+            // A knock left parked by a call that failed is taken with the next pass, whatever
+            // woke it. Reported only when there was something to take, so a start with nothing
+            // owed says nothing.
+            if (by_knock || pin_rpc::queued(&ctx.inbox) > 0) && knocked_or_owed(&ctx).await {
+                on_pass(take_knocks(&ctx, &own_did, now_iso()).await);
+            }
+            if !by_knock || (ticks == 0 && !out_of_band) {
+                let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
+                on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
+            }
 
-        let scheduled = async {
-            n0_future::time::sleep(cadence).await;
-            Woke::Scheduled
-        };
-        let knocked = async {
-            pin_rpc::wait(&ctx.inbox).await;
-            Woke::Knock
-        };
-        let woke = match events.as_mut() {
-            Some(stream) => {
-                let written = async {
-                    loop {
-                        match stream.next().await {
-                            Some(Ok(ev)) if fold_input_moved(&ev) => return Woke::Written,
-                            Some(_) => continue,
-                            None => return Woke::Ended,
+            let scheduled = async {
+                n0_future::time::sleep(cadence).await;
+                Woke::Scheduled
+            };
+            let knocked = async {
+                pin_rpc::wait(&ctx.inbox).await;
+                Woke::Knock
+            };
+            let woke = match events.as_mut() {
+                Some(stream) => {
+                    let written = async {
+                        loop {
+                            match stream.next().await {
+                                Some(Ok(ev)) if fold_input_moved(&ev) => return Woke::Written,
+                                Some(_) => continue,
+                                None => return Woke::Ended,
+                            }
                         }
-                    }
-                };
-                n0_future::future::race(n0_future::future::race(scheduled, knocked), written).await
-            }
-            None => n0_future::future::race(scheduled, knocked).await,
-        };
-        by_knock = matches!(woke, Woke::Knock);
-        out_of_band = match woke {
-            Woke::Scheduled => {
-                ticks = ticks.wrapping_add(1);
-                false
-            }
-            Woke::Knock | Woke::Written => true,
-            // Dropped rather than re-polled: a closed stream yields `None` forever, so
-            // racing it again would return instantly and turn the cadence into a spin. The
-            // pass that follows folds without crawling, which is one redundant fold and
-            // then the cadence alone.
-            Woke::Ended => {
-                events = None;
-                true
-            }
-        };
-    }
+                    };
+                    n0_future::future::race(n0_future::future::race(scheduled, knocked), written)
+                        .await
+                }
+                None => n0_future::future::race(scheduled, knocked).await,
+            };
+            by_knock = matches!(woke, Woke::Knock);
+            out_of_band = match woke {
+                Woke::Scheduled => {
+                    ticks = ticks.wrapping_add(1);
+                    false
+                }
+                Woke::Knock | Woke::Written => true,
+                // Dropped rather than re-polled: a closed stream yields `None` forever, so
+                // racing it again would return instantly and turn the cadence into a spin. The
+                // pass that follows folds without crawling, which is one redundant fold and
+                // then the cadence alone.
+                Woke::Ended => {
+                    events = None;
+                    true
+                }
+            };
+        }
+    };
+    n0_future::future::race(pump, run).await;
+    unreachable!("the pump and the loop both run forever")
 }
 
 #[cfg(test)]
