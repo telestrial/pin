@@ -738,6 +738,37 @@ pub fn curator_ask_delivery_and_directory(
     Ok(())
 }
 
+/// Write a comment the frontend drafted — its marks and its record — and ask delivery and
+/// the directory to run now. Answers its id.
+#[tauri::command]
+pub async fn curator_comment(
+    state: tauri::State<'_, CuratorState>,
+    app_key_hex: String,
+    draft_json: String,
+    now: String,
+) -> Result<String, String> {
+    let ctx = gesture_ctx(&state, &app_key_hex)?;
+    let draft = pin_curator::comment_draft_from_json(&draft_json)?;
+    pin_curator::comment(&ctx, &draft, &now)
+        .await
+        .inspect_err(|e| log::warn!("curator comment: {e}"))
+}
+
+/// Take a comment back, and ask delivery and the directory to run now.
+#[tauri::command]
+pub async fn curator_withdraw_comment(
+    state: tauri::State<'_, CuratorState>,
+    app_key_hex: String,
+    item_json: String,
+    comment_id: String,
+) -> Result<(), String> {
+    let ctx = gesture_ctx(&state, &app_key_hex)?;
+    let (target, _) = pin_curator::item_from_json(&item_json)?;
+    pin_curator::withdraw_comment(&ctx, &target, &comment_id)
+        .await
+        .inspect_err(|e| log::warn!("curator comment: withdraw: {e}"))
+}
+
 /// Withdraw a gesture, and ask delivery and the directory to run now.
 #[tauri::command]
 pub async fn curator_withdraw(

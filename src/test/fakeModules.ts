@@ -25,6 +25,8 @@ import {
   channel_open_profile,
   channel_seal,
   channel_seal_tallies,
+  comment_plan,
+  comment_withdrawal_plan,
   derive_did_dht_seed,
   endorse_collection,
   gesture_record,
@@ -567,6 +569,35 @@ export function fakeGesturesModule() {
       return true
     },
     askDeliveryAndDirectory: async () => {},
+    commentCommand: async (appKeyHex: string, draft: unknown, now: string) => {
+      await ensureWasm()
+      const plan = JSON.parse(
+        comment_plan(appKeyHex, JSON.stringify(draft), now),
+      ) as {
+        commentID: string
+        writes: { collection: string; rkey: string; value: string }[]
+      }
+      for (const w of plan.writes) {
+        await docs.putRecord(
+          w.collection,
+          w.rkey,
+          new TextEncoder().encode(w.value),
+        )
+      }
+      return plan.commentID
+    },
+    withdrawCommentCommand: async (
+      appKeyHex: string,
+      item: unknown,
+      commentID: string,
+    ) => {
+      void appKeyHex
+      await ensureWasm()
+      const deletes = JSON.parse(
+        comment_withdrawal_plan(JSON.stringify(item), commentID),
+      ) as { collection: string; rkey: string }[]
+      for (const d of deletes) await docs.deleteRecord(d.collection, d.rkey)
+    },
     isGestureCollection: async (collection: string) => {
       await ensureWasm()
       return collection === endorse_collection()

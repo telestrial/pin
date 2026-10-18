@@ -697,6 +697,25 @@ export function comment_collection() {
 }
 
 /**
+ * Write a comment the frontend drafted — its marks and its record — and ask delivery and
+ * the directory to run now. Answers its id.
+ * @param {string} app_key_hex
+ * @param {string} draft_json
+ * @param {string} now
+ * @returns {Promise<string>}
+ */
+export function comment_command(app_key_hex, draft_json, now) {
+    const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(draft_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.comment_command(ptr0, len0, ptr1, len1, ptr2, len2);
+    return ret;
+}
+
+/**
  * The collection naming the Sia objects a comment's files were uploaded as.
  *
  * Written here, swept by the Curator: the composer is where the bytes go up and so is the
@@ -714,6 +733,40 @@ export function comment_files_collection() {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * What writing a comment writes, in order, and its id, as JSON —
+ * `{commentID, writes: [{collection, rkey, value}]}` with each value the exact text to
+ * store. The command's own plan apart from any doc, for the integration tier's map.
+ * @param {string} app_key_hex
+ * @param {string} draft_json
+ * @param {string} now
+ * @returns {string}
+ */
+export function comment_plan(app_key_hex, draft_json, now) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(draft_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.comment_plan(ptr0, len0, ptr1, len1, ptr2, len2);
+        var ptr4 = ret[0];
+        var len4 = ret[1];
+        if (ret[3]) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
 
@@ -786,6 +839,35 @@ export function comment_subject(actor, created_at) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What taking a comment back deletes, in order, as JSON `[{collection, rkey}]`.
+ * @param {string} item_json
+ * @param {string} comment_id
+ * @returns {string}
+ */
+export function comment_withdrawal_plan(item_json, comment_id) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(item_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(comment_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.comment_withdrawal_plan(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -2892,263 +2974,6 @@ export function sia_wait_for_approval() {
     return ret;
 }
 
-/**
- * Sign one comment, returning the record as the exact JSON to store, and its own id.
- *
- * Both, because the caller needs the id to address what it just signed and deriving it a
- * second time on the far side would be a second implementation of the record's identity.
- *
- * `reference_did_dht` chooses the visibility tier exactly as it does for a gesture: the
- * author's did:dht makes the record navigable and is correct only for a public subject,
- * and passing nothing publishes the subject hash alone.
- *
- * The body is inside the signature, so the words are attributable to the key that signed
- * them however they travel and whoever publishes them. A body over the limit is refused
- * here rather than later: the host would refuse it on arrival, so signing one is work
- * nobody can use.
- *
- * `carried_json` is the files this comment brings, already uploaded — a JSON array of
- * `{url, mimeType, filename?, byteSize, contentHash}`. As JSON because this boundary takes
- * primitives, and parsed HERE rather than assembled here so the shape is the record's own
- * and one side cannot drift from the other. The bytes are uploaded before this is called,
- * which is the ordering every create in this codebase takes: a record never names bytes
- * that failed to land.
- *
- * Not to be confused with `attachment`, which is a hash naming one file OF THE POST being
- * commented on, and decides which subject this comment is about.
- * @param {string} app_key_hex
- * @param {string} channel_id
- * @param {string} published_at
- * @param {string} version
- * @param {string | null | undefined} reference_did_dht
- * @param {string | null | undefined} attachment
- * @param {string} body
- * @param {string | null | undefined} carried_json
- * @param {string | null | undefined} facets_json
- * @param {string | null | undefined} post_author_did
- * @param {string} now
- * @returns {string}
- */
-export function sign_comment(app_key_hex, channel_id, published_at, version, reference_did_dht, attachment, body, carried_json, facets_json, post_author_did, now) {
-    let deferred13_0;
-    let deferred13_1;
-    try {
-        const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(channel_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(published_at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(version, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        var ptr4 = isLikeNone(reference_did_dht) ? 0 : passStringToWasm0(reference_did_dht, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len4 = WASM_VECTOR_LEN;
-        var ptr5 = isLikeNone(attachment) ? 0 : passStringToWasm0(attachment, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len5 = WASM_VECTOR_LEN;
-        const ptr6 = passStringToWasm0(body, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len6 = WASM_VECTOR_LEN;
-        var ptr7 = isLikeNone(carried_json) ? 0 : passStringToWasm0(carried_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len7 = WASM_VECTOR_LEN;
-        var ptr8 = isLikeNone(facets_json) ? 0 : passStringToWasm0(facets_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len8 = WASM_VECTOR_LEN;
-        var ptr9 = isLikeNone(post_author_did) ? 0 : passStringToWasm0(post_author_did, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len9 = WASM_VECTOR_LEN;
-        const ptr10 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len10 = WASM_VECTOR_LEN;
-        const ret = wasm.sign_comment(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10);
-        var ptr12 = ret[0];
-        var len12 = ret[1];
-        if (ret[3]) {
-            ptr12 = 0; len12 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred13_0 = ptr12;
-        deferred13_1 = len12;
-        return getStringFromWasm0(ptr12, len12);
-    } finally {
-        wasm.__wbindgen_free(deferred13_0, deferred13_1, 1);
-    }
-}
-
-/**
- * Sign one endorsement of a COMMENT.
- *
- * No reference, at any visibility tier. A `SubjectRef` describes a post — an author, a
- * channel and a timestamp a reader can navigate to — and a comment's subject is derived
- * from neither of those, so coordinates here would not reproduce it and the self-check
- * would reject them. A comment's engagement is a countable token and nothing more.
- * @param {string} app_key_hex
- * @param {string} kind
- * @param {string} actor
- * @param {string} created_at
- * @param {string} version
- * @param {string} now
- * @returns {string}
- */
-export function sign_comment_endorsement(app_key_hex, kind, actor, created_at, version, now) {
-    let deferred8_0;
-    let deferred8_1;
-    try {
-        const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(actor, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(created_at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ptr4 = passStringToWasm0(version, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len4 = WASM_VECTOR_LEN;
-        const ptr5 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len5 = WASM_VECTOR_LEN;
-        const ret = wasm.sign_comment_endorsement(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5);
-        var ptr7 = ret[0];
-        var len7 = ret[1];
-        if (ret[3]) {
-            ptr7 = 0; len7 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred8_0 = ptr7;
-        deferred8_1 = len7;
-        return getStringFromWasm0(ptr7, len7);
-    } finally {
-        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
-    }
-}
-
-/**
- * Sign one endorsement, returning the record as the exact JSON to store.
- *
- * Serialized here rather than returned as an object to stringify on the far side, so
- * the bytes that land in the doc are the ones Rust produced and the fold reads them
- * back with the same serde definition. Nothing in the path re-encodes.
- *
- * `attachment` endorses one FILE of the post rather than the post, named by its content
- * hash. It goes into the reference too when there is one, so the self-check reproduces
- * the right subject — a record whose attachment field was dropped would otherwise read as
- * an endorsement of the whole post.
- *
- * `reference_did_dht` is what chooses the visibility tier. Passing the channel author's
- * did:dht makes the record navigable and is correct ONLY for a public subject; passing
- * nothing publishes the subject hash alone, which is the answer for an unlisted or
- * private one — where a reference would give away the channel, and that it exists.
- *
- * `now` comes from the caller: `SystemTime::now()` panics on wasm32, and this is the
- * same reason the manifest transforms take their timestamp as an argument.
- * @param {string} app_key_hex
- * @param {string} kind
- * @param {string} channel_id
- * @param {string} published_at
- * @param {string} version
- * @param {string | null | undefined} reference_did_dht
- * @param {string | null | undefined} attachment
- * @param {string} now
- * @returns {string}
- */
-export function sign_endorsement(app_key_hex, kind, channel_id, published_at, version, reference_did_dht, attachment, now) {
-    let deferred10_0;
-    let deferred10_1;
-    try {
-        const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(channel_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(published_at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ptr4 = passStringToWasm0(version, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len4 = WASM_VECTOR_LEN;
-        var ptr5 = isLikeNone(reference_did_dht) ? 0 : passStringToWasm0(reference_did_dht, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len5 = WASM_VECTOR_LEN;
-        var ptr6 = isLikeNone(attachment) ? 0 : passStringToWasm0(attachment, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len6 = WASM_VECTOR_LEN;
-        const ptr7 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len7 = WASM_VECTOR_LEN;
-        const ret = wasm.sign_endorsement(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
-        var ptr9 = ret[0];
-        var len9 = ret[1];
-        if (ret[3]) {
-            ptr9 = 0; len9 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred10_0 = ptr9;
-        deferred10_1 = len9;
-        return getStringFromWasm0(ptr9, len9);
-    } finally {
-        wasm.__wbindgen_free(deferred10_0, deferred10_1, 1);
-    }
-}
-
-/**
- * Sign one REPLY: a comment whose subject is another comment.
- *
- * The same record as any other comment, addressed at a different kind of subject — which is
- * the whole of what makes threading work here, and why it needs no new field. `subject`
- * names anything, a held comment is already registered as a subject by its host, so a reply
- * is folded and counted against its parent exactly as a comment is against a post.
- *
- * `version` is the PARENT's signature, which is what a comment has instead of a content
- * hash: it moves when the words do and is stable otherwise.
- *
- * No reference, at any visibility tier, for the reason `sign_comment_endorsement` gives: a
- * `SubjectRef` describes a post, and a comment's subject is derived from neither an author
- * nor a channel, so coordinates here would not reproduce it and the self-check would reject
- * them.
- * @param {string} app_key_hex
- * @param {string} parent_actor
- * @param {string} parent_created_at
- * @param {string} version
- * @param {string} body
- * @param {string | null | undefined} carried_json
- * @param {string | null | undefined} facets_json
- * @param {string | null | undefined} post_author_did
- * @param {string} post_channel_id
- * @param {string} post_published_at
- * @param {string} now
- * @returns {string}
- */
-export function sign_reply(app_key_hex, parent_actor, parent_created_at, version, body, carried_json, facets_json, post_author_did, post_channel_id, post_published_at, now) {
-    let deferred13_0;
-    let deferred13_1;
-    try {
-        const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(parent_actor, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(parent_created_at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(version, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ptr4 = passStringToWasm0(body, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len4 = WASM_VECTOR_LEN;
-        var ptr5 = isLikeNone(carried_json) ? 0 : passStringToWasm0(carried_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len5 = WASM_VECTOR_LEN;
-        var ptr6 = isLikeNone(facets_json) ? 0 : passStringToWasm0(facets_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len6 = WASM_VECTOR_LEN;
-        var ptr7 = isLikeNone(post_author_did) ? 0 : passStringToWasm0(post_author_did, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len7 = WASM_VECTOR_LEN;
-        const ptr8 = passStringToWasm0(post_channel_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len8 = WASM_VECTOR_LEN;
-        const ptr9 = passStringToWasm0(post_published_at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len9 = WASM_VECTOR_LEN;
-        const ptr10 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len10 = WASM_VECTOR_LEN;
-        const ret = wasm.sign_reply(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10);
-        var ptr12 = ret[0];
-        var len12 = ret[1];
-        if (ret[3]) {
-            ptr12 = 0; len12 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred13_0 = ptr12;
-        deferred13_1 = len12;
-        return getStringFromWasm0(ptr12, len12);
-    } finally {
-        wasm.__wbindgen_free(deferred13_0, deferred13_1, 1);
-    }
-}
-
 export function start() {
     wasm.start();
 }
@@ -3565,6 +3390,24 @@ export function thread_rkey(channel_id, subject) {
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
+}
+
+/**
+ * Take a comment back, and ask delivery and the directory to run now.
+ * @param {string} app_key_hex
+ * @param {string} item_json
+ * @param {string} comment_id
+ * @returns {Promise<void>}
+ */
+export function withdraw_comment_command(app_key_hex, item_json, comment_id) {
+    const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(item_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(comment_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.withdraw_comment_command(ptr0, len0, ptr1, len1, ptr2, len2);
+    return ret;
 }
 
 /**
@@ -4281,62 +4124,62 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2007, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2032, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true_);
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 6415, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 6440, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___JsValue______true_);
             return ret;
         },
         __wbindgen_cast_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 8449, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 8474, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___JsValue__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true_);
             return ret;
         },
         __wbindgen_cast_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 5542, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 5567, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___web_sys_de45a7a84d3dc97e___features__gen_CloseEvent__CloseEvent______true_);
             return ret;
         },
         __wbindgen_cast_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 7054, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 7079, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___web_sys_de45a7a84d3dc97e___features__gen_MessageEvent__MessageEvent______true_);
             return ret;
         },
         __wbindgen_cast_0000000000000006: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("WebTransportBidirectionalStream")], shim_idx: 2007, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("WebTransportBidirectionalStream")], shim_idx: 2032, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true__5);
             return ret;
         },
         __wbindgen_cast_0000000000000007: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 2007, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 2032, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true__6);
             return ret;
         },
         __wbindgen_cast_0000000000000008: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 2581, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 2606, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke_______true_);
             return ret;
         },
         __wbindgen_cast_0000000000000009: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6339, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6364, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke_______true__1_);
             return ret;
         },
         __wbindgen_cast_000000000000000a: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6590, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6615, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke_______true__2_);
             return ret;
         },
         __wbindgen_cast_000000000000000b: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6595, ret: Unit, inner_ret: Some(Unit) }, mutable: false }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6620, ret: Unit, inner_ret: Some(Unit) }, mutable: false }) -> Externref`.
             const ret = makeClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke_______true__3_);
             return ret;
         },
         __wbindgen_cast_000000000000000c: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 8417, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 8442, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke_______true__4_);
             return ret;
         },

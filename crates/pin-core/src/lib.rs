@@ -315,6 +315,76 @@ pub fn ask_delivery_and_directory() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Write a comment the frontend drafted — its marks and its record — and ask delivery and
+/// the directory to run now. Answers its id.
+#[wasm_bindgen]
+pub async fn comment_command(
+    app_key_hex: String,
+    draft_json: String,
+    now: String,
+) -> Result<String, JsValue> {
+    let ctx = gesture_ctx(&app_key_hex)?;
+    let draft = pin_curator::comment_draft_from_json(&draft_json).map_err(je)?;
+    pin_curator::comment(&ctx, &draft, &now).await.map_err(|e| {
+        log::warn!("curator comment: {e}");
+        je(e)
+    })
+}
+
+/// Take a comment back, and ask delivery and the directory to run now.
+#[wasm_bindgen]
+pub async fn withdraw_comment_command(
+    app_key_hex: String,
+    item_json: String,
+    comment_id: String,
+) -> Result<(), JsValue> {
+    let ctx = gesture_ctx(&app_key_hex)?;
+    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    pin_curator::withdraw_comment(&ctx, &target, &comment_id)
+        .await
+        .map_err(|e| {
+            log::warn!("curator comment: withdraw: {e}");
+            je(e)
+        })
+}
+
+/// What writing a comment writes, in order, and its id, as JSON —
+/// `{commentID, writes: [{collection, rkey, value}]}` with each value the exact text to
+/// store. The command's own plan apart from any doc, for the integration tier's map.
+#[wasm_bindgen]
+pub fn comment_plan(
+    app_key_hex: String,
+    draft_json: String,
+    now: String,
+) -> Result<String, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let draft = pin_curator::comment_draft_from_json(&draft_json).map_err(je)?;
+    let (id, writes) = pin_curator::comment_writes(&app_key, &draft, &now).map_err(je)?;
+    let writes: Vec<serde_json::Value> = writes
+        .into_iter()
+        .map(|w| {
+            serde_json::json!({
+                "collection": w.collection,
+                "rkey": w.rkey,
+                "value": String::from_utf8_lossy(&w.bytes),
+            })
+        })
+        .collect();
+    out(&serde_json::json!({ "commentID": id, "writes": writes }))
+}
+
+/// What taking a comment back deletes, in order, as JSON `[{collection, rkey}]`.
+#[wasm_bindgen]
+pub fn comment_withdrawal_plan(item_json: String, comment_id: String) -> Result<String, JsValue> {
+    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
+    let deletes: Vec<serde_json::Value> = pin_curator::comment_withdrawal(&target, &comment_id)
+        .into_iter()
+        .map(|(collection, rkey)| serde_json::json!({ "collection": collection, "rkey": rkey }))
+        .collect();
+    out(&deletes)
+}
+
 /// Where a gesture on the item the frontend names lives in `endorse/`.
 #[wasm_bindgen]
 pub fn gesture_rkey(kind: String, item_json: String) -> Result<String, JsValue> {
@@ -2748,55 +2818,6 @@ pub fn endorse_rkey(
     )
 }
 
-/// Sign one endorsement, returning the record as the exact JSON to store.
-///
-/// Serialized here rather than returned as an object to stringify on the far side, so
-/// the bytes that land in the doc are the ones Rust produced and the fold reads them
-/// back with the same serde definition. Nothing in the path re-encodes.
-///
-/// `attachment` endorses one FILE of the post rather than the post, named by its content
-/// hash. It goes into the reference too when there is one, so the self-check reproduces
-/// the right subject — a record whose attachment field was dropped would otherwise read as
-/// an endorsement of the whole post.
-///
-/// `reference_did_dht` is what chooses the visibility tier. Passing the channel author's
-/// did:dht makes the record navigable and is correct ONLY for a public subject; passing
-/// nothing publishes the subject hash alone, which is the answer for an unlisted or
-/// private one — where a reference would give away the channel, and that it exists.
-///
-/// `now` comes from the caller: `SystemTime::now()` panics on wasm32, and this is the
-/// same reason the manifest transforms take their timestamp as an argument.
-#[wasm_bindgen]
-pub fn sign_endorsement(
-    app_key_hex: &str,
-    kind: &str,
-    channel_id: &str,
-    published_at: &str,
-    version: &str,
-    reference_did_dht: Option<String>,
-    attachment: Option<String>,
-    now: &str,
-) -> Result<String, JsValue> {
-    let app_key = decode_app_key(app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    let reference = reference_did_dht.map(|did_dht| pin_engagement::SubjectRef {
-        did_dht,
-        channel_id: channel_id.to_string(),
-        published_at: Some(published_at.to_string()),
-        attachment: attachment.clone(),
-    });
-    let record = pin_engagement::Endorsement::sign(
-        &pin_derive::did_dht_seed(&app_key),
-        kind,
-        &subject_for(channel_id, published_at, attachment.as_deref()),
-        version,
-        now,
-        reference,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
-    out(&record)
-}
-
 /// Where this identity's follow of one subject lives — a channelID or a did.
 ///
 /// From Rust because the Curator is the only writer of these records and the frontend only
@@ -2828,209 +2849,6 @@ pub fn person_tally_rkey() -> String {
 #[wasm_bindgen]
 pub fn endorse_comment_rkey(kind: &str, actor: &str, created_at: &str) -> String {
     pin_derive::endorse_rkey(kind, &pin_crypto::comment_subject(actor, created_at))
-}
-
-/// Sign one endorsement of a COMMENT.
-///
-/// No reference, at any visibility tier. A `SubjectRef` describes a post — an author, a
-/// channel and a timestamp a reader can navigate to — and a comment's subject is derived
-/// from neither of those, so coordinates here would not reproduce it and the self-check
-/// would reject them. A comment's engagement is a countable token and nothing more.
-#[wasm_bindgen]
-pub fn sign_comment_endorsement(
-    app_key_hex: &str,
-    kind: &str,
-    actor: &str,
-    created_at: &str,
-    version: &str,
-    now: &str,
-) -> Result<String, JsValue> {
-    let app_key = decode_app_key(app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    let record = pin_engagement::Endorsement::sign(
-        &pin_derive::did_dht_seed(&app_key),
-        kind,
-        &pin_crypto::comment_subject(actor, created_at),
-        version,
-        now,
-        None,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
-    out(&record)
-}
-
-/// Sign one comment, returning the record as the exact JSON to store, and its own id.
-///
-/// Both, because the caller needs the id to address what it just signed and deriving it a
-/// second time on the far side would be a second implementation of the record's identity.
-///
-/// `reference_did_dht` chooses the visibility tier exactly as it does for a gesture: the
-/// author's did:dht makes the record navigable and is correct only for a public subject,
-/// and passing nothing publishes the subject hash alone.
-///
-/// The body is inside the signature, so the words are attributable to the key that signed
-/// them however they travel and whoever publishes them. A body over the limit is refused
-/// here rather than later: the host would refuse it on arrival, so signing one is work
-/// nobody can use.
-///
-/// `carried_json` is the files this comment brings, already uploaded — a JSON array of
-/// `{url, mimeType, filename?, byteSize, contentHash}`. As JSON because this boundary takes
-/// primitives, and parsed HERE rather than assembled here so the shape is the record's own
-/// and one side cannot drift from the other. The bytes are uploaded before this is called,
-/// which is the ordering every create in this codebase takes: a record never names bytes
-/// that failed to land.
-///
-/// Not to be confused with `attachment`, which is a hash naming one file OF THE POST being
-/// commented on, and decides which subject this comment is about.
-#[allow(clippy::too_many_arguments)]
-#[wasm_bindgen]
-pub fn sign_comment(
-    app_key_hex: &str,
-    channel_id: &str,
-    published_at: &str,
-    version: &str,
-    reference_did_dht: Option<String>,
-    attachment: Option<String>,
-    body: &str,
-    carried_json: Option<String>,
-    facets_json: Option<String>,
-    post_author_did: Option<String>,
-    now: &str,
-) -> Result<String, JsValue> {
-    let app_key = decode_app_key(app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    let post = post_under(post_author_did, channel_id, published_at);
-    let reference = reference_did_dht.map(|did_dht| pin_engagement::SubjectRef {
-        did_dht,
-        channel_id: channel_id.to_string(),
-        published_at: Some(published_at.to_string()),
-        attachment: attachment.clone(),
-    });
-    let carried: Vec<pin_engagement::CommentAttachment> = match carried_json.as_deref() {
-        None | Some("") => Vec::new(),
-        Some(json) => serde_json::from_str(json)
-            .map_err(|e| JsValue::from_str(&format!("attachments: {e}")))?,
-    };
-    let record = signed_comment(
-        &pin_derive::did_dht_seed(&app_key),
-        post,
-        &subject_for(channel_id, published_at, attachment.as_deref()),
-        version,
-        now,
-        reference,
-        body,
-        carried,
-        facets_in(facets_json)?,
-    )?;
-    // Checked before it is handed back rather than trusted: `verify` is what applies the
-    // body limit, and a record that would be refused on arrival is one to refuse here.
-    record.verify().map_err(|e| JsValue::from_str(&e))?;
-    out(&serde_json::json!({
-        "record": serde_json::to_value(&record).map_err(je)?,
-        "commentID": record.comment_id(),
-    }))
-}
-
-/// The post a comment sits under, for its record: named whenever the post's author is
-/// known, which is what lets anybody the comment reaches go to where it was said.
-fn post_under(
-    author: Option<String>,
-    channel_id: &str,
-    published_at: &str,
-) -> Option<pin_engagement::SubjectRef> {
-    Some(pin_engagement::SubjectRef {
-        did_dht: author.filter(|a| !a.is_empty())?,
-        channel_id: channel_id.to_string(),
-        published_at: Some(published_at.to_string()),
-        attachment: None,
-    })
-}
-
-/// Sign a comment, naming its post when there is one to name.
-#[allow(clippy::too_many_arguments)]
-fn signed_comment(
-    seed: &[u8],
-    post: Option<pin_engagement::SubjectRef>,
-    subject: &str,
-    version: &str,
-    now: &str,
-    reference: Option<pin_engagement::SubjectRef>,
-    body: &str,
-    carried: Vec<pin_engagement::CommentAttachment>,
-    facets: Vec<pin_engagement::Facet>,
-) -> Result<pin_engagement::Endorsement, JsValue> {
-    match post {
-        Some(post) => pin_engagement::Endorsement::sign_comment_under(
-            seed, post, subject, version, now, reference, body, carried, facets,
-        ),
-        None => pin_engagement::Endorsement::sign_comment(
-            seed, subject, version, now, reference, body, carried, facets,
-        ),
-    }
-    .map_err(|e| JsValue::from_str(&e))
-}
-
-/// A comment's facets, as JSON from the composer. Parsed into the record's own type so the
-/// shape is the record's rather than a second one that could drift.
-fn facets_in(json: Option<String>) -> Result<Vec<pin_engagement::Facet>, JsValue> {
-    match json.as_deref() {
-        None | Some("") => Ok(Vec::new()),
-        Some(j) => serde_json::from_str(j).map_err(|e| JsValue::from_str(&format!("facets: {e}"))),
-    }
-}
-
-/// Sign one REPLY: a comment whose subject is another comment.
-///
-/// The same record as any other comment, addressed at a different kind of subject — which is
-/// the whole of what makes threading work here, and why it needs no new field. `subject`
-/// names anything, a held comment is already registered as a subject by its host, so a reply
-/// is folded and counted against its parent exactly as a comment is against a post.
-///
-/// `version` is the PARENT's signature, which is what a comment has instead of a content
-/// hash: it moves when the words do and is stable otherwise.
-///
-/// No reference, at any visibility tier, for the reason `sign_comment_endorsement` gives: a
-/// `SubjectRef` describes a post, and a comment's subject is derived from neither an author
-/// nor a channel, so coordinates here would not reproduce it and the self-check would reject
-/// them.
-#[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
-pub fn sign_reply(
-    app_key_hex: &str,
-    parent_actor: &str,
-    parent_created_at: &str,
-    version: &str,
-    body: &str,
-    carried_json: Option<String>,
-    facets_json: Option<String>,
-    post_author_did: Option<String>,
-    post_channel_id: &str,
-    post_published_at: &str,
-    now: &str,
-) -> Result<String, JsValue> {
-    let app_key = decode_app_key(app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    let carried: Vec<pin_engagement::CommentAttachment> = match carried_json.as_deref() {
-        None | Some("") => Vec::new(),
-        Some(json) => serde_json::from_str(json)
-            .map_err(|e| JsValue::from_str(&format!("attachments: {e}")))?,
-    };
-    let record = signed_comment(
-        &pin_derive::did_dht_seed(&app_key),
-        post_under(post_author_did, post_channel_id, post_published_at),
-        &pin_crypto::comment_subject(parent_actor, parent_created_at),
-        version,
-        now,
-        None,
-        body,
-        carried,
-        facets_in(facets_json)?,
-    )?;
-    record.verify().map_err(|e| JsValue::from_str(&e))?;
-    out(&serde_json::json!({
-        "record": serde_json::to_value(&record).map_err(je)?,
-        "commentID": record.comment_id(),
-    }))
 }
 
 /// The longest body a comment may carry, in bytes. Exposed so a composer can say no before

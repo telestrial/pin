@@ -291,6 +291,226 @@ pub async fn withdraw(ctx: &GestureContext, kind: &str, target: &Endorsed) -> Re
     Ok(())
 }
 
+/// A comment as the frontend hands it over: what it is on, what it says, and the three things
+/// only the screen knows — whose channel the post is on, whether its channel is public (the
+/// reference), and whether the comment has to be sealed under a channel's key.
+pub struct CommentDraft {
+    /// What it is on: a post, or a comment it replies to.
+    pub target: Endorsed,
+    /// The post it sits under, a reply included: `(channelID, publishedAt)`.
+    pub post: (String, String),
+    pub version: String,
+    /// The channel author's did:dht, on a public post only. Never on a reply.
+    pub reference: Option<String>,
+    /// Whose channel the post is on, at any visibility; absent when the screen did not know.
+    pub post_author: Option<String>,
+    pub body: String,
+    pub attachments: Vec<pin_engagement::CommentAttachment>,
+    pub facets: Vec<pin_engagement::Facet>,
+    /// The channel whose key it is sealed under, when its channel is not public.
+    pub seal_channel: Option<String>,
+    /// Sia objects this comment uploaded for its files, to give back when it is withdrawn.
+    /// Only what it minted: a file referenced from the library keeps its own reason to exist.
+    pub minted: Vec<String>,
+}
+
+/// A comment as the frontend names it, in one parser for both platforms.
+pub fn comment_draft_from_json(json: &str) -> Result<CommentDraft, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Draft {
+        item: serde_json::Value,
+        #[serde(default)]
+        reference: Option<String>,
+        #[serde(default)]
+        post_author: Option<String>,
+        body: String,
+        #[serde(default)]
+        attachments: Vec<pin_engagement::CommentAttachment>,
+        #[serde(default)]
+        facets: Vec<pin_engagement::Facet>,
+        #[serde(default)]
+        seal_channel: Option<String>,
+        #[serde(default)]
+        minted: Vec<String>,
+    }
+    let draft: Draft = serde_json::from_str(json).map_err(|e| format!("comment: {e}"))?;
+    let (target, version) = item_from_json(&draft.item.to_string())?;
+    let post = (
+        draft.item["channelID"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        draft.item["publishedAt"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    );
+    Ok(CommentDraft {
+        target,
+        post,
+        version,
+        reference: draft.reference,
+        post_author: draft.post_author.filter(|a| !a.is_empty()),
+        body: draft.body,
+        attachments: draft.attachments,
+        facets: draft.facets,
+        seal_channel: draft.seal_channel,
+        minted: draft.minted,
+    })
+}
+
+/// One record a command writes, in the order given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Write {
+    pub collection: &'static str,
+    pub rkey: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What writing a comment writes, in order, and its id.
+///
+/// THE ORDER IS THE POINT. The seal mark goes before the record it classifies: a failure in
+/// between leaves a mark with no comment, which is inert, where the other way leaves a comment
+/// nothing says to seal, and one published in the clear cannot be taken back. The files mark
+/// goes before the record too, so a record that then fails to write leaves its uploaded bytes
+/// named by a mark, which is what the reclaim sweep collects. The record last.
+///
+/// A fresh record every time, unlike a gesture: saying something twice is two things said.
+/// Signed here and checked before it is written, `verify` being what applies the body limit,
+/// so a record the receiver would refuse is refused before anything lands.
+pub fn comment_writes(
+    app_key: &[u8; 32],
+    draft: &CommentDraft,
+    now: &str,
+) -> Result<(String, Vec<Write>), String> {
+    let seed = pin_derive::did_dht_seed(app_key);
+    // Every comment names the post it sits under, a reply included, so whoever it reaches can
+    // go to where it was said.
+    let post = draft
+        .post_author
+        .as_ref()
+        .map(|author| pin_engagement::SubjectRef {
+            did_dht: author.clone(),
+            channel_id: draft.post.0.clone(),
+            published_at: Some(draft.post.1.clone()),
+            attachment: None,
+        });
+    // A reply carries no reference at any tier: a `SubjectRef` describes a post, and a
+    // comment's subject is derived from neither an author nor a channel.
+    let reference = match (&draft.target, &draft.reference) {
+        (
+            Endorsed::Post {
+                channel_id,
+                published_at,
+                attachment,
+            },
+            Some(did_dht),
+        ) => Some(pin_engagement::SubjectRef {
+            did_dht: did_dht.clone(),
+            channel_id: channel_id.clone(),
+            published_at: Some(published_at.clone()),
+            attachment: attachment.clone(),
+        }),
+        _ => None,
+    };
+    let subject = draft.target.subject();
+    let record = match post {
+        Some(post) => pin_engagement::Endorsement::sign_comment_under(
+            &seed,
+            post,
+            &subject,
+            &draft.version,
+            now,
+            reference,
+            &draft.body,
+            draft.attachments.clone(),
+            draft.facets.clone(),
+        ),
+        None => pin_engagement::Endorsement::sign_comment(
+            &seed,
+            &subject,
+            &draft.version,
+            now,
+            reference,
+            &draft.body,
+            draft.attachments.clone(),
+            draft.facets.clone(),
+        ),
+    }?;
+    record.verify()?;
+    let id = record.comment_id();
+    let rkey = pin_derive::comment_rkey(&record.subject, &id);
+
+    let mut writes = Vec::new();
+    if let Some(channel) = &draft.seal_channel {
+        writes.push(Write {
+            collection: pin_derive::COMMENT_SEAL_COLLECTION,
+            rkey: rkey.clone(),
+            bytes: serde_json::to_vec(&serde_json::json!({ "channelID": channel }))
+                .map_err(|e| format!("encode seal mark: {e}"))?,
+        });
+    }
+    if !draft.minted.is_empty() {
+        writes.push(Write {
+            collection: pin_derive::COMMENT_FILES_COLLECTION,
+            rkey: rkey.clone(),
+            bytes: serde_json::to_vec(&serde_json::json!({ "ids": draft.minted }))
+                .map_err(|e| format!("encode files mark: {e}"))?,
+        });
+    }
+    writes.push(Write {
+        collection: pin_derive::COMMENT_COLLECTION,
+        rkey,
+        bytes: serde_json::to_vec(&record).map_err(|e| format!("encode comment: {e}"))?,
+    });
+    Ok((id, writes))
+}
+
+/// Write a comment: its marks and its record, in `comment_writes`' order, then ask delivery
+/// and the directory to run now. Answers its id.
+pub async fn comment(
+    ctx: &GestureContext,
+    draft: &CommentDraft,
+    now: &str,
+) -> Result<String, String> {
+    let (id, writes) = comment_writes(&ctx.app_key, draft, now)?;
+    for w in writes {
+        write_record(&ctx.doc, ctx.author_id, w.collection, &w.rkey, w.bytes).await?;
+    }
+    ctx.asks.deliver();
+    ctx.asks.publish_directory();
+    Ok(id)
+}
+
+/// What taking a comment back deletes, in order: the record — that being the withdrawal —
+/// then its seal mark, which classifies nothing once the record is gone.
+///
+/// Its FILES mark is left: once the record is gone it is the only thing that still knows
+/// which objects to give back, and the reclaim sweep deletes it after the bytes.
+pub fn comment_withdrawal(target: &Endorsed, comment_id: &str) -> Vec<(&'static str, String)> {
+    let rkey = pin_derive::comment_rkey(&target.subject(), comment_id);
+    vec![
+        (pin_derive::COMMENT_COLLECTION, rkey.clone()),
+        (pin_derive::COMMENT_SEAL_COLLECTION, rkey),
+    ]
+}
+
+/// Take a comment back, then ask delivery to tell whoever it reached and the directory to
+/// drop it. Not holding it is not an error.
+pub async fn withdraw_comment(
+    ctx: &GestureContext,
+    target: &Endorsed,
+    comment_id: &str,
+) -> Result<(), String> {
+    for (collection, rkey) in comment_withdrawal(target, comment_id) {
+        delete_record(&ctx.doc, ctx.author_id, collection, &rkey).await?;
+    }
+    ctx.asks.deliver();
+    ctx.asks.publish_directory();
+    Ok(())
+}
+
 /// Whether a held record disagrees with what would be written now.
 ///
 /// The attachment is compared only when there IS a reference to carry it: a hash-only
@@ -454,6 +674,154 @@ mod tests {
         );
         assert_eq!(version, "", "no content hash is an empty version");
         assert!(item_from_json(r#"{"channelId":"c","publishedAt":"t"}"#).is_err());
+    }
+
+    fn draft(json: serde_json::Value) -> CommentDraft {
+        comment_draft_from_json(&json.to_string()).expect("draft")
+    }
+
+    /// A sealed comment that minted files writes its seal mark, then its files mark, then
+    /// the record — the order that never leaves a comment unclassified or bytes unnamed.
+    #[test]
+    fn a_comment_writes_its_marks_before_its_record() {
+        let app_key = [7u8; 32];
+        let d = draft(serde_json::json!({
+            "item": { "channelID": "chan", "publishedAt": "2026-10-18T00:00:00.000Z" },
+            "postAuthor": "did:dht:author",
+            "body": "a remark",
+            "sealChannel": "chan",
+            "minted": ["obj1"],
+        }));
+        let (id, writes) = comment_writes(&app_key, &d, "2026-10-18T00:00:01.000Z").unwrap();
+        let order: Vec<&str> = writes.iter().map(|w| w.collection).collect();
+        assert_eq!(
+            order,
+            vec![
+                pin_derive::COMMENT_SEAL_COLLECTION,
+                pin_derive::COMMENT_FILES_COLLECTION,
+                pin_derive::COMMENT_COLLECTION,
+            ]
+        );
+        let record: pin_engagement::Endorsement = serde_json::from_slice(&writes[2].bytes).unwrap();
+        assert!(record.verify().is_ok());
+        assert_eq!(record.comment_id(), id);
+        assert_eq!(
+            writes[2].rkey,
+            pin_derive::comment_rkey(&record.subject, &id)
+        );
+        assert!(
+            writes.iter().all(|w| w.rkey == writes[2].rkey),
+            "one address for all three"
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&writes[0].bytes).unwrap(),
+            serde_json::json!({ "channelID": "chan" })
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&writes[1].bytes).unwrap(),
+            serde_json::json!({ "ids": ["obj1"] })
+        );
+        assert_eq!(
+            record.post.as_ref().map(|p| p.did_dht.as_str()),
+            Some("did:dht:author"),
+            "it names the post it sits under"
+        );
+    }
+
+    /// A public comment with nothing uploaded is the record alone.
+    #[test]
+    fn a_plain_comment_is_its_record_alone() {
+        let d = draft(serde_json::json!({
+            "item": { "channelID": "chan", "publishedAt": "t" },
+            "reference": "did:dht:author",
+            "body": "hello",
+        }));
+        let (_, writes) = comment_writes(&[7u8; 32], &d, "2026-10-18T00:00:01.000Z").unwrap();
+        assert_eq!(writes.len(), 1);
+        let record: pin_engagement::Endorsement = serde_json::from_slice(&writes[0].bytes).unwrap();
+        assert_eq!(
+            record.reference.as_ref().map(|r| r.did_dht.as_str()),
+            Some("did:dht:author"),
+            "a public post's comment carries the reference"
+        );
+    }
+
+    /// A reply names its parent comment as its subject and carries no reference, whatever
+    /// the screen passed.
+    #[test]
+    fn a_reply_is_on_its_parent_and_carries_no_reference() {
+        let d = draft(serde_json::json!({
+            "item": {
+                "channelID": "chan",
+                "publishedAt": "t",
+                "comment": { "actor": "did:dht:parent", "createdAt": "u" },
+            },
+            "reference": "did:dht:author",
+            "body": "a reply",
+        }));
+        let (_, writes) = comment_writes(&[7u8; 32], &d, "2026-10-18T00:00:01.000Z").unwrap();
+        let record: pin_engagement::Endorsement = serde_json::from_slice(&writes[0].bytes).unwrap();
+        assert_eq!(
+            record.subject,
+            pin_crypto::comment_subject("did:dht:parent", "u")
+        );
+        assert!(record.reference.is_none());
+        assert!(record.verify().is_ok());
+    }
+
+    /// A body past the limit is refused before anything is written.
+    #[test]
+    fn an_oversized_comment_is_refused_before_it_is_written() {
+        let d = draft(serde_json::json!({
+            "item": { "channelID": "chan", "publishedAt": "t" },
+            "body": "x".repeat(pin_engagement::MAX_BODY_BYTES + 1),
+        }));
+        assert!(comment_writes(&[7u8; 32], &d, "2026-10-18T00:00:01.000Z").is_err());
+    }
+
+    /// The command writes the plan and asks both loops; taking it back deletes the record
+    /// and its seal mark and leaves the files mark for the reclaim sweep.
+    #[tokio::test]
+    async fn a_comment_is_written_and_taken_back_through_the_command() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let ctx = ctx(&me);
+        let (identity, deliver) = (ctx.asks.identity_asked(), ctx.asks.deliver_asked());
+        let d = draft(serde_json::json!({
+            "item": { "channelID": "chan", "publishedAt": "t" },
+            "body": "a remark",
+            "sealChannel": "chan",
+            "minted": ["obj1"],
+        }));
+        let id = comment(&ctx, &d, "2026-10-18T00:00:01.000Z")
+            .await
+            .expect("comment");
+        assert_eq!((identity.0.len(), deliver.0.len()), (1, 1));
+        let rkey = pin_derive::comment_rkey(&d.target.subject(), &id);
+        let held = |collection: &'static str| {
+            let (me, rkey) = (&me, rkey.clone());
+            async move {
+                read_record(&me.doc, &me.blobs, me.author_id, collection, &rkey)
+                    .await
+                    .unwrap()
+                    .is_some()
+            }
+        };
+        assert!(held(pin_derive::COMMENT_COLLECTION).await);
+        assert!(held(pin_derive::COMMENT_SEAL_COLLECTION).await);
+        assert!(held(pin_derive::COMMENT_FILES_COLLECTION).await);
+
+        let _ = (identity.0.try_recv(), deliver.0.try_recv());
+        withdraw_comment(&ctx, &d.target, &id)
+            .await
+            .expect("withdraw");
+        assert!(!held(pin_derive::COMMENT_COLLECTION).await);
+        assert!(!held(pin_derive::COMMENT_SEAL_COLLECTION).await);
+        assert!(
+            held(pin_derive::COMMENT_FILES_COLLECTION).await,
+            "the files mark outlives the record"
+        );
+        assert_eq!((identity.0.len(), deliver.0.len()), (1, 1));
     }
 
     /// Withdrawing deletes the record and asks both loops.

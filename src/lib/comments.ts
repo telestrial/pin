@@ -12,21 +12,18 @@
 
 import {
   comment_collection,
-  comment_files_collection,
   comment_rkey,
-  comment_seal_collection,
   max_comment_attachments,
   max_comment_bytes,
-  sign_comment,
-  sign_reply,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import type { SiaClient } from '../core/siaClient'
 import type { ItemType } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinInput } from '../stores/pin'
 import type { PublishedComment } from './channelConversations'
-import { deleteRecord, getRecord, openDocs, putRecord } from './docs'
+import { getRecord, openDocs } from './docs'
 import type { EndorsedItem, ReferenceAuthor } from './engagement'
+import { commentCommand, withdrawCommentCommand } from './gestures'
 import { LIBRARY_CHANNEL } from './pinUpload'
 import { rememberWithdrawn } from './withdrawn'
 
@@ -100,16 +97,6 @@ export type HeldComment = {
 async function collection(): Promise<string> {
   await ensureWasm()
   return comment_collection()
-}
-
-async function sealCollection(): Promise<string> {
-  await ensureWasm()
-  return comment_seal_collection()
-}
-
-async function filesCollection(): Promise<string> {
-  await ensureWasm()
-  return comment_files_collection()
 }
 
 /** A file picked for a comment, before it has anywhere to live. */
@@ -220,97 +207,29 @@ export async function writeComment(
   facets: CommentFacet[] = [],
   now = new Date().toISOString(),
 ): Promise<string> {
-  await ensureWasm()
   await openDocs(appKeyHex)
-
-  const attachments = carried.map((c) => c.attachment)
-  const files = attachments.length > 0 ? JSON.stringify(attachments) : undefined
-  const marks = facets.length > 0 ? JSON.stringify(facets) : undefined
-
-  // A REPLY when the thing being commented on is itself a comment. The same record either
-  // way — only the subject differs, which is exactly what makes threading need no new
-  // field: `subject` names anything, and a host registers every comment it holds as a
-  // subject, so a reply is folded and counted against its parent the way a comment is
-  // against a post.
+  // What is said, and what only this screen knows: whose channel the post is on (named on
+  // every comment, a reply included, so whoever it reaches can go to where it was said),
+  // whether that channel is public (the reference), and whether the comment is sealed. The
+  // Curator signs it, and writes the seal and files marks before the record.
   //
-  // No reference on a reply, at any tier: a `SubjectRef` describes a post, and a comment's
-  // subject is derived from neither an author nor a channel, so coordinates would not
-  // reproduce it and the record's own self-check would reject them.
-  //
-  // Every comment names the POST it sits under, a reply included, which is what lets
-  // whoever it reaches go to where it was said. At any visibility: on a post that is not
-  // public the record is sealed under the channel's key, so this tells nobody anything the
-  // post does not.
-  const postAuthor = await postAuthorFor(item.channelID)
-  const { record, commentID } = JSON.parse(
-    item.comment
-      ? sign_reply(
-          appKeyHex,
-          item.comment.actor,
-          item.comment.createdAt,
-          // A comment has no content hash; its signature is what a version records.
-          item.contentHash ?? '',
-          body,
-          files,
-          marks,
-          postAuthor,
-          item.channelID,
-          item.publishedAt,
-          now,
-        )
-      : sign_comment(
-          appKeyHex,
-          item.channelID,
-          item.publishedAt,
-          item.contentHash ?? '',
-          referenceAuthor ?? undefined,
-          item.attachment,
-          body,
-          files,
-          marks,
-          postAuthor,
-          now,
-        ),
-  ) as { record: unknown; commentID: string }
-
-  const subject = subjectOf(record)
-  const rkey = comment_rkey(subject, commentID)
-
-  // The mark BEFORE the record it classifies. A failure here leaves a mark with no comment,
-  // which is inert; the other order would leave a comment nothing says to seal, and a
-  // comment published in the clear cannot be un-published.
-  const sealChannel = await sealChannelFor(item.channelID)
-  if (sealChannel) {
-    await putRecord(
-      await sealCollection(),
-      rkey,
-      new TextEncoder().encode(JSON.stringify({ channelID: sealChannel })),
-    )
-  }
-  // What to give back, also before the record, and for a second reason beyond ordering: a
-  // record that then fails to write leaves bytes on Sia named by a mark whose comment does
-  // not exist, which is exactly what the Curator's reclaim sweep collects. Written after
-  // the upload because that is when the object ids exist, so a crash in between is the one
-  // window that orphans anything — the same window a post's upload has.
-  // Only what this comment MINTED. A file referenced out of the library came with its own
-  // reason to exist and keeps it; naming it here would make withdrawing the comment delete
-  // bytes the library still points at.
-  const mintedIDs = carried
-    .map((c) => c.objectID)
-    .filter((id): id is string => !!id)
-  if (mintedIDs.length > 0) {
-    await putRecord(
-      await filesCollection(),
-      rkey,
-      new TextEncoder().encode(JSON.stringify({ ids: mintedIDs })),
-    )
-  }
-  await putRecord(
-    await collection(),
-    rkey,
-    new TextEncoder().encode(JSON.stringify(record)),
+  // Only what this comment MINTED goes in `minted`: a file referenced out of the library
+  // came with its own reason to exist, and naming it would make withdrawing the comment
+  // delete bytes the library still points at.
+  return commentCommand(
+    appKeyHex,
+    {
+      item,
+      reference: item.comment ? null : referenceAuthor,
+      postAuthor: (await postAuthorFor(item.channelID)) ?? null,
+      body,
+      attachments: carried.map((c) => c.attachment),
+      facets,
+      sealChannel: await sealChannelFor(item.channelID),
+      minted: carried.map((c) => c.objectID).filter((id): id is string => !!id),
+    },
+    now,
   )
-  return commentID
 }
 
 /** Take one comment back.
@@ -327,19 +246,13 @@ export async function withdrawComment(
   await ensureWasm()
   await openDocs(appKeyHex)
   const rkey = comment_rkey(await subjectFor(item), commentID)
-  // The record first, that being the withdrawal itself, and the seal mark after. A seal mark
-  // left behind classifies nothing and is picked up by no pass.
-  //
-  // The FILES mark is deliberately left alone: it has to outlive the record, because once
-  // the record is gone it is the only thing that still knows which objects to give back.
-  // The Curator's sweep deletes it after the bytes.
-  const coll = await collection()
   // Remembered before the delete, for the reason a withdrawn gesture is: on web the
   // deletion is durable only once the snapshot catches up, and the boot restore would
-  // otherwise put the comment back. See `lib/withdrawn`.
-  rememberWithdrawn(coll, rkey)
-  await deleteRecord(coll, rkey)
-  await deleteRecord(await sealCollection(), rkey)
+  // otherwise put the comment back. See `lib/withdrawn`. The Curator deletes the record and
+  // its seal mark, and leaves the files mark: once the record is gone it is the only thing
+  // that still knows which objects to give back.
+  rememberWithdrawn(await collection(), rkey)
+  await withdrawCommentCommand(appKeyHex, item, commentID)
 }
 
 /** Whether this identity still holds the comment it wrote at one address.
@@ -478,17 +391,4 @@ async function subjectFor(item: EndorsedItem): Promise<string> {
   return item.comment
     ? comment_subject(item.comment.actor, item.comment.createdAt)
     : engagement_subject(item.channelID, item.publishedAt, item.attachment)
-}
-
-/** The subject a signed record names, read back off the record itself.
- *
- *  Off the record rather than recomputed, so the address a comment is stored at and the
- *  subject it was signed over cannot disagree — the class of bug that made a like and a pin
- *  share one address. */
-function subjectOf(record: unknown): string {
-  const subject = (record as { subject?: unknown })?.subject
-  if (typeof subject !== 'string' || subject === '') {
-    throw new Error('signed comment carries no subject')
-  }
-  return subject
 }

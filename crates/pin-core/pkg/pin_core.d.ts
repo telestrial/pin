@@ -211,6 +211,12 @@ export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Arra
 export function comment_collection(): string;
 
 /**
+ * Write a comment the frontend drafted — its marks and its record — and ask delivery and
+ * the directory to run now. Answers its id.
+ */
+export function comment_command(app_key_hex: string, draft_json: string, now: string): Promise<string>;
+
+/**
  * The collection naming the Sia objects a comment's files were uploaded as.
  *
  * Written here, swept by the Curator: the composer is where the bytes go up and so is the
@@ -218,6 +224,13 @@ export function comment_collection(): string;
  * belongs with the rest of the Curator's housekeeping.
  */
 export function comment_files_collection(): string;
+
+/**
+ * What writing a comment writes, in order, and its id, as JSON —
+ * `{commentID, writes: [{collection, rkey, value}]}` with each value the exact text to
+ * store. The command's own plan apart from any doc, for the integration tier's map.
+ */
+export function comment_plan(app_key_hex: string, draft_json: string, now: string): string;
 
 /**
  * Where one of this identity's own comments lives, by the subject it is about and its own
@@ -242,6 +255,11 @@ export function comment_seal_collection(): string;
  * comment it just wrote and has to reach the same address the Curator will.
  */
 export function comment_subject(actor: string, created_at: string): string;
+
+/**
+ * What taking a comment back deletes, in order, as JSON `[{collection, rkey}]`.
+ */
+export function comment_withdrawal_plan(item_json: string, comment_id: string): string;
 
 /**
  * Choose the relays before anything that reaches the network is built.
@@ -894,83 +912,6 @@ export function sia_validate_recovery_phrase(phrase: string): void;
  */
 export function sia_wait_for_approval(): Promise<void>;
 
-/**
- * Sign one comment, returning the record as the exact JSON to store, and its own id.
- *
- * Both, because the caller needs the id to address what it just signed and deriving it a
- * second time on the far side would be a second implementation of the record's identity.
- *
- * `reference_did_dht` chooses the visibility tier exactly as it does for a gesture: the
- * author's did:dht makes the record navigable and is correct only for a public subject,
- * and passing nothing publishes the subject hash alone.
- *
- * The body is inside the signature, so the words are attributable to the key that signed
- * them however they travel and whoever publishes them. A body over the limit is refused
- * here rather than later: the host would refuse it on arrival, so signing one is work
- * nobody can use.
- *
- * `carried_json` is the files this comment brings, already uploaded — a JSON array of
- * `{url, mimeType, filename?, byteSize, contentHash}`. As JSON because this boundary takes
- * primitives, and parsed HERE rather than assembled here so the shape is the record's own
- * and one side cannot drift from the other. The bytes are uploaded before this is called,
- * which is the ordering every create in this codebase takes: a record never names bytes
- * that failed to land.
- *
- * Not to be confused with `attachment`, which is a hash naming one file OF THE POST being
- * commented on, and decides which subject this comment is about.
- */
-export function sign_comment(app_key_hex: string, channel_id: string, published_at: string, version: string, reference_did_dht: string | null | undefined, attachment: string | null | undefined, body: string, carried_json: string | null | undefined, facets_json: string | null | undefined, post_author_did: string | null | undefined, now: string): string;
-
-/**
- * Sign one endorsement of a COMMENT.
- *
- * No reference, at any visibility tier. A `SubjectRef` describes a post — an author, a
- * channel and a timestamp a reader can navigate to — and a comment's subject is derived
- * from neither of those, so coordinates here would not reproduce it and the self-check
- * would reject them. A comment's engagement is a countable token and nothing more.
- */
-export function sign_comment_endorsement(app_key_hex: string, kind: string, actor: string, created_at: string, version: string, now: string): string;
-
-/**
- * Sign one endorsement, returning the record as the exact JSON to store.
- *
- * Serialized here rather than returned as an object to stringify on the far side, so
- * the bytes that land in the doc are the ones Rust produced and the fold reads them
- * back with the same serde definition. Nothing in the path re-encodes.
- *
- * `attachment` endorses one FILE of the post rather than the post, named by its content
- * hash. It goes into the reference too when there is one, so the self-check reproduces
- * the right subject — a record whose attachment field was dropped would otherwise read as
- * an endorsement of the whole post.
- *
- * `reference_did_dht` is what chooses the visibility tier. Passing the channel author's
- * did:dht makes the record navigable and is correct ONLY for a public subject; passing
- * nothing publishes the subject hash alone, which is the answer for an unlisted or
- * private one — where a reference would give away the channel, and that it exists.
- *
- * `now` comes from the caller: `SystemTime::now()` panics on wasm32, and this is the
- * same reason the manifest transforms take their timestamp as an argument.
- */
-export function sign_endorsement(app_key_hex: string, kind: string, channel_id: string, published_at: string, version: string, reference_did_dht: string | null | undefined, attachment: string | null | undefined, now: string): string;
-
-/**
- * Sign one REPLY: a comment whose subject is another comment.
- *
- * The same record as any other comment, addressed at a different kind of subject — which is
- * the whole of what makes threading work here, and why it needs no new field. `subject`
- * names anything, a held comment is already registered as a subject by its host, so a reply
- * is folded and counted against its parent exactly as a comment is against a post.
- *
- * `version` is the PARENT's signature, which is what a comment has instead of a content
- * hash: it moves when the words do and is stable otherwise.
- *
- * No reference, at any visibility tier, for the reason `sign_comment_endorsement` gives: a
- * `SubjectRef` describes a post, and a comment's subject is derived from neither an author
- * nor a channel, so coordinates here would not reproduce it and the self-check would reject
- * them.
- */
-export function sign_reply(app_key_hex: string, parent_actor: string, parent_created_at: string, version: string, body: string, carried_json: string | null | undefined, facets_json: string | null | undefined, post_author_did: string | null | undefined, post_channel_id: string, post_published_at: string, now: string): string;
-
 export function start(): void;
 
 /**
@@ -1191,6 +1132,11 @@ export function thread_collection(): string;
 export function thread_rkey(channel_id: string, subject: string): string;
 
 /**
+ * Take a comment back, and ask delivery and the directory to run now.
+ */
+export function withdraw_comment_command(app_key_hex: string, item_json: string, comment_id: string): Promise<void>;
+
+/**
  * Withdraw a gesture, and ask delivery and the directory to run now.
  */
 export function withdraw_gesture(app_key_hex: string, kind: string, item_json: string): Promise<void>;
@@ -1226,10 +1172,13 @@ export interface InitOutput {
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
+    readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];
+    readonly comment_plan: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly comment_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly comment_seal_collection: () => [number, number];
     readonly comment_subject: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly comment_withdrawal_plan: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly configure_relays: (a: number, b: number, c: number, d: number) => [number, number];
     readonly content_hash: (a: number, b: number) => [number, number];
     readonly content_key_collection: () => [number, number];
@@ -1337,10 +1286,6 @@ export interface InitOutput {
     readonly sia_upload_items_packed: (a: any, b: number) => any;
     readonly sia_validate_recovery_phrase: (a: number, b: number) => [number, number];
     readonly sia_wait_for_approval: () => any;
-    readonly sign_comment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number) => [number, number, number, number];
-    readonly sign_comment_endorsement: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
-    readonly sign_endorsement: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
-    readonly sign_reply: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number) => [number, number, number, number];
     readonly start_channel_doc_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_channel_sync_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_deliver_loop: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
@@ -1360,6 +1305,7 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly start: () => void;
     readonly __wbg_intounderlyingsource_free: (a: number, b: number) => void;

@@ -110,8 +110,9 @@ pub use engagement::{
     FoldLock,
 };
 pub use gesture::{
-    endorse, endorse_rkey, item_from_json, record_for, withdraw, Asked, Asks, Endorsed,
-    GestureContext,
+    comment, comment_draft_from_json, comment_withdrawal, comment_writes, endorse, endorse_rkey,
+    item_from_json, record_for, withdraw, withdraw_comment, Asked, Asks, CommentDraft, Endorsed,
+    GestureContext, Write,
 };
 pub use identity::{
     publish_identity_once, run_identity_loop, IdentityContext, IdentityOutcome,
