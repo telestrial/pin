@@ -156,8 +156,10 @@ pub(crate) async fn take_invitations(
             taken += 1;
         }
     }
-    // A membership can make a private follow, which the directory carries boxed.
+    // A membership is a key one climb away, and can make a private follow, which the
+    // directory carries boxed.
     if taken > 0 {
+        asks.climb();
         asks.publish_directory();
     }
     taken
@@ -439,10 +441,10 @@ mod tests {
     use crate::testnet::{Identity, World};
     use std::sync::Arc;
 
-    /// A membership taken asks the directory, which may carry a private follow it makes; one
-    /// already held asks nothing.
+    /// A membership taken asks for the climb to its key and for the directory, which may carry
+    /// a private follow it makes; one already held asks nothing.
     #[tokio::test]
-    async fn taking_an_invitation_asks_the_directory() {
+    async fn taking_an_invitation_asks_for_the_climb_and_the_directory() {
         let world = World::new();
         let author = Identity::new(&world, 1).await;
         let bob = Identity::new(&world, 2).await;
@@ -475,8 +477,10 @@ mod tests {
         };
         assert_eq!(take().await, 1);
         assert_eq!(asks.taken(), (true, false, false));
+        assert!(asks.climb_taken(), "and the climb to its key");
         assert_eq!(take().await, 0);
         assert_eq!(asks.taken(), (false, false, false));
+        assert!(!asks.climb_taken());
     }
 
     /// The author's sink, publishing into the world the members read from.

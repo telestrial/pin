@@ -1060,6 +1060,7 @@ pub async fn curator_start_pull(
         author_id: engine.author_id,
         sia: sia.session(),
         app_key,
+        asks: engine.asks.clone(),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_pull_loop(ctx, PULL_CADENCE, |result| match result {

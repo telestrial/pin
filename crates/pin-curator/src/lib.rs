@@ -165,6 +165,8 @@ pub struct PullContext {
     /// The Sia AppKey, for the settings key. The loop reads its own user's settings and
     /// nothing else.
     pub app_key: [u8; 32],
+    /// What asks this loop for a pass now: a membership taken, whose key is a climb away.
+    pub asks: Asks,
 }
 
 /// What one pass did. Reported rather than logged so a caller can surface it (or, in a
@@ -1564,15 +1566,20 @@ async fn drop_unsubscribed(ctx: &PullContext, wanted: &[(&str, &str, &str)]) -> 
 ///
 /// A failed pass is not fatal: the causes — Sia not connected yet, a settings record
 /// that hasn't synced, the network — are all things the next pass may find resolved.
+///
+/// AN ASK RUNS A PASS AT ONCE: a membership taken is a channel whose key is one climb away,
+/// and waiting out the cadence for it is the member staring at a channel that says its key
+/// has not arrived.
 pub async fn run_pull_loop(
     ctx: PullContext,
     cadence: Duration,
     on_pass: impl Fn(Result<PullOutcome, String>),
 ) -> ! {
+    let asked = ctx.asks.pull_asked();
     loop {
         let outcome = pull_once(&ctx).await;
         on_pass(outcome);
-        n0_future::time::sleep(cadence).await;
+        n0_future::future::race(n0_future::time::sleep(cadence), asked.wait()).await;
     }
 }
 

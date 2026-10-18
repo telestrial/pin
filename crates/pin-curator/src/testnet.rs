@@ -829,6 +829,52 @@ mod loops {
 
     /// Delivery runs when asked, with nothing written: how a gesture made as a command is
     /// knocked without the doc.
+    /// The pull loop runs when asked, with nothing written: how a membership taken reaches
+    /// its key without waiting out the cadence.
+    #[tokio::test]
+    async fn the_pull_runs_when_asked_to_climb() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        me.follows(&[]).await;
+        let asks = crate::Asks::default();
+        let ctx = crate::PullContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            sia: std::sync::Arc::new(pin_sia::Session::new()),
+            app_key: me.app_key,
+            asks: asks.clone(),
+        };
+        let passes = Arc::new(Mutex::new(0usize));
+        let counter = passes.clone();
+        let spinning = crate::run_pull_loop(ctx, NEVER, move |_| *counter.lock().unwrap() += 1);
+        let drive = async {
+            let reach = |n: usize| {
+                let passes = passes.clone();
+                async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    while tokio::time::Instant::now() < deadline {
+                        if *passes.lock().unwrap() >= n {
+                            return true;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    false
+                }
+            };
+            assert!(reach(1).await, "the loop pulls once before it waits");
+            asks.climb();
+            assert!(
+                reach(2).await,
+                "asked, it pulls rather than waiting out the cadence"
+            );
+        };
+        tokio::select! {
+            _ = spinning => unreachable!("the loop never returns"),
+            () = drive => {}
+        }
+    }
+
     #[tokio::test]
     async fn delivery_runs_when_asked() {
         let world = World::new();
@@ -1678,6 +1724,7 @@ mod visibility {
             author_id: me.author_id,
             sia: std::sync::Arc::new(pin_sia::Session::new()),
             app_key: me.app_key,
+            asks: Default::default(),
         };
         let cached = || async {
             crate::read_record(

@@ -26,6 +26,7 @@ pub struct Asks {
     identity: (async_channel::Sender<()>, async_channel::Receiver<()>),
     deliver: (async_channel::Sender<()>, async_channel::Receiver<()>),
     engagement: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    pull: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
 impl Default for Asks {
@@ -34,6 +35,7 @@ impl Default for Asks {
             identity: async_channel::bounded(1),
             deliver: async_channel::bounded(1),
             engagement: async_channel::bounded(1),
+            pull: async_channel::bounded(1),
         }
     }
 }
@@ -69,6 +71,12 @@ impl Asks {
         let _ = self.engagement.0.try_send(());
     }
 
+    /// Ask the pull loop for a pass now, which climbs every membership to its channel's key
+    /// before it reads anything.
+    pub fn climb(&self) {
+        let _ = self.pull.0.try_send(());
+    }
+
     /// What the identity loop waits on.
     pub fn identity_asked(&self) -> Asked {
         Asked(self.identity.1.clone())
@@ -82,6 +90,17 @@ impl Asks {
     /// What the engagement loop waits on.
     pub fn engagement_asked(&self) -> Asked {
         Asked(self.engagement.1.clone())
+    }
+
+    /// What the pull loop waits on.
+    pub fn pull_asked(&self) -> Asked {
+        Asked(self.pull.1.clone())
+    }
+
+    /// Whether the pull loop was asked since this was last called, taking the ask.
+    #[cfg(test)]
+    pub(crate) fn climb_taken(&self) -> bool {
+        self.pull.1.try_recv().is_ok()
     }
 
     /// Which loops were asked since this was last called, as `(identity, deliver,
