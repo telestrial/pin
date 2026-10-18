@@ -26,6 +26,9 @@ import {
   channel_seal,
   channel_seal_tallies,
   derive_did_dht_seed,
+  endorse_collection,
+  gesture_record,
+  gesture_rkey,
   pkarr_chunk_txt,
   pkarr_public_key,
   pkarr_rejoin_txt,
@@ -523,5 +526,54 @@ export function fakeDocsModule() {
       return () => docWatchers.delete(onChange)
     },
     startPullLoop: async () => {},
+  }
+}
+
+// ---------------------------------------------------------------------------
+// lib/gestures replacement
+// ---------------------------------------------------------------------------
+
+// A gesture is a command to the Curator, which reads and writes the doc the engine holds
+// — and the engine is what this tier replaces with a map. So the command is played here
+// against the map, through the Curator's own rules (`gesture_record`, exported from the
+// same Rust `endorse` uses), never a copy of them: a held record that already says the
+// same is left alone, and a rewrite keeps the moment it was made. Asking delivery and the
+// directory to run is the one part with nothing to stand in for here.
+export function fakeGesturesModule() {
+  const docs = fakeDocsModule()
+  return {
+    endorseGesture: async (
+      appKeyHex: string,
+      kind: string,
+      item: unknown,
+      reference: string | null,
+      now: string,
+    ) => {
+      await ensureWasm()
+      const itemJson = JSON.stringify(item)
+      const collection = endorse_collection()
+      const rkey = gesture_rkey(kind, itemJson)
+      const held = fakeDocStore.get(`${collection}/${rkey}`)
+      const record = gesture_record(
+        appKeyHex,
+        kind,
+        itemJson,
+        reference ?? undefined,
+        held ? new TextDecoder().decode(held) : undefined,
+        now,
+      )
+      if (record === undefined) return false
+      await docs.putRecord(collection, rkey, new TextEncoder().encode(record))
+      return true
+    },
+    withdrawGesture: async (appKeyHex: string, kind: string, item: unknown) => {
+      void appKeyHex
+      await ensureWasm()
+      const collection = endorse_collection()
+      await docs.deleteRecord(
+        collection,
+        gesture_rkey(kind, JSON.stringify(item)),
+      )
+    },
   }
 }

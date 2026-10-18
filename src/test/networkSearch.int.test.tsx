@@ -13,6 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 
 import { cleanup } from '@testing-library/react'
 import { directory_collection } from '../../crates/pin-core/pkg/pin_core.js'

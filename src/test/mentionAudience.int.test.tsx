@@ -12,6 +12,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 // Reachable through the graph, and neither a member of anything below.
 vi.mock('../core/network', () => ({
   buildReachablePeople: async () => [

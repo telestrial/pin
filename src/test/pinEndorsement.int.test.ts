@@ -28,6 +28,9 @@ vi.mock('../lib/channelLocatorNative', async () =>
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 
 import {
   endorsement_verify,

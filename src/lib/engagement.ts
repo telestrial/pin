@@ -24,17 +24,10 @@ import {
   endorse_collection,
   endorse_comment_rkey,
   endorse_rkey,
-  sign_comment_endorsement,
-  sign_endorsement,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
-import {
-  deleteRecord,
-  getRecord,
-  listRecords,
-  openDocs,
-  putRecord,
-} from './docs'
+import { getRecord, listRecords, openDocs } from './docs'
+import { endorseGesture, withdrawGesture } from './gestures'
 import { rememberWithdrawn } from './withdrawn'
 
 /** The gestures that produce an endorsement.
@@ -124,24 +117,12 @@ export async function endorsementRkey(
   return endorse_rkey(kind, item.channelID, item.publishedAt, item.attachment)
 }
 
-/** Sign and store one endorsement.
+/** Make one endorsement: a command to the Curator, which signs and writes the record and
+ *  asks delivery and the directory to run now. Answers whether a record was written.
  *
- *  Skips the write when the record already says exactly this, so re-making a gesture
- *  doesn't churn the doc or wake every instance syncing it. The comparison is on the parts
- *  that carry meaning rather than on the whole record.
- *
- *  AN ENDORSEMENT KEEPS THE MOMENT IT WAS MADE. When a record already exists, its
- *  `createdAt` is reused rather than restamped, and only a genuinely new one takes `now`.
- *  Two consequences, both wanted: a rewrite that only changed the reference produces the
- *  IDENTICAL signature — ed25519 is deterministic and the reference sits outside the
- *  signed bytes — so a catch-up can fill in a reference it didn't know at first without
- *  re-signing anything. And a rewrite that followed the author's edit re-signs, correctly,
- *  while still saying the endorsement was made when it was made rather than when we
- *  noticed the edit.
- *
- *  Restamping instead would also make a retraction's recency guard meaningless: a
- *  withdrawal is honoured only if it is newer than the endorsement it withdraws, and an
- *  endorsement whose time crept forward on every pass could outrun one. */
+ *  The rules are the Curator's (`pin_curator::gesture::endorse`): nothing is written when
+ *  the held record already says the same, and a rewrite keeps the moment the endorsement
+ *  was made rather than restamping it. */
 export async function writeEndorsement(
   appKeyHex: string,
   kind: EndorsementKind,
@@ -149,39 +130,8 @@ export async function writeEndorsement(
   referenceAuthor: ReferenceAuthor,
   now = new Date().toISOString(),
 ): Promise<boolean> {
-  await ensureWasm()
   await openDocs(appKeyHex)
-  const coll = await collection()
-  const rkey = await endorsementRkey(kind, item)
-
-  const held = decodeHeld(await getRecord(coll, rkey))
-  if (held && !differs(held, item, referenceAuthor)) return false
-
-  const madeAt = typeof held?.createdAt === 'string' ? held.createdAt : now
-  const record = item.comment
-    ? // No reference at any tier: a SubjectRef describes a post, and a comment's subject is
-      // derived from neither its author's channel nor its timestamp, so coordinates here
-      // would fail the record's own self-check.
-      sign_comment_endorsement(
-        appKeyHex,
-        kind,
-        item.comment.actor,
-        item.comment.createdAt,
-        item.contentHash ?? '',
-        madeAt,
-      )
-    : sign_endorsement(
-        appKeyHex,
-        kind,
-        item.channelID,
-        item.publishedAt,
-        item.contentHash ?? '',
-        referenceAuthor ?? undefined,
-        item.attachment,
-        madeAt,
-      )
-  await putRecord(coll, rkey, new TextEncoder().encode(record))
-  return true
+  return endorseGesture(appKeyHex, kind, item, referenceAuthor, now)
 }
 
 /** When this identity's own endorsement of an item was made, or null when it holds none.
@@ -217,25 +167,6 @@ function decodeHeld(
   }
 }
 
-/** Whether a stored record disagrees with what we would write now. */
-function differs(
-  // biome-ignore lint/suspicious/noExplicitAny: as above
-  held: any,
-  item: EndorsedItem,
-  referenceAuthor: ReferenceAuthor,
-): boolean {
-  if (held.version !== (item.contentHash ?? '')) return true
-  if ((held.ref?.didDht ?? null) !== referenceAuthor) return true
-  // Only meaningful when there IS a reference to compare. Checking it unconditionally
-  // would report a difference forever for a hash-only attachment endorsement — no ref
-  // to carry the field, an attachment to compare it against — and every catch-up would
-  // rewrite the record and wake every instance syncing the doc.
-  if (referenceAuthor !== null) {
-    return (held.ref?.attachment ?? undefined) !== item.attachment
-  }
-  return false
-}
-
 /** Withdraw one endorsement, remembering it either way.
  *
  *  Remembered rather than re-derived for the reason a pin's release is: two devices share
@@ -255,7 +186,7 @@ export async function deleteEndorsement(
   // back. `lib/withdrawn` decides when it has nothing left to protect.
   rememberWithdrawn(coll, rkey)
   await openDocs(appKeyHex)
-  await deleteRecord(coll, rkey)
+  await withdrawGesture(appKeyHex, kind, item)
 }
 
 /** Catch up: record every endorsement that should exist and doesn't yet.

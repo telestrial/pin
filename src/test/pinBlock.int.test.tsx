@@ -11,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 
 import type { ChannelManifest } from '../core/types'
 import { usePinDocsMirror } from '../lib/hooks/usePinDocsMirror'

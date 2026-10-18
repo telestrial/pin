@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 const calls = vi.hoisted(() => ({
   set: [] as { list: string; id: string; on: boolean }[],
 }))

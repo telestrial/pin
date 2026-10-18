@@ -15,6 +15,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
 
 // The channel round-trip, so a hero card's manifest can be put in the doc cache and NOT
 // on the network — which is what tells the two rungs apart.
