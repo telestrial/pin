@@ -1,0 +1,164 @@
+//! Doc event streams read without pause, so the doc never waits on a loop.
+//!
+//! iroh-docs hands every write's event to each subscriber and waits for each to take it,
+//! and the store's one worker serves every doc this identity holds. A subscription that is
+//! alive but unread therefore stops every read and write once its buffers fill — about 320
+//! events (see `testnet::probe`). A loop that reads its stream only while idle leaves it
+//! unread for as long as its pass runs, which is seconds when the pass publishes or crawls,
+//! and a sync burst at boot fills it in that time.
+//!
+//! So a stream is handed to a [`Drain`], whose pump reads every stream it holds as fast as
+//! events come and queues them, unbounded, for the loop to take when it is ready. The pump
+//! is a future polled beside the loop in the same task, never spawned: it stops when the
+//! loop is aborted, which a spawned reader would outlive while holding the store open, and
+//! it needs no `Send`, which a browser's futures are not.
+
+use std::future::Future;
+
+use n0_future::{boxed::BoxStream, StreamExt as _};
+
+/// Where streams are handed to be drained. Cheap to clone; streams can be added at any time,
+/// including while the pump is running.
+pub(crate) struct Drain<T> {
+    add: async_channel::Sender<BoxStream<T>>,
+}
+
+impl<T> Clone for Drain<T> {
+    fn clone(&self) -> Self {
+        Self {
+            add: self.add.clone(),
+        }
+    }
+}
+
+impl<T> Drain<T> {
+    /// Hand over a stream to be read from now on.
+    pub(crate) fn add(&self, stream: BoxStream<T>) {
+        // Unbounded, so this never waits; it fails only once the pump has gone, and then
+        // there is nobody to read the stream for anyway.
+        let _ = self.add.try_send(stream);
+    }
+}
+
+/// A drain, the pump that must be polled for it to read anything, and the queue its events
+/// land in. Poll the pump beside whatever reads the queue — `n0_future::future::race` with
+/// the loop — for as long as the streams should be read. It never finishes.
+pub(crate) fn drain<T: 'static>() -> (
+    Drain<T>,
+    impl Future<Output = ()>,
+    async_channel::Receiver<T>,
+) {
+    let (add, adds) = async_channel::unbounded::<BoxStream<T>>();
+    let (tell, told) = async_channel::unbounded::<T>();
+    let pump = async move {
+        let mut streams: n0_future::MergeUnbounded<BoxStream<T>> = n0_future::MergeUnbounded::new();
+        // Whether `streams` holds any that have not ended. A merge with none answers `None`
+        // at once, so racing it while empty would spin.
+        let mut live = false;
+        loop {
+            if !live {
+                match adds.recv().await {
+                    Ok(stream) => {
+                        streams.push(stream);
+                        live = true;
+                    }
+                    // Nothing can be added any more, and nothing is left to read.
+                    Err(_) => std::future::pending::<()>().await,
+                }
+                continue;
+            }
+            enum Step<S, T> {
+                Added(Option<S>),
+                Read(Option<T>),
+            }
+            let step =
+                n0_future::future::race(async { Step::Added(adds.recv().await.ok()) }, async {
+                    Step::Read(streams.next().await)
+                })
+                .await;
+            match step {
+                Step::Added(Some(stream)) => streams.push(stream),
+                // No more will be added; read what is held to its end.
+                Step::Added(None) => {
+                    while let Some(event) = streams.next().await {
+                        let _ = tell.try_send(event);
+                    }
+                    std::future::pending::<()>().await
+                }
+                // Unbounded, so this never waits; a queue nobody reads any more is dropped.
+                Step::Read(Some(event)) => {
+                    let _ = tell.try_send(event);
+                }
+                Step::Read(None) => live = false,
+            }
+        }
+    };
+    (Drain { add }, pump, told)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::testnet::{Identity, World};
+
+    /// The wedge's own reproduction with the stream drained: the same writes that stop the
+    /// doc behind an unread subscription go through, and a read after them answers, though
+    /// nothing takes from the queue until the end.
+    #[tokio::test]
+    async fn a_drained_subscription_never_stops_the_doc() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let (drain, pump, queue) = super::drain();
+        drain.add(Box::pin(me.doc.subscribe().await.expect("subscribe")));
+
+        // A regression panics here naming the write, and the run then hangs in teardown: a
+        // store whose worker has stuck does not shut down behind it.
+        let writes = async {
+            for i in 0..1_000 {
+                let rkey = format!("r{i};");
+                let write = crate::write_record(&me.doc, me.author_id, "probe", &rkey, vec![1]);
+                tokio::time::timeout(Duration::from_secs(2), write)
+                    .await
+                    .unwrap_or_else(|_| panic!("the doc stopped answering at write {i}"))
+                    .expect("write");
+            }
+            crate::read_record(&me.doc, &me.blobs, me.author_id, "probe", "r0;")
+                .await
+                .expect("read")
+        };
+        let read = n0_future::future::race(
+            async {
+                pump.await;
+                None
+            },
+            async { Some(writes.await) },
+        )
+        .await
+        .expect("the pump never finishes");
+
+        assert_eq!(read.as_deref(), Some(&[1u8][..]));
+        assert!(queue.len() >= 1_000, "every write's event was queued");
+    }
+
+    /// A stream added while the pump is already running is read too — how channel sync hands
+    /// over each channel it starts watching.
+    #[tokio::test]
+    async fn a_stream_added_later_is_read() {
+        let (drain, pump, queue) = super::drain::<u8>();
+        let later = drain.clone();
+        n0_future::future::race(pump, async move {
+            drain.add(Box::pin(n0_future::stream::iter([1u8, 2])));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            later.add(Box::pin(n0_future::stream::iter([3u8])));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        })
+        .await;
+        let mut got = Vec::new();
+        while let Ok(v) = queue.try_recv() {
+            got.push(v);
+        }
+        got.sort();
+        assert_eq!(got, vec![1, 2, 3]);
+    }
+}

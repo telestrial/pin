@@ -23,6 +23,9 @@ iroh-blobs = { version = "0.103", default-features = false }
 # Sleeping and spawning, on both targets. Already in the tree via iroh; it cfg-splits
 # tokio against a browser timer so the cadence doesn't have to be written twice.
 n0-future = "0.3"
+# Already in the tree via iroh; the unbounded queue a drain reads doc events into, so the
+# doc never waits on a loop that is busy.
+async-channel = "2"
 # A channel's round-trip, which is what a pull pass performs.
 pin-channel = { path = "../pin-channel" }
 pin-manifest = { path = "../pin-manifest" }
