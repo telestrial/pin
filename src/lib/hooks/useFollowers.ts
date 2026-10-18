@@ -37,7 +37,12 @@ import {
 } from '../channelTallies'
 import { followerEdges } from '../directories'
 import { getRecord, openDocs, subscribeDocChanges } from '../docs'
-import { showsUncounted, showsWithdrawn } from './useEngagement'
+import {
+  showsUncounted,
+  showsWithdrawn,
+  type Tracked,
+  track,
+} from './useEngagement'
 
 /** How many follow a private channel this identity is not a member of: the count its
  *  author publishes in the head of its tallies, readable with K. Null while unread, or when
@@ -222,13 +227,19 @@ export function useChannelFollowers(channelID: string): string[] | null {
  *
  *  Shared by a channel page and a profile, which differ only in where the tally is read:
  *  `read` answers it, and `readKey` names what `read` depends on so a change re-reads.
- *  Adjusted for this viewer's own follow of the subject by the like row's rules, from the
- *  follow record the Curator signed for it. */
+ *  Adjusted for this viewer's own follow of the subject by the like row's rules — and
+ *  ALWAYS INSTANT FOR YOU (John, 2026-10-18): `following` is what this identity's settings
+ *  say, which moves on the press, where the follow record the Curator signs from it lands a
+ *  pass later. `null` when settings cannot say (a private channel's follow is derived from
+ *  membership, never a settings edge), and then the record alone decides. A change in it
+ *  reads again and warms the tally, so the author's refold reaches this page whether or not
+ *  the channel is still read. */
 function useFollowTallyCount(
   subject: string,
   read: () => Promise<PersonTally | null>,
   readKey: string,
   scan: number | null,
+  following: boolean | null,
   warm?: () => void,
 ): number | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -243,8 +254,12 @@ function useFollowTallyCount(
   readRef.current = read
   const warmRef = useRef(warm)
   warmRef.current = warm
+  const followingRef = useRef(following)
+  followingRef.current = following
+  const tracked = useRef<Tracked>({ lastHeld: null, gone: null })
   const key = `${subject}|${readKey}`
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a press of your own reads again and warms the tally
   useEffect(() => {
     if (!storedKeyHex || !subject) return
     let cancelled = false
@@ -269,12 +284,26 @@ function useFollowTallyCount(
       } catch {
         // An unreadable record of our own is no record, which adjusts nothing.
       }
+      const now = new Date().toISOString()
+      // The press, ahead of the record that follows it: following with no record yet is a
+      // follow made now; not following with one still held is one taken back now.
+      if (followingRef.current === true && heldAt === null) heldAt = now
+      if (followingRef.current === false && heldAt !== null) {
+        track(tracked.current, heldAt, now)
+        heldAt = null
+      }
       const follow = aggregate.kinds?.follow
       setTally({
         key,
         count: follow?.count ?? 0,
         added: showsUncounted(heldAt, aggregate.updatedAt),
-        removed: showsWithdrawn(myDid, heldAt, follow?.sampleActors),
+        removed: showsWithdrawn(
+          myDid,
+          heldAt,
+          follow?.sampleActors,
+          track(tracked.current, heldAt, now),
+          aggregate.updatedAt,
+        ),
       })
     }
 
@@ -305,7 +334,7 @@ function useFollowTallyCount(
       cancelled = true
       unsub()
     }
-  }, [storedKeyHex, myDid, subject, key])
+  }, [storedKeyHex, myDid, subject, key, following])
 
   const held = tally?.key === key ? tally : null
   if (scan === null && !held) return null
@@ -324,12 +353,17 @@ export function useChannelFollowerCount(
   scan: number | null,
 ): number | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
+  // Only public channels reach here, and a public follow is a settings edge.
+  const following = useAuthStore((s) =>
+    s.follows.some((f) => f.channelID === channelID),
+  )
   return useFollowTallyCount(
     channelID,
     async () =>
       storedKeyHex ? readChannelTally(storedKeyHex, channelID) : null,
     `channel:${browsing}:${channelKey ?? ''}`,
     scan,
+    following,
     browsing && channelKey && storedKeyHex
       ? () =>
           void warmChannelTallies(storedKeyHex, channelID, channelKey, author)
@@ -346,6 +380,8 @@ export function usePersonFollowerCount(
 ): number | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const self = useAuthStore((s) => s.myDidDht) === didDht
+  // Nobody follows themselves; anybody else is a settings edge or not.
+  const follows = useAuthStore((s) => s.handleFollows.includes(didDht))
   return useFollowTallyCount(
     didDht,
     async () => {
@@ -361,5 +397,6 @@ export function usePersonFollowerCount(
     },
     self ? 'self' : JSON.stringify(published ?? null),
     scan,
+    self ? null : follows,
   )
 }
