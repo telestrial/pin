@@ -7,7 +7,7 @@
 // implementation (`pin_curator::gesture`) behind both.
 
 import {
-  ask_delivery_and_directory,
+  ask_after_own_act,
   comment_collection,
   comment_command,
   endorse_collection,
@@ -62,14 +62,14 @@ export async function withdrawGesture(
   return withdraw_gesture(appKeyHex, kind, itemJson)
 }
 
-/** Ask delivery and the directory to run now, after a gesture's record was deleted some way
- *  other than `withdrawGesture` — as the withdrawal ledger retries one. */
-export async function askDeliveryAndDirectory(): Promise<void> {
+/** Ask delivery, the directory and the fold to run now, after an own act's record was
+ *  deleted some way other than through its command — as the withdrawal ledger retries one. */
+export async function askAfterOwnAct(): Promise<void> {
   if (inTauri()) {
-    return call<void>('curator_ask_delivery_and_directory', {})
+    return call<void>('curator_ask_after_own_act', {})
   }
   await ensureWasm()
-  ask_delivery_and_directory()
+  ask_after_own_act()
 }
 
 /** Whether records in `collection` are this identity's own acts — gestures or comments —

@@ -305,13 +305,15 @@ pub async fn withdraw_gesture(
         })
 }
 
-/// Ask the identity and deliver loops to run now — after a gesture's record was deleted some
-/// way other than `withdraw_gesture`, as the web's withdrawal ledger retries one.
+/// Ask the deliver, identity and engagement loops to run now — after an own act's record was
+/// deleted some way other than through its command, as the web's withdrawal ledger retries
+/// one.
 #[wasm_bindgen]
-pub fn ask_delivery_and_directory() -> Result<(), JsValue> {
+pub fn ask_after_own_act() -> Result<(), JsValue> {
     let eng = engine()?;
     eng.asks.deliver();
     eng.asks.publish_directory();
+    eng.asks.engage();
     Ok(())
 }
 

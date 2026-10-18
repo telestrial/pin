@@ -34,10 +34,10 @@ vi.mock('../lib/docs', () => ({
   },
 }))
 
-// A gesture's delete retried here has to ask the Curator for its delivery and the
-// directory, which no longer wake on this identity's own deletes.
+// A gesture's delete retried here has to ask the Curator for its delivery, the directory and
+// the fold, which no longer wake on this identity's own deletes.
 vi.mock('../lib/gestures', () => ({
-  askDeliveryAndDirectory: async () => {
+  askAfterOwnAct: async () => {
     asked.count += 1
   },
   isOwnActCollection: async (collection: string) =>

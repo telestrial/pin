@@ -569,7 +569,7 @@ export function fakeGesturesModule() {
       await docs.putRecord(collection, rkey, new TextEncoder().encode(record))
       return true
     },
-    askDeliveryAndDirectory: async () => {},
+    askAfterOwnAct: async () => {},
     commentCommand: async (appKeyHex: string, draft: unknown, now: string) => {
       await ensureWasm()
       const plan = JSON.parse(

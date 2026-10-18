@@ -726,15 +726,15 @@ pub async fn curator_endorse(
         .inspect_err(|e| log::warn!("curator gesture: {kind}: {e}"))
 }
 
-/// Ask the identity and deliver loops to run now — after a gesture's record was deleted some
-/// way other than `curator_withdraw`, as the web's withdrawal ledger retries one.
+/// Ask the deliver, identity and engagement loops to run now — after an own act's record was
+/// deleted some way other than through its command, as the web's withdrawal ledger retries
+/// one.
 #[tauri::command]
-pub fn curator_ask_delivery_and_directory(
-    state: tauri::State<'_, CuratorState>,
-) -> Result<(), String> {
+pub fn curator_ask_after_own_act(state: tauri::State<'_, CuratorState>) -> Result<(), String> {
     let engine = current_engine(&state)?;
     engine.asks.deliver();
     engine.asks.publish_directory();
+    engine.asks.engage();
     Ok(())
 }
 

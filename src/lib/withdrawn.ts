@@ -20,7 +20,7 @@
 // resurrected by exactly the mechanism it exists to survive.
 
 import { deleteRecord, getRecord } from './docs'
-import { askDeliveryAndDirectory, isOwnActCollection } from './gestures'
+import { askAfterOwnAct, isOwnActCollection } from './gestures'
 import { inTauri } from './openExternal'
 
 const KEY = 'pin:withdrawn'
@@ -121,10 +121,10 @@ export async function settleWithdrawals(): Promise<number> {
     }
   }
   // A gesture's or comment's delete made here, rather than through the Curator's withdraw,
-  // has to ask for its delivery and the directory: neither wakes on this identity's own
-  // deletes.
+  // has to ask for its delivery, the directory and the fold: none of them wakes on this
+  // identity's own deletes.
   if (acts > 0) {
-    await askDeliveryAndDirectory().catch((e) =>
+    await askAfterOwnAct().catch((e) =>
       console.warn('withdrawals retried; asking the Curator failed:', e),
     )
   }
