@@ -93,6 +93,7 @@ mod receipts;
 mod rendezvous;
 mod repack;
 pub mod seen;
+mod settings;
 mod snapshot;
 mod testnet;
 pub use channeldoc::{
@@ -136,6 +137,7 @@ pub use repack::{
     aggregate_slabs, pick_batch, repack_once, rewrite_manifest, run_repack_loop, Move, ObjectSlabs,
     RepackContext, RepackOutcome, ScopeRef, SlabAggregate, SlabObject, SlabPiece, Source,
 };
+pub use settings::{settings_value, write_settings};
 pub use snapshot::{run_snapshot_loop, snapshot_once, SnapshotContext, SnapshotOutcome};
 
 /// The collection holding cached manifests of channels the user subscribes to. Keyed
