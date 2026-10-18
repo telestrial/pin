@@ -534,6 +534,23 @@ pub const MUTE_CHANNEL_COLLECTION: &str = "mute-channel";
 pub const BLOCK_MARK_COLLECTION: &str = "block-mark";
 pub const BLOCK_MARK_RKEY: &str = "self";
 
+/// Subjects whose records moved and whose tally has not yet been folded and published, one
+/// record per subject, written before the move and deleted once the fold has landed. The
+/// doc's own record of work outstanding, so another instance of this identity can finish
+/// what one that died left half done.
+pub const FOLD_DUE_COLLECTION: &str = "fold-due";
+
+/// A subject's key in `fold-due/`. Terminated, because a channelID subject is shorter than
+/// a post's and the doc prunes by key prefix.
+pub fn fold_due_rkey(subject: &str) -> String {
+    format!("{subject};")
+}
+
+/// The subject a `fold-due/` key names.
+pub fn parse_fold_due_rkey(rkey: &str) -> Option<&str> {
+    rkey.strip_suffix(';').filter(|s| !s.is_empty())
+}
+
 /// Where this identity's own follow tally lives in its main doc — the count of people who
 /// follow it as a PERSON, one record.
 ///
@@ -1266,6 +1283,7 @@ mod tests {
         add(PUBLISHED_COLLECTION, "directory".into());
         add(PUBLISHED_COLLECTION, "comments".into());
         for s in &subjects {
+            add(FOLD_DUE_COLLECTION, fold_due_rkey(s));
             for kind in kinds {
                 add(ENDORSE_COLLECTION, endorse_rkey(kind, s));
                 add(DELIVER_COLLECTION, endorse_rkey(kind, s));
