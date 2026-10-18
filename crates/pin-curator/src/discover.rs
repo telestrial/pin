@@ -357,14 +357,17 @@ pub struct Candidate {
 /// Unreachable from the seeds. Held records reached some other way — a portal, a knock —
 /// have no distance from the graph, and sorting them ahead of it would let an arbitrary
 /// stranger's follows outrank the people you actually follow.
-const UNREACHED: u32 = u32::MAX;
+pub(crate) const UNREACHED: u32 = u32::MAX;
 
 /// How far each held identity sits from this identity's own graph.
 ///
 /// A breadth-first walk over held records only: no network, no fetching, and it terminates
 /// on what is in hand. Anything held but not reachable from the seeds keeps `UNREACHED`,
 /// which is a real answer rather than a missing one.
-fn distances(r0: &BTreeSet<String>, held: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, u32> {
+pub(crate) fn distances(
+    r0: &BTreeSet<String>,
+    held: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, u32> {
     let mut dist: BTreeMap<String, u32> = BTreeMap::new();
     let mut queue: VecDeque<String> = VecDeque::new();
 

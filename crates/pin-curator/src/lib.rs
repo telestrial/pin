@@ -89,6 +89,7 @@ mod mentions;
 pub mod moderation;
 pub mod net;
 mod own_manifest;
+pub mod people;
 mod reading;
 mod receipts;
 mod rendezvous;
