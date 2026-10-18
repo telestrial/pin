@@ -138,6 +138,7 @@ pub fn run() {
             curator::curator_withdraw,
             curator::curator_comment,
             curator::curator_withdraw_comment,
+            curator::curator_write_settings,
             curator::curator_ask_delivery_and_directory,
             curator::docs_list_records,
             curator::docs_list_all,

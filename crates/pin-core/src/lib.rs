@@ -348,6 +348,19 @@ pub async fn withdraw_comment_command(
         })
 }
 
+/// Write this identity's settings, sealed under its settings key, and ask the directory and
+/// the engagement pass to run now.
+#[wasm_bindgen]
+pub async fn settings_command(app_key_hex: String, settings_json: String) -> Result<(), JsValue> {
+    let ctx = gesture_ctx(&app_key_hex)?;
+    pin_curator::write_settings(&ctx, &settings_json)
+        .await
+        .map_err(|e| {
+            log::warn!("curator settings: {e}");
+            je(e)
+        })
+}
+
 /// What writing a comment writes, in order, and its id, as JSON —
 /// `{commentID, writes: [{collection, rkey, value}]}` with each value the exact text to
 /// store. The command's own plan apart from any doc, for the integration tier's map.
