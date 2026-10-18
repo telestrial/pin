@@ -130,8 +130,8 @@ export function useActionRunner() {
             setPhase: (phase, progress) =>
               store.setPhase(action.id, phase, progress),
             setProgress: (progress) => store.setProgress(action.id, progress),
-            checkpoint: (carried) =>
-              store.checkpointComment(action.id, carried),
+            checkpoint: (carried, body) =>
+              store.checkpointComment(action.id, carried, body),
           }
           return runComment(action, ctx)
         }

@@ -8,6 +8,7 @@ import {
   persistAction,
 } from '../lib/actionQueuePersist'
 import type {
+  CommentBodyObject,
   CommentFacet,
   CommentFileSource,
   UploadedCommentFile,
@@ -157,9 +158,11 @@ export type CommentIntent = {
 }
 
 export type CommentLedger = {
-  // Set once the upload finishes; `carried` is what the record will name.
+  // Set once the upload finishes; `carried` is what the record will name, and `body` the
+  // object its words went up as.
   uploaded?: boolean
   carried?: UploadedCommentFile[]
+  body?: CommentBodyObject | null
 }
 
 export type CommentAction = ActionBase & {
@@ -431,7 +434,11 @@ type ActionQueueState = {
     urls: { avatarURL?: string; coverURL?: string },
   ) => void
   // The same checkpoint for a comment: the files its upload produced.
-  checkpointComment: (id: string, carried: UploadedCommentFile[]) => void
+  checkpointComment: (
+    id: string,
+    carried: UploadedCommentFile[],
+    body: CommentBodyObject | null,
+  ) => void
   markBlockStep: (id: string, step: string) => void
   // The same checkpoint for a channel edit: the images its upload produced.
   checkpointChannelEdit: (
@@ -709,11 +716,11 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       if (updated) persistResumable(updated)
       return { actions }
     }),
-  checkpointComment: (id, carried) =>
+  checkpointComment: (id, carried, body) =>
     set((s) => {
       const actions = s.actions.map((a) =>
         a.id === id && a.kind === 'comment'
-          ? { ...a, ledger: { ...a.ledger, carried, uploaded: true } }
+          ? { ...a, ledger: { ...a.ledger, carried, body, uploaded: true } }
           : a,
       )
       const updated = actions.find((a) => a.id === id)

@@ -122,7 +122,8 @@ async function drainComments() {
       appKeyHex,
       setPhase: () => {},
       setProgress: () => {},
-      checkpoint: (carried) => store.checkpointComment(action.id, carried),
+      checkpoint: (carried, body) =>
+        store.checkpointComment(action.id, carried, body),
     })
   }
 }
@@ -196,6 +197,18 @@ describe('integration: a post’s conversation', () => {
     expect(record.body).toBe('worth saying')
     // Throws on anything that doesn't hold up, so surviving the call IS the assertion.
     expect(() => endorsement_verify(JSON.stringify(record))).not.toThrow()
+    // Its words went up first, as a post's do, and the record names them — so its author is
+    // pin #1 from the start, with a mark to give the object back once it is withdrawn.
+    const client = useAuthStore.getState().client
+    if (!client) throw new Error('no client')
+    expect(
+      new TextDecoder().decode(await client.downloadItem(record.bodyURL)),
+    ).toBe('worth saying')
+    const mark = docStore.get(`comment-object/${rkeys[0]}`)
+    expect(mark).toBeTruthy()
+    expect(record.bodyURL).toContain(
+      JSON.parse(new TextDecoder().decode(mark as Uint8Array)).id,
+    )
   })
 
   it('carries a picked file into the record and onto Sia', async () => {

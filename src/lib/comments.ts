@@ -137,26 +137,47 @@ export async function uploadCommentFiles(
   sources: CommentFileSource[],
   onProgress?: () => void,
 ): Promise<UploadedCommentFile[]> {
-  if (sources.length === 0) return []
+  return (await uploadComment(client, '', sources, onProgress)).files
+}
+
+/** The Sia object a comment's words were uploaded as. */
+export type CommentBodyObject = { id: string; url: string }
+
+/** Upload a comment's words and files before its record, the way a post's are, in one
+ *  packed upload so they share slabs. The words' object is what makes the comment pinnable,
+ *  with its author as pin #1; none for a comment with no words. */
+export async function uploadComment(
+  client: SiaClient,
+  body: string,
+  sources: CommentFileSource[],
+  onProgress?: () => void,
+): Promise<{ body: CommentBodyObject | null; files: UploadedCommentFile[] }> {
   const max = await maxCommentAttachments()
   if (sources.length > max) {
     throw new Error(`A comment can carry at most ${max} files`)
   }
+  const words = body ? [new TextEncoder().encode(body)] : []
+  if (words.length === 0 && sources.length === 0)
+    return { body: null, files: [] }
 
-  const uploaded = await client.uploadItemsPacked(
-    sources.map((s) => s.bytes),
+  const all = await client.uploadItemsPacked(
+    [...words, ...sources.map((s) => s.bytes)],
     onProgress,
   )
-  return sources.map((source, i) => ({
-    attachment: {
-      url: uploaded[i].itemURL,
-      mimeType: source.mimeType,
-      filename: source.filename,
-      byteSize: source.bytes.length,
-      contentHash: uploaded[i].contentHash,
-    },
-    objectID: uploaded[i].id,
-  }))
+  const uploaded = all.slice(words.length)
+  return {
+    body: words.length > 0 ? { id: all[0].id, url: all[0].itemURL } : null,
+    files: sources.map((source, i) => ({
+      attachment: {
+        url: uploaded[i].itemURL,
+        mimeType: source.mimeType,
+        filename: source.filename,
+        byteSize: source.bytes.length,
+        contentHash: uploaded[i].contentHash,
+      },
+      objectID: uploaded[i].id,
+    })),
+  }
 }
 
 /** Which channel's key must seal a comment on this channel, or null to publish it as it
@@ -206,6 +227,7 @@ export async function writeComment(
   carried: UploadedCommentFile[] = [],
   facets: CommentFacet[] = [],
   now = new Date().toISOString(),
+  bodyObject: CommentBodyObject | null = null,
 ): Promise<string> {
   await openDocs(appKeyHex)
   // What is said, and what only this screen knows: whose channel the post is on (named on
@@ -227,6 +249,7 @@ export async function writeComment(
       facets,
       sealChannel: await sealChannelFor(item.channelID),
       minted: carried.map((c) => c.objectID).filter((id): id is string => !!id),
+      bodyObject,
     },
     now,
   )

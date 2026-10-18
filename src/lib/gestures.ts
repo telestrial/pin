@@ -97,6 +97,8 @@ export type CommentDraft = {
   sealChannel: string | null
   /** Sia objects this comment uploaded for its files. */
   minted: string[]
+  /** The Sia object its words were uploaded as before the record, as a post's are. */
+  bodyObject?: { id: string; url: string } | null
 }
 
 /** Write a comment through the Curator — its marks and its record, in the Curator's order —
