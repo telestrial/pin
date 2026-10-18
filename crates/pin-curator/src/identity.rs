@@ -1105,9 +1105,11 @@ pub async fn publish_identity_once(
         outcome.follows_unsettled,
     ) = reconcile_follows(ctx, &settings, &now_iso).await;
     // Asked at the write, not after the pass: the follow is held whether or not the rest of
-    // the pass publishes, and delivery no longer wakes on this loop's writes to `endorse`.
+    // the pass publishes, and neither delivery nor the fold wakes on this loop's writes to
+    // `endorse`. The fold counts a follow of this identity's own channel.
     if outcome.follows_written + outcome.follows_withdrawn > 0 {
         ctx.asks.deliver();
+        ctx.asks.engage();
     }
     // Bodies get their objects before the blob that carries them is assembled, so a comment
     // reaches a reader already pinnable rather than becoming so a pass later.

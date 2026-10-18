@@ -2,10 +2,12 @@
 //! command, seen through rather than left for loops to notice.
 //!
 //! Making one writes the signed record into `endorse/`, which is the first durable step and
-//! the one another instance of this identity can finish from, then ASKS the two loops whose
-//! work it is to run now: delivery, which knocks the record to whoever it is about, and the
-//! identity publisher, which puts it in the directory the graph crawls. Withdrawing deletes
-//! the record and asks the same two: delivery knocks the withdrawal, the directory drops it.
+//! the one another instance of this identity can finish from, then ASKS the three loops whose
+//! work it is to run now: delivery, which knocks the record to whoever it is about, the
+//! identity publisher, which puts it in the directory the graph crawls, and the engagement
+//! pass, which folds it when the subject is this identity's own. Withdrawing deletes the
+//! record and asks the same three: delivery knocks the withdrawal, the directory drops it,
+//! the fold counts it out.
 //!
 //! What is left after a crash is readable from the doc, so nothing here needs remembering: a
 //! record with no delivery mark is undelivered, a withdrawn one with a mark still standing
@@ -224,6 +226,7 @@ pub async fn endorse(
     .await?;
     ctx.asks.deliver();
     ctx.asks.publish_directory();
+    ctx.asks.engage();
     Ok(true)
 }
 
@@ -301,6 +304,7 @@ pub async fn withdraw(ctx: &GestureContext, kind: &str, target: &Endorsed) -> Re
     .await?;
     ctx.asks.deliver();
     ctx.asks.publish_directory();
+    ctx.asks.engage();
     Ok(())
 }
 
@@ -493,6 +497,7 @@ pub async fn comment(
     }
     ctx.asks.deliver();
     ctx.asks.publish_directory();
+    ctx.asks.engage();
     Ok(id)
 }
 
@@ -521,6 +526,7 @@ pub async fn withdraw_comment(
     }
     ctx.asks.deliver();
     ctx.asks.publish_directory();
+    ctx.asks.engage();
     Ok(())
 }
 
@@ -580,13 +586,14 @@ mod tests {
         .map(|b| serde_json::from_slice(&b).unwrap())
     }
 
-    /// A like is signed by this identity, verifies, and asks both loops to run.
+    /// A like is signed by this identity, verifies, and asks its three loops to run.
     #[tokio::test]
-    async fn a_like_is_written_signed_and_asks_both_loops() {
+    async fn a_like_is_written_signed_and_asks_its_loops() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         let ctx = ctx(&me);
         let (identity, deliver) = (ctx.asks.identity_asked(), ctx.asks.deliver_asked());
+        let engagement = ctx.asks.engagement_asked();
 
         let wrote = endorse(
             &ctx,
@@ -605,6 +612,7 @@ mod tests {
         assert_eq!(record.subject, post().subject());
         assert_eq!(identity.0.len(), 1, "the directory is asked for");
         assert_eq!(deliver.0.len(), 1, "and delivery");
+        assert_eq!(engagement.0.len(), 1, "and the fold");
     }
 
     /// Repeating a gesture writes nothing and asks nothing; a rewrite keeps when it was made.
@@ -792,7 +800,7 @@ mod tests {
         assert!(comment_writes(&[7u8; 32], &d, "2026-10-18T00:00:01.000Z").is_err());
     }
 
-    /// The command writes the plan and asks both loops; taking it back deletes the record
+    /// The command writes the plan and asks its loops; taking it back deletes the record
     /// and its seal mark and leaves the files mark for the reclaim sweep.
     #[tokio::test]
     async fn a_comment_is_written_and_taken_back_through_the_command() {
@@ -800,6 +808,7 @@ mod tests {
         let me = Identity::new(&world, 1).await;
         let ctx = ctx(&me);
         let (identity, deliver) = (ctx.asks.identity_asked(), ctx.asks.deliver_asked());
+        let engagement = ctx.asks.engagement_asked();
         let d = draft(serde_json::json!({
             "item": { "channelID": "chan", "publishedAt": "t" },
             "body": "a remark",
@@ -809,7 +818,10 @@ mod tests {
         let id = comment(&ctx, &d, "2026-10-18T00:00:01.000Z")
             .await
             .expect("comment");
-        assert_eq!((identity.0.len(), deliver.0.len()), (1, 1));
+        assert_eq!(
+            (identity.0.len(), deliver.0.len(), engagement.0.len()),
+            (1, 1, 1)
+        );
         let rkey = pin_derive::comment_rkey(&d.target.subject(), &id);
         let held = |collection: &'static str| {
             let (me, rkey) = (&me, rkey.clone());
@@ -824,7 +836,11 @@ mod tests {
         assert!(held(pin_derive::COMMENT_SEAL_COLLECTION).await);
         assert!(held(pin_derive::COMMENT_FILES_COLLECTION).await);
 
-        let _ = (identity.0.try_recv(), deliver.0.try_recv());
+        let _ = (
+            identity.0.try_recv(),
+            deliver.0.try_recv(),
+            engagement.0.try_recv(),
+        );
         withdraw_comment(&ctx, &d.target, &id)
             .await
             .expect("withdraw");
@@ -834,12 +850,15 @@ mod tests {
             held(pin_derive::COMMENT_FILES_COLLECTION).await,
             "the files mark outlives the record"
         );
-        assert_eq!((identity.0.len(), deliver.0.len()), (1, 1));
+        assert_eq!(
+            (identity.0.len(), deliver.0.len(), engagement.0.len()),
+            (1, 1, 1)
+        );
     }
 
-    /// Withdrawing deletes the record and asks both loops.
+    /// Withdrawing deletes the record and asks its loops.
     #[tokio::test]
-    async fn a_withdrawal_deletes_and_asks_both_loops() {
+    async fn a_withdrawal_deletes_and_asks_its_loops() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         let ctx = ctx(&me);
@@ -854,10 +873,18 @@ mod tests {
         .await
         .unwrap();
         let (identity, deliver) = (ctx.asks.identity_asked(), ctx.asks.deliver_asked());
-        let _ = (identity.0.try_recv(), deliver.0.try_recv());
+        let engagement = ctx.asks.engagement_asked();
+        let _ = (
+            identity.0.try_recv(),
+            deliver.0.try_recv(),
+            engagement.0.try_recv(),
+        );
 
         withdraw(&ctx, "like", &post()).await.expect("withdraw");
         assert!(held(&me, "like").await.is_none());
-        assert_eq!((identity.0.len(), deliver.0.len()), (1, 1));
+        assert_eq!(
+            (identity.0.len(), deliver.0.len(), engagement.0.len()),
+            (1, 1, 1)
+        );
     }
 }

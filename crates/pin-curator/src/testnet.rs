@@ -785,16 +785,17 @@ mod loops {
         passes.lock().unwrap().len() >= n
     }
 
-    /// A pass that signs a follow asks delivery for it: the record is the loop's own write
-    /// to `endorse`, which delivery no longer wakes on.
+    /// A pass that signs a follow asks delivery and the fold for it: the record is the loop's
+    /// own write to `endorse`, which neither wakes on.
     #[tokio::test]
-    async fn signing_a_follow_asks_for_delivery() {
+    async fn signing_a_follow_asks_for_delivery_and_the_fold() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         let alice = Identity::new(&world, 2).await;
         me.follows(&[alice.did.as_str()]).await;
         let asks = crate::Asks::default();
         let delivery = asks.deliver_asked();
+        let fold = asks.engagement_asked();
         let (doc, blobs, author) = (me.doc.clone(), me.blobs.clone(), me.author_id);
         let follow = pin_derive::endorse_rkey(pin_engagement::KIND_FOLLOW, &alice.did);
 
@@ -818,6 +819,9 @@ mod loops {
             tokio::time::timeout(Duration::from_secs(1), delivery.wait())
                 .await
                 .expect("and asked for its delivery");
+            tokio::time::timeout(Duration::from_secs(1), fold.wait())
+                .await
+                .expect("and for the fold");
         })
         .await;
     }
@@ -1211,31 +1215,41 @@ mod loops {
     async fn a_gesture_wakes_the_fold_rather_than_waiting_out_the_cadence() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
-        let doc = me.doc.clone();
-        let author = me.author_id;
+        let ctx = me.engagement_ctx();
+        let gestures = crate::GestureContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            app_key: me.app_key,
+            asks: ctx.asks.clone(),
+        };
 
-        let reported = driving_engagement(&me, |passes| async move {
+        let reported = driving_engagement_with(ctx, &me, |passes| async move {
             assert!(
                 folds_reach(&passes, 1, Duration::from_secs(5)).await,
                 "the loop folds once before it ever waits",
             );
 
-            // Liking something is a frontend write into this doc. The cadence is ten
-            // minutes away and no knock is coming, so a second pass can only have come
-            // from the stream.
-            crate::write_record(
-                &doc,
-                author,
-                pin_derive::ENDORSE_COLLECTION,
-                "like:abc",
-                b"x".to_vec(),
+            // Liking something is a command. The cadence is ten minutes away and no knock
+            // is coming, so a second pass can only have come from its ask.
+            crate::endorse(
+                &gestures,
+                pin_engagement::KIND_LIKE,
+                &crate::Endorsed::Post {
+                    channel_id: "chan".into(),
+                    published_at: "2026-10-18T00:00:00.000Z".into(),
+                    attachment: None,
+                },
+                "v1",
+                None,
+                "2026-10-18T00:00:01.000Z",
             )
             .await
-            .expect("write endorsement");
+            .expect("like");
 
             assert!(
                 folds_reach(&passes, 2, Duration::from_secs(5)).await,
-                "an endorsement wakes the fold",
+                "a gesture wakes the fold",
             );
         })
         .await;
