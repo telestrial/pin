@@ -97,6 +97,13 @@ export function channel_audit_followers(channel_key: Uint8Array, author: string,
 export function channel_check_followers(channel_id: string, head: number | null | undefined, tallies_json: string, viewer?: string | null): string;
 
 /**
+ * Commit an owned channel's manifest through the Curator: seal it as its author, upload
+ * it, point the locator at it, record the publish state and the blob, reclaim the
+ * generation two back, and ask delivery. Returns `Published` as JSON.
+ */
+export function channel_commit(app_key_hex: string, channel_key: Uint8Array, manifest_json: string): Promise<string>;
+
+/**
  * The namespace ids of every channel doc currently open. Lets the app avoid
  * re-importing one it already holds, and gives the Curate page something to show.
  */
@@ -151,13 +158,6 @@ export function channel_open_follower_count(channel_key: Uint8Array, author: str
  * its tier keeps the profile under the content key. Pure: for a blob already in hand.
  */
 export function channel_open_profile(channel_key: Uint8Array, author: string, blob: string): string | undefined;
-
-/**
- * Seal a manifest as its author, upload it, and publish the pointer. Returns
- * `Published` as JSON — the caller needs the object id to reclaim the generation it
- * superseded, and the blob to record the same bytes in the doc.
- */
-export function channel_publish(app_key_hex: string, channel_key: Uint8Array, manifest_json: string): Promise<string>;
 
 /**
  * Re-sign a channel's current pointer to refresh its TTL, without minting a new object.
@@ -759,6 +759,13 @@ export function pkarr_rejoin_txt(records_json: string, prefix: string): string;
 export function pkarr_resolve(key: string): Promise<string>;
 
 /**
+ * What publishing object `id` at `url` makes of the publish state `prev_json`, and the
+ * generation it frees: `{"state": …, "reclaim": id | null}`. The commit's own rule apart
+ * from any network, for the integration tier's fake.
+ */
+export function publish_state_after(prev_json: string | null | undefined, id: string, url: string): string;
+
+/**
  * The rkey for one channel's publish state — the spelling the keep-alive loop looks
  * under, so the frontend has to write it the same way.
  */
@@ -1161,6 +1168,7 @@ export interface InitOutput {
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_doc_namespaces: () => [number, number, number];
     readonly channel_fetch_conversations: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
@@ -1170,7 +1178,6 @@ export interface InitOutput {
     readonly channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_open_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly channel_open_profile: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-    readonly channel_publish: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_resolve_conversations_url: (a: number, b: number) => any;
@@ -1262,6 +1269,7 @@ export interface InitOutput {
     readonly pkarr_publish: (a: number, b: number, c: number, d: number) => any;
     readonly pkarr_rejoin_txt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pkarr_resolve: (a: number, b: number) => any;
+    readonly publish_state_after: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly published_channel_rkey: (a: number, b: number) => [number, number];
     readonly published_collection: () => [number, number];
     readonly published_settings_rkey: () => [number, number];
