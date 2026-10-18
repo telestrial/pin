@@ -582,6 +582,20 @@ impl Identity {
     }
 }
 
+/// What the engagement loop does when woken without a crawl: take what was knocked when
+/// anything was, otherwise run a pass that reads nobody.
+pub async fn woken(
+    ctx: &crate::EngagementContext<FakeNetwork>,
+    did: &str,
+    at: String,
+) -> Result<crate::EngagementOutcome, String> {
+    if pin_rpc::queued(&ctx.inbox) > 0 {
+        crate::take_knocks(ctx, did, at).await
+    } else {
+        crate::engagement_once(ctx, did, at, false, false).await
+    }
+}
+
 #[cfg(test)]
 mod probe {
     use super::*;
@@ -1680,15 +1694,9 @@ mod visibility {
             &serde_json::to_value(&withdrawal).expect("encode")
         )));
 
-        let folded = crate::engagement_once(
-            &ctx,
-            &john.did,
-            "2026-09-12T00:00:03.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let folded = crate::testnet::woken(&ctx, &john.did, "2026-09-12T00:00:03.000Z".to_string())
+            .await
+            .expect("engagement pass");
 
         assert_eq!(
             (folded.retractions_applied, folded.retractions_ignored),
@@ -1787,15 +1795,9 @@ mod visibility {
             "and turns this one away, which is the thing being counted",
         );
 
-        let folded = crate::engagement_once(
-            &ctx,
-            &john.did,
-            "2026-09-12T00:00:00.000Z".to_string(),
-            true,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let folded = crate::take_knocks(&ctx, &john.did, "2026-09-12T00:00:00.000Z".to_string())
+            .await
+            .expect("engagement pass");
 
         assert_eq!(folded.knocks_refused, 1, "the refusal reaches the outcome");
     }
@@ -1875,6 +1877,10 @@ mod visibility {
         .expect("write the author's own follow");
 
         let ctx = alice.engagement_ctx();
+        // Her own follow is taken in by a pass, as the write to `endorse` wakes one.
+        crate::testnet::woken(&ctx, &alice.did, "2026-09-12T00:00:00.500Z".to_string())
+            .await
+            .expect("engagement pass");
         let bobs = pin_engagement::Endorsement::sign_channel_follow(
             &pin_derive::did_dht_seed(&bob.app_key),
             &alice.did,
@@ -1887,15 +1893,10 @@ mod visibility {
             &serde_json::to_value(&bobs).expect("encode")
         )));
 
-        let folded = crate::engagement_once(
-            &ctx,
-            &alice.did,
-            "2026-09-12T00:00:02.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let folded =
+            crate::testnet::woken(&ctx, &alice.did, "2026-09-12T00:00:02.000Z".to_string())
+                .await
+                .expect("engagement pass");
         assert_eq!(folded.knocked, 1, "bob's follow is hers to count");
 
         let channel_doc = crate::engagement::open_channel_doc(&ctx, &channel_id)
@@ -2044,15 +2045,10 @@ mod visibility {
                 &serde_json::to_value(&record).expect("encode")
             )));
         }
-        let folded = crate::engagement_once(
-            &ctx,
-            &alice.did,
-            "2026-10-05T00:00:02.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let folded =
+            crate::testnet::woken(&ctx, &alice.did, "2026-10-05T00:00:02.000Z".to_string())
+                .await
+                .expect("engagement pass");
         assert_eq!(
             folded.knocked, 2,
             "both are about her channel, so both are held"
@@ -2123,15 +2119,9 @@ mod visibility {
         .expect("remove");
         // A FOLD-ONLY pass, which folds only what moved: a removal moves no record, so it is
         // the changed membership that has to bring the channel's counts round.
-        crate::engagement_once(
-            &ctx,
-            &alice.did,
-            "2026-10-05T00:00:04.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        crate::testnet::woken(&ctx, &alice.did, "2026-10-05T00:00:04.000Z".to_string())
+            .await
+            .expect("engagement pass");
         assert_eq!(
             channel_follows(&alice).await,
             None,
@@ -2168,15 +2158,9 @@ mod visibility {
                 &serde_json::to_value(&record).expect("encode")
             )));
         }
-        crate::engagement_once(
-            &ctx,
-            &alice.did,
-            "2026-10-05T00:00:02.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        crate::testnet::woken(&ctx, &alice.did, "2026-10-05T00:00:02.000Z".to_string())
+            .await
+            .expect("engagement pass");
         assert_eq!(channel_follows(&alice).await, Some(1), "only bob is seated");
         let set = channel_tally(&alice, &pin_crypto::channel_id(&alice.channel_key()))
             .await
@@ -2246,6 +2230,175 @@ mod visibility {
             .ends_with("read back: names another object bbbb"));
     }
 
+    /// A KNOCK IS SEEN THROUGH TO ITS TALLY WITH NO PASS AT ALL, and leaves nothing owed.
+    #[tokio::test]
+    async fn a_knocked_like_is_counted_by_taking_it() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let ctx = john.engagement_ctx();
+
+        let like = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&alice.app_key),
+            pin_engagement::KIND_LIKE,
+            &subject,
+            "version-1",
+            "2026-10-17T00:00:01.000Z",
+            None,
+        )
+        .expect("sign");
+        assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
+            .accept_knock(&pin_rpc::hey_request(&serde_json::to_value(&like).unwrap())));
+        let taken = crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
+            .await
+            .expect("take");
+
+        assert_eq!((taken.knocked, taken.added), (1, 1));
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            Some(1),
+            "the like is in the published tally"
+        );
+        assert!(
+            crate::due::outstanding(&john.doc, &john.blobs, john.author_id)
+                .await
+                .expect("list")
+                .is_empty(),
+            "and nothing is left owed"
+        );
+    }
+
+    /// A FOLD AN INSTANCE LEFT OWED IS FINISHED BY THE NEXT ONE THAT LOOKS.
+    ///
+    /// The record is held and its subject marked, as an instance that died before folding
+    /// would leave them. Nothing is knocked, so only the mark can bring the count up.
+    #[tokio::test]
+    async fn a_fold_left_owed_is_finished_with_nothing_knocked() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let ctx = john.engagement_ctx();
+
+        let like = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&alice.app_key),
+            pin_engagement::KIND_LIKE,
+            &subject,
+            "version-1",
+            "2026-10-17T00:00:01.000Z",
+            None,
+        )
+        .expect("sign");
+        crate::due::mark(
+            &john.doc,
+            john.author_id,
+            &subject,
+            "2026-10-17T00:00:01.500Z",
+            "an instance that died",
+        )
+        .await
+        .expect("mark");
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::ENGAGEMENT_LOG_COLLECTION,
+            &pin_derive::engagement_log_rkey(&subject, pin_engagement::KIND_LIKE, &alice.did),
+            serde_json::to_vec(&like).unwrap(),
+        )
+        .await
+        .expect("hold");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            None
+        );
+
+        crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
+            .await
+            .expect("take");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            Some(1),
+            "the owed fold ran"
+        );
+        assert!(
+            crate::due::outstanding(&john.doc, &john.blobs, john.author_id)
+                .await
+                .expect("list")
+                .is_empty()
+        );
+    }
+
+    /// A MEMBER WHO LEAVES IS TAKEN OUT OF EVERY COUNT IN THE CHANNEL AT ONCE, not only out
+    /// of the follow they withdrew: their like on a post goes with them, though nothing was
+    /// knocked about the post.
+    #[tokio::test]
+    async fn leaving_by_knock_recounts_the_channels_other_subjects() {
+        let world = World::new();
+        let alice = Identity::new(&world, 1).await;
+        let bob = Identity::new(&world, 2).await;
+        alice.publishing_private(serde_json::json!({})).await;
+        seat(&alice, &bob).await;
+        let channel_id = pin_crypto::channel_id(&alice.channel_key());
+        let post = own_post_subject(&alice);
+        let bob_seed = pin_derive::did_dht_seed(&bob.app_key);
+        let ctx = alice.engagement_ctx();
+        let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
+        let knock = |value: serde_json::Value| {
+            assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
+        };
+        crate::testnet::woken(&ctx, &alice.did, "2026-10-05T00:00:00.500Z".into())
+            .await
+            .expect("the pass a start runs");
+
+        knock(serde_json::to_value(follow_of(&alice, &bob, "2026-10-05T00:00:01.000Z")).unwrap());
+        knock(
+            serde_json::to_value(
+                pin_engagement::Endorsement::sign(
+                    &bob_seed,
+                    pin_engagement::KIND_LIKE,
+                    &post,
+                    "version-1",
+                    "2026-10-05T00:00:01.000Z",
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        crate::take_knocks(&ctx, &alice.did, "2026-10-05T00:00:02.000Z".into())
+            .await
+            .expect("take");
+        assert_eq!(
+            channel_count(&alice, &post, pin_engagement::KIND_LIKE).await,
+            Some(1)
+        );
+
+        knock(
+            serde_json::to_value(
+                pin_engagement::Retraction::sign(
+                    &bob_seed,
+                    pin_engagement::KIND_FOLLOW,
+                    &channel_id,
+                    "2026-10-05T00:00:03.000Z",
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let left = crate::take_knocks(&ctx, &alice.did, "2026-10-05T00:00:04.000Z".into())
+            .await
+            .expect("take");
+        assert_eq!(left.members_left, 1);
+        assert_eq!(
+            channel_count(&alice, &post, pin_engagement::KIND_LIKE).await,
+            None,
+            "his like left with him"
+        );
+    }
+
     /// WITHDRAWING A FOLLOW OF A PRIVATE CHANNEL IS LEAVING IT.
     ///
     /// Following and membership are one relation there, so a knocked withdrawal of a held
@@ -2265,7 +2418,7 @@ mod visibility {
         let knock =
             |value: serde_json::Value| assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
         let pass = |at: &'static str| async {
-            crate::engagement_once(&ctx, &alice.did, at.to_string(), false, false)
+            crate::testnet::woken(&ctx, &alice.did, at.to_string())
                 .await
                 .expect("engagement pass")
         };
@@ -2279,6 +2432,8 @@ mod visibility {
                 .collect::<Vec<_>>()
         };
         let bob_seed = pin_derive::did_dht_seed(&bob.app_key);
+        // The pass a start runs, which records the standing membership.
+        pass("2026-10-05T00:00:00.500Z").await;
 
         knock(serde_json::to_value(follow_of(&alice, &bob, "2026-10-05T00:00:01.000Z")).unwrap());
         let post = own_post_subject(&alice);
@@ -2385,7 +2540,7 @@ mod visibility {
             let ctx = &ctx;
             let did = alice.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                crate::testnet::woken(ctx, &did, at.to_string())
                     .await
                     .expect("engagement pass")
             }
@@ -2480,15 +2635,9 @@ mod visibility {
         ] {
             assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
         }
-        let pass = crate::engagement_once(
-            &ctx,
-            &john.did,
-            "2026-09-12T00:00:02.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let pass = crate::testnet::woken(&ctx, &john.did, "2026-09-12T00:00:02.000Z".to_string())
+            .await
+            .expect("engagement pass");
 
         let lines = pass.turned_away.join("\n");
         let actor = &alice.did;
@@ -2536,7 +2685,7 @@ mod visibility {
             let ctx = &ctx;
             let did = john.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                crate::testnet::woken(ctx, &did, at.to_string())
                     .await
                     .expect("engagement pass")
             }
@@ -2706,7 +2855,7 @@ mod visibility {
             let ctx = &ctx;
             let did = john.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                crate::testnet::woken(ctx, &did, at.to_string())
                     .await
                     .expect("engagement pass")
             }
@@ -2899,7 +3048,7 @@ mod visibility {
             let ctx = &ctx;
             let did = john.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                crate::testnet::woken(ctx, &did, at.to_string())
                     .await
                     .expect("engagement pass")
             }
@@ -2937,6 +3086,8 @@ mod visibility {
         .expect("sign comment");
         let comment_key = pin_derive::comment_log_rkey(&subject, &comment.comment_id(), &alice.did);
 
+        // His own pin is taken in by a pass, as the write to `endorse` wakes one.
+        pass("2026-09-12T00:00:00.500Z").await;
         knock(serde_json::to_value(like("version-1", "2026-09-12T00:00:01.000Z")).unwrap());
         knock(serde_json::to_value(&comment).unwrap());
         pass("2026-09-12T00:00:02.000Z").await;
@@ -3091,13 +3242,7 @@ mod visibility {
         }
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            crate::engagement_once(
-                &ctx,
-                &john.did,
-                "2026-09-12T00:00:02.000Z".to_string(),
-                false,
-                false,
-            ),
+            crate::testnet::woken(&ctx, &john.did, "2026-09-12T00:00:02.000Z".to_string()),
         )
         .await
         .expect("the pass finishes rather than waiting on bytes")
@@ -3379,7 +3524,7 @@ mod visibility {
             let ctx = &ctx;
             let did = john.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), false, false)
+                crate::testnet::woken(ctx, &did, at.to_string())
                     .await
                     .expect("engagement pass")
             }
@@ -3580,15 +3725,9 @@ mod visibility {
         ] {
             assert!(handler.accept_knock(&pin_rpc::hey_request(&value)));
         }
-        let pass = crate::engagement_once(
-            &ctx,
-            &john.did,
-            "2026-10-02T00:00:02.000Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let pass = crate::testnet::woken(&ctx, &john.did, "2026-10-02T00:00:02.000Z".to_string())
+            .await
+            .expect("engagement pass");
 
         assert_eq!(
             (pass.knocked, pass.knocks_not_ours),
@@ -3721,9 +3860,12 @@ mod visibility {
             let ctx = &ctx;
             let did = john.did.clone();
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), crawl, false)
-                    .await
-                    .expect("engagement pass")
+                if crawl {
+                    crate::engagement_once(ctx, &did, at.to_string(), true, false).await
+                } else {
+                    crate::testnet::woken(ctx, &did, at.to_string()).await
+                }
+                .expect("engagement pass")
             }
         };
         let listed = || async {

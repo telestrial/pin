@@ -103,7 +103,9 @@ pub use discover::{
     DirectoryTier, DiscoverContext, DiscoverOutcome, MAX_FULL, MAX_RESOLVES_PER_PASS,
     REFRESH_PER_PASS,
 };
-pub use engagement::{engagement_once, run_engagement_loop, EngagementContext, EngagementOutcome};
+pub use engagement::{
+    engagement_once, run_engagement_loop, take_knocks, EngagementContext, EngagementOutcome,
+};
 pub use identity::{
     publish_identity_once, run_identity_loop, IdentityContext, IdentityOutcome,
     DIRECTORY_DOC_VERSION,

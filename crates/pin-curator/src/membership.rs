@@ -1130,15 +1130,9 @@ mod tests {
         let ctx = bob.engagement_ctx();
         let handler = pin_rpc::HeyHandler::new(ctx.inbox.clone());
         assert!(handler.accept_knock(&pin_rpc::hey_request(&invitation_knock(&sealed))));
-        let outcome = crate::engagement_once(
-            &ctx,
-            &bob.did,
-            "2026-10-01T00:00:00.000Z".into(),
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        let outcome = crate::take_knocks(&ctx, &bob.did, "2026-10-01T00:00:00.000Z".into())
+            .await
+            .unwrap();
         assert_eq!(outcome.invitations, 1);
         assert_eq!(
             outcome.rejected + outcome.knocks_rejected,

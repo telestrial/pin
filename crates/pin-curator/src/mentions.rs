@@ -821,11 +821,15 @@ mod tests {
         let pass = |at: &'static str, crawl: bool| {
             let ctx = &ctx;
             let did = john.did.clone();
+            // A knock is taken as it lands; a pointer left waiting is read again by a crawl.
             async move {
-                crate::engagement_once(ctx, &did, at.to_string(), crawl, false)
-                    .await
-                    .expect("engagement pass")
-                    .mentions
+                if crawl {
+                    crate::engagement_once(ctx, &did, at.to_string(), true, false).await
+                } else {
+                    crate::take_knocks(ctx, &did, at.to_string()).await
+                }
+                .expect("engagement pass")
+                .mentions
             }
         };
         let pending = || async {

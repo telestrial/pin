@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_knocked_denial_reaches_the_asker_through_an_engagement_pass() {
+    async fn a_knocked_denial_reaches_the_asker() {
         let world = World::new();
         let author = Identity::new(&world, 1).await;
         let bob = Identity::new(&world, 2).await;
@@ -761,15 +761,9 @@ mod tests {
         let ctx = bob.engagement_ctx();
         assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
             .accept_knock(&pin_rpc::hey_request(&denial_knock(&sealed))));
-        let pass = crate::engagement_once(
-            &ctx,
-            &bob.did,
-            "2026-10-03T00:00:02Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let pass = crate::take_knocks(&ctx, &bob.did, "2026-10-03T00:00:02Z".to_string())
+            .await
+            .expect("engagement pass");
 
         assert_eq!(pass.denials, 1);
         assert_eq!(
@@ -857,7 +851,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_knocked_request_reaches_the_inbox_through_an_engagement_pass() {
+    async fn a_knocked_request_reaches_the_inbox() {
         let world = World::new();
         let author = Identity::new(&world, 1).await;
         let bob = Identity::new(&world, 2).await;
@@ -877,15 +871,9 @@ mod tests {
             pin_rpc::HeyHandler::new(ctx.inbox.clone()).accept_knock(&pin_rpc::hey_request(&knock))
         );
 
-        let pass = crate::engagement_once(
-            &ctx,
-            &author.did,
-            "2026-10-03T00:00:02Z".to_string(),
-            false,
-            false,
-        )
-        .await
-        .expect("engagement pass");
+        let pass = crate::take_knocks(&ctx, &author.did, "2026-10-03T00:00:02Z".to_string())
+            .await
+            .expect("engagement pass");
 
         assert_eq!(pass.requests, 1);
         assert!(inbox(&author, &k, &bob).await.is_some());

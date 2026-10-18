@@ -1162,64 +1162,6 @@ pub async fn engagement_once<N: crate::net::Network>(
         BTreeSet::new()
     };
 
-    // Emptied whatever happens to them. A knock left parked would be re-examined every
-    // pass forever, and the inbox has a ceiling it would eventually reach.
-    //
-    // ONE drain, split by lane. `pin-rpc` never parses a record, so both kinds arrive here
-    // together; two drains over one inbox would mean whichever ran second found the other's
-    // knocks already gone.
-    let (invitation_knocks, knocks): (Vec<_>, Vec<_>) = pin_rpc::drain(&ctx.inbox)
-        .into_iter()
-        .map(|k| k.record)
-        .partition(crate::membership::is_invitation_knock);
-    let (request_knocks, knocks): (Vec<_>, Vec<_>) = knocks
-        .into_iter()
-        .partition(crate::access::is_request_knock);
-    let (denial_knocks, knocks): (Vec<_>, Vec<_>) =
-        knocks.into_iter().partition(crate::access::is_denial_knock);
-    let knocked_denials: Vec<String> = denial_knocks
-        .iter()
-        .filter_map(|r| r["denial"].as_str().map(str::to_string))
-        .collect();
-    outcome.denials += crate::access::take_denials(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        &ctx.app_key,
-        &knocked_denials,
-    )
-    .await;
-    let (mention_knocks, knocks): (Vec<_>, Vec<_>) = knocks
-        .into_iter()
-        .partition(crate::mentions::is_mention_knock);
-    let (comment_knocks, knocks): (Vec<_>, Vec<_>) =
-        knocks.into_iter().partition(crate::comments::is_comment);
-    outcome.requests += crate::access::take_requests(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        &settings,
-        own_did,
-        &request_knocks,
-    )
-    .await;
-    let knocked_boxes: Vec<String> = invitation_knocks
-        .iter()
-        .filter_map(|r| r["invite"].as_str().map(str::to_string))
-        .collect();
-    outcome.invitations += crate::membership::take_invitations(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        &ctx.app_key,
-        &knocked_boxes,
-    )
-    .await;
-    // Taken with the drain, so the refusals reported cover the same window as the knocks
-    // taken. These arrived while the inbox was full and were never parked, so there is
-    // nothing here to process — only to report.
-    outcome.knocks_refused = pin_rpc::take_refused(&ctx.inbox);
-
     // What we found, keyed BY the log's own key rather than by something built to match
     // it. The two agreeing is then a property of the code instead of a thing to remember:
     // when this was a `(subject, actor)` pair it silently disagreed with a log key that
@@ -1370,146 +1312,13 @@ pub async fn engagement_once<N: crate::net::Network>(
         }
     }
 
-    // Then what was knocked through. After the crawl, so a record read from its actor's
-    // own directory this pass is already in `found` and takes precedence.
-    // Records a withdrawal removed, keyed the way the log is, with the subject whose tally
-    // then has to move. Kept rather than acted on twice: the reconcile below walks the same
-    // held list and must not count a second withdrawal for what has already gone.
-    let mut retracted: BTreeMap<String, String> = BTreeMap::new();
-    for knock in knocks {
-        match classify_knock(knock) {
-            Some(Knocked::Endorse(record)) => {
-                let key = log_key(&record);
-                let held_at = held_created_at(ctx, &key).await;
-                match knock_verdict(
-                    &record,
-                    &intake,
-                    found.contains_key(&key),
-                    held_at.as_deref(),
-                ) {
-                    KnockVerdict::Accept => {
-                        found.insert(key, record);
-                        outcome.knocked += 1;
-                    }
-                    KnockVerdict::Rejected => {
-                        outcome.knocks_rejected += 1;
-                        outcome.turned_away.push(turned_away(
-                            "knock",
-                            "rejected",
-                            &record.kind,
-                            &record.subject,
-                            &record.actor,
-                            record.verify().err().map(|e| e.to_string()),
-                        ));
-                    }
-                    KnockVerdict::NotOurs => {
-                        outcome.knocks_not_ours += 1;
-                        outcome.turned_away.push(turned_away(
-                            "knock",
-                            "not ours",
-                            &record.kind,
-                            &record.subject,
-                            &record.actor,
-                            None,
-                        ));
-                    }
-                    KnockVerdict::Stale => outcome.stale_knocks += 1,
-                }
-            }
-            Some(Knocked::Retract(record)) => {
-                let key = retraction_log_key(&record);
-                let held_at = held_created_at(ctx, &key).await;
-                match retraction_verdict(
-                    &record,
-                    &intake,
-                    found.contains_key(&key),
-                    held_at.as_deref(),
-                ) {
-                    RetractionVerdict::Accept => {
-                        // A failed delete leaves the record held and the count high, and
-                        // there is nothing here to retry with: the sender's mark went when
-                        // the knock landed. The crawl is the backstop where there is one,
-                        // and out of graph there isn't — so it is counted as ignored rather
-                        // than applied, which is at least an honest number.
-                        if crate::receipts::release(
-                            &ctx.doc,
-                            ctx.author_id,
-                            pin_derive::ENGAGEMENT_LOG_COLLECTION,
-                            &key,
-                        )
-                        .await
-                        .is_ok()
-                        {
-                            retracted.insert(key, record.subject.clone());
-                            outcome.retractions_applied += 1;
-                            if leaves_members_channel(&record, &settings) {
-                                match crate::members::remove(
-                                    &ctx.doc,
-                                    &ctx.blobs,
-                                    ctx.author_id,
-                                    &record.subject,
-                                    &record.actor,
-                                    &now_iso,
-                                )
-                                .await
-                                {
-                                    Ok(removed) => outcome.members_left += removed.min(1),
-                                    Err(e) => outcome.problems.push(problem(
-                                        &record.subject,
-                                        "remove a member who left",
-                                        &e,
-                                    )),
-                                }
-                            }
-                        } else {
-                            outcome.retractions_ignored += 1;
-                        }
-                    }
-                    RetractionVerdict::Rejected => {
-                        outcome.retractions_rejected += 1;
-                        outcome.turned_away.push(turned_away(
-                            "withdrawal",
-                            "rejected",
-                            &record.kind,
-                            &record.subject,
-                            &record.actor,
-                            record.verify().err().map(|e| e.to_string()),
-                        ));
-                    }
-                    RetractionVerdict::NotOurs => {
-                        outcome.retractions_not_ours += 1;
-                        outcome.turned_away.push(turned_away(
-                            "withdrawal",
-                            "not ours",
-                            &record.kind,
-                            &record.subject,
-                            &record.actor,
-                            None,
-                        ));
-                    }
-                    RetractionVerdict::Nothing | RetractionVerdict::Stale => {
-                        outcome.retractions_ignored += 1
-                    }
-                }
-            }
-            // A payload that is neither. Counted with the knocks because that is what it
-            // arrived as, and there is no telling which of the two it was trying to be.
-            None => {
-                outcome.knocks_rejected += 1;
-                outcome
-                    .turned_away
-                    .push("knock rejected: neither an endorsement nor a withdrawal".to_string());
-            }
-        }
-    }
-
     // The comment lane's half of the same drain. Its own collection and its own addresses,
     // so nothing above and nothing below touches what it writes.
     let (comments, commented_on, comments_reached) = crate::comments::take_in(
         ctx,
         own_did,
         &intake,
-        comment_knocks,
+        Vec::new(),
         &comments_at,
         &blocked,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
@@ -1534,14 +1343,8 @@ pub async fn engagement_once<N: crate::net::Network>(
     let mut touched: BTreeSet<String> = BTreeSet::new();
     // A subject somebody commented on is a subject whose published counts moved.
     touched.extend(commented_on);
-    // A withdrawal moves a count the same way anything else does: only a re-fold brings it
-    // down, and only a touched subject is re-folded.
-    touched.extend(retracted.values().cloned());
     let found_keys: BTreeSet<String> = found.keys().cloned().collect();
     for rkey in &held {
-        if retracted.contains_key(rkey) {
-            continue;
-        }
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
             continue;
         };
@@ -1732,57 +1535,14 @@ pub async fn engagement_once<N: crate::net::Network>(
         let Some(k) = pin_crypto::channel_key_from_base64(&owned.channel_key) else {
             continue;
         };
-        match publish_channel_conversations(ctx, &owned.channel_id, &k).await {
-            Ok(true) => outcome.comments.published_floor += 1,
-            Ok(false) => {}
-            Err(e) => {
-                outcome.comments.floor_failed += 1;
-                outcome
-                    .problems
-                    .push(problem(&owned.channel_id, "conversations floor", &e));
-            }
-        }
-        match publish_channel_tallies(ctx, &owned.channel_id, &k).await {
-            Ok(true) => outcome.published += 1,
-            Ok(false) => {}
-            Err(e) => {
-                outcome.publish_failed += 1;
-                outcome
-                    .problems
-                    .push(problem(&owned.channel_id, "tallies floor", &e));
-            }
-        }
-        // The member tree, for a channel anyone has been seated in, on the same terms: an
-        // unchanged tree costs reads and fingerprints and uploads nothing.
-        if seated.contains(&owned.channel_id) {
-            let sink = crate::members::LiveMembersSink::new(ctx.sia.clone());
-            match crate::members::publish_members(
-                &sink,
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                &ctx.app_key,
-                &owned.channel_id,
-                &k,
-            )
-            .await
-            {
-                Ok(done) => {
-                    outcome.members_published += done.uploaded;
-                    if done.repointed {
-                        outcome
-                            .members_pointed
-                            .push(pointer_report(ctx, &owned.channel_id, &k).await);
-                    }
-                }
-                Err(e) => {
-                    outcome.members_failed += 1;
-                    outcome
-                        .problems
-                        .push(problem(&owned.channel_id, "member tree", &e));
-                }
-            }
-        }
+        publish_floor(
+            ctx,
+            &owned.channel_id,
+            &k,
+            seated.contains(&owned.channel_id),
+            &mut outcome,
+        )
+        .await;
     }
 
     // Posts in the channels this identity reads that name it. Local, and a channel whose
@@ -1794,7 +1554,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         ctx,
         &settings,
         own_did,
-        &mention_knocks,
+        &[],
         &blocked,
         crawl,
         &now_iso,
@@ -1803,6 +1563,449 @@ pub async fn engagement_once<N: crate::net::Network>(
     .await;
 
     Ok(outcome)
+}
+
+/// Whether `take_knocks` has anything to do: a knock parked, or a fold the doc says is owed.
+/// A doc that will not list says yes, so the call reports why.
+async fn knocked_or_owed<N: crate::net::Network>(ctx: &EngagementContext<N>) -> bool {
+    pin_rpc::queued(&ctx.inbox) > 0
+        || crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::FOLD_DUE_COLLECTION)
+            .await
+            .map_or(true, |owed| !owed.is_empty())
+}
+
+/// Take what was knocked and see each knock through: hold what verifies, fold every subject a
+/// knock named, publish the floors that moved, and clear each subject's mark once its fold
+/// has landed.
+///
+/// Every lane is drained here and nowhere else, so nothing a stranger sends waits for a
+/// pass that also crawls the graph. A knock is folded from the log like anything else, so
+/// what it adds is counted exactly as a crawled record would be.
+///
+/// It also folds every subject the doc says is still owed one, whoever marked it — a fold an
+/// earlier call or another instance of this identity left unfinished. So a call with nothing
+/// knocked is how an instance finishes that work when it starts.
+pub async fn take_knocks<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    own_did: &str,
+    now_iso: String,
+) -> Result<EngagementOutcome, String> {
+    let owed = crate::due::outstanding(&ctx.doc, &ctx.blobs, ctx.author_id).await?;
+    if owed.is_empty() && pin_rpc::queued(&ctx.inbox) == 0 {
+        return Ok(EngagementOutcome {
+            knocks_refused: pin_rpc::take_refused(&ctx.inbox),
+            ..Default::default()
+        });
+    }
+    // Read before the drain: a failure here leaves the knocks parked for the next call,
+    // where after it they would be taken with nowhere to put them.
+    let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
+    let subjects = own_subjects(ctx, &settings, own_did).await?;
+    let intake = with_own_comments(ctx, &subjects, own_did).await;
+    // A list that will not read takes nothing, leaving every count as it was published:
+    // folding without it would put back somebody this identity has blocked.
+    let blocked = blocked_actors(ctx, own_did).await?;
+    let mut outcome = EngagementOutcome::default();
+
+    // Emptied whatever happens to them. A knock left parked would be re-examined every
+    // pass forever, and the inbox has a ceiling it would eventually reach.
+    //
+    // ONE drain, split by lane. `pin-rpc` never parses a record, so both kinds arrive here
+    // together; two drains over one inbox would mean whichever ran second found the other's
+    // knocks already gone.
+    let (invitation_knocks, knocks): (Vec<_>, Vec<_>) = pin_rpc::drain(&ctx.inbox)
+        .into_iter()
+        .map(|k| k.record)
+        .partition(crate::membership::is_invitation_knock);
+    let (request_knocks, knocks): (Vec<_>, Vec<_>) = knocks
+        .into_iter()
+        .partition(crate::access::is_request_knock);
+    let (denial_knocks, knocks): (Vec<_>, Vec<_>) =
+        knocks.into_iter().partition(crate::access::is_denial_knock);
+    let knocked_denials: Vec<String> = denial_knocks
+        .iter()
+        .filter_map(|r| r["denial"].as_str().map(str::to_string))
+        .collect();
+    outcome.denials += crate::access::take_denials(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &knocked_denials,
+    )
+    .await;
+    let (mention_knocks, knocks): (Vec<_>, Vec<_>) = knocks
+        .into_iter()
+        .partition(crate::mentions::is_mention_knock);
+    let (comment_knocks, knocks): (Vec<_>, Vec<_>) =
+        knocks.into_iter().partition(crate::comments::is_comment);
+    outcome.requests += crate::access::take_requests(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &settings,
+        own_did,
+        &request_knocks,
+    )
+    .await;
+    let knocked_boxes: Vec<String> = invitation_knocks
+        .iter()
+        .filter_map(|r| r["invite"].as_str().map(str::to_string))
+        .collect();
+    outcome.invitations += crate::membership::take_invitations(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &knocked_boxes,
+    )
+    .await;
+    // Taken with the drain, so the refusals reported cover the same window as the knocks
+    // taken. These arrived while the inbox was full and were never parked, so there is
+    // nothing here to process — only to report.
+    outcome.knocks_refused = pin_rpc::take_refused(&ctx.inbox);
+
+    // Each subject a knock names is marked BEFORE anything about it is written, so an
+    // instance that dies between holding a record and folding its subject leaves the doc
+    // saying what is left. A knock that turns out not to verify costs one fold of a subject
+    // that did not move.
+    let mut due: BTreeMap<String, Option<Vec<u8>>> =
+        owed.into_iter().map(|d| (d.subject, d.mark)).collect();
+    for knock in knocks.iter().chain(&comment_knocks) {
+        let Some(subject) = knock["subject"].as_str() else {
+            continue;
+        };
+        if !subjects.contains_key(subject) {
+            continue;
+        }
+        let mark =
+            crate::due::mark(&ctx.doc, ctx.author_id, subject, &now_iso, &ctx.instance_id).await?;
+        due.insert(subject.to_string(), Some(mark));
+    }
+
+    let receipt = crate::receipts::Receipt {
+        instance: ctx.instance_id.clone(),
+        at: now_iso.clone(),
+        mention: false,
+    };
+    // Channels a member left: every count in one moves, though no record behind it did.
+    let mut left: BTreeSet<String> = BTreeSet::new();
+    for knock in knocks {
+        match classify_knock(knock) {
+            Some(Knocked::Endorse(record)) => {
+                let key = log_key(&record);
+                let held_at = held_created_at(ctx, &key).await;
+                match knock_verdict(&record, &intake, false, held_at.as_deref()) {
+                    KnockVerdict::Accept => {
+                        outcome.knocked += 1;
+                        // Nothing a blocked person does is taken in while the block stands,
+                        // so an unblock brings back what was held when it was made.
+                        if blocked.contains(&record.actor) {
+                            outcome.held_back += 1;
+                            continue;
+                        }
+                        let bytes = serde_json::to_vec(&record)
+                            .map_err(|e| format!("encode record: {e}"))?;
+                        if crate::receipts::hold(
+                            &ctx.doc,
+                            &ctx.blobs,
+                            ctx.author_id,
+                            pin_derive::ENGAGEMENT_LOG_COLLECTION,
+                            &key,
+                            bytes,
+                            (record.actor != own_did).then_some(&receipt),
+                        )
+                        .await?
+                        {
+                            outcome.added += 1;
+                        }
+                    }
+                    KnockVerdict::Rejected => {
+                        outcome.knocks_rejected += 1;
+                        outcome.turned_away.push(turned_away(
+                            "knock",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    KnockVerdict::NotOurs => {
+                        outcome.knocks_not_ours += 1;
+                        outcome.turned_away.push(turned_away(
+                            "knock",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
+                    KnockVerdict::Stale => outcome.stale_knocks += 1,
+                }
+            }
+            Some(Knocked::Retract(record)) => {
+                let key = retraction_log_key(&record);
+                let held_at = held_created_at(ctx, &key).await;
+                match retraction_verdict(&record, &intake, false, held_at.as_deref()) {
+                    RetractionVerdict::Accept => {
+                        // A failed delete leaves the record held and the count high, and
+                        // there is nothing here to retry with: the sender's mark went when
+                        // the knock landed. The crawl is the backstop where there is one,
+                        // and out of graph there isn't — so it is counted as ignored rather
+                        // than applied, which is at least an honest number.
+                        if crate::receipts::release(
+                            &ctx.doc,
+                            ctx.author_id,
+                            pin_derive::ENGAGEMENT_LOG_COLLECTION,
+                            &key,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            outcome.retractions_applied += 1;
+                            if leaves_members_channel(&record, &settings) {
+                                match crate::members::remove(
+                                    &ctx.doc,
+                                    &ctx.blobs,
+                                    ctx.author_id,
+                                    &record.subject,
+                                    &record.actor,
+                                    &now_iso,
+                                )
+                                .await
+                                {
+                                    Ok(removed) => {
+                                        outcome.members_left += removed.min(1);
+                                        if removed > 0 {
+                                            left.insert(record.subject.clone());
+                                        }
+                                    }
+                                    Err(e) => outcome.problems.push(problem(
+                                        &record.subject,
+                                        "remove a member who left",
+                                        &e,
+                                    )),
+                                }
+                            }
+                        } else {
+                            outcome.retractions_ignored += 1;
+                        }
+                    }
+                    RetractionVerdict::Rejected => {
+                        outcome.retractions_rejected += 1;
+                        outcome.turned_away.push(turned_away(
+                            "withdrawal",
+                            "rejected",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            record.verify().err().map(|e| e.to_string()),
+                        ));
+                    }
+                    RetractionVerdict::NotOurs => {
+                        outcome.retractions_not_ours += 1;
+                        outcome.turned_away.push(turned_away(
+                            "withdrawal",
+                            "not ours",
+                            &record.kind,
+                            &record.subject,
+                            &record.actor,
+                            None,
+                        ));
+                    }
+                    RetractionVerdict::Nothing | RetractionVerdict::Stale => {
+                        outcome.retractions_ignored += 1
+                    }
+                }
+            }
+            // A payload that is neither. Counted with the knocks because that is what it
+            // arrived as, and there is no telling which of the two it was trying to be.
+            None => {
+                outcome.knocks_rejected += 1;
+                outcome
+                    .turned_away
+                    .push("knock rejected: neither an endorsement nor a withdrawal".to_string());
+            }
+        }
+    }
+
+    for channel_id in &left {
+        for (subject, channel) in &subjects {
+            if channel != channel_id || due.contains_key(subject) {
+                continue;
+            }
+            let mark =
+                crate::due::mark(&ctx.doc, ctx.author_id, subject, &now_iso, &ctx.instance_id)
+                    .await?;
+            due.insert(subject.clone(), Some(mark));
+        }
+    }
+
+    // Knocked comments, with no directory read: nothing here can be withdrawn by absence.
+    let (comments, _, comments_reached) = crate::comments::take_in(
+        ctx,
+        own_did,
+        &intake,
+        comment_knocks,
+        &BTreeMap::new(),
+        &blocked,
+        &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
+        &now_iso,
+    )
+    .await;
+    outcome
+        .turned_away
+        .extend(comments.turned_away.iter().cloned());
+    outcome.comments = comments;
+
+    // Pointers to posts in channels this identity does not read, each checked as it lands.
+    crate::mentions::take_pointers(
+        ctx,
+        &settings,
+        own_did,
+        &mention_knocks,
+        &blocked,
+        false,
+        &now_iso,
+        &mut outcome.mentions,
+    )
+    .await;
+
+    // A listing that will not read leaves every mark for the next call. Folding from an
+    // empty one would publish every count as zero.
+    let log_rkeys = crate::list_rkeys(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::ENGAGEMENT_LOG_COLLECTION,
+    )
+    .await?;
+    let comment_rkeys =
+        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
+    let graph = {
+        let mut g = graph_actors(&settings);
+        g.insert(own_did.to_string());
+        g
+    };
+    // Nobody's directory was read, so no retention check is stamped: each tally carries
+    // forward the one it had.
+    let reached = BTreeSet::new();
+    let scope = FoldScope {
+        settings: &settings,
+        own_did,
+        subjects: &subjects,
+        log_rkeys: &log_rkeys,
+        comment_rkeys: &comment_rkeys,
+        blocked: &blocked,
+        reached: &reached,
+        comments_reached: &comments_reached,
+        graph: &graph,
+        now_iso: &now_iso,
+    };
+    let mut audiences: HashMap<String, Audience> = HashMap::new();
+    let mut floors: BTreeSet<String> = BTreeSet::new();
+    let mut folded: Vec<(&String, &Option<Vec<u8>>)> = Vec::new();
+    for (subject, mark) in &due {
+        // One subject that will not fold keeps its mark and does not hold up the others.
+        match fold_subject(ctx, &scope, &mut audiences, subject, &mut outcome).await {
+            Ok(()) => {
+                folded.push((subject, mark));
+                if let Some(channel_id) = subjects.get(subject) {
+                    floors.insert(channel_id.clone());
+                }
+            }
+            Err(e) => outcome.problems.push(problem(subject, "fold", &e)),
+        }
+    }
+
+    let seated = crate::members::seated_channels(&ctx.doc, ctx.author_id).await?;
+    for channel_id in &floors {
+        let Some(k) = owned_channel_key(&settings, channel_id) else {
+            continue;
+        };
+        publish_floor(
+            ctx,
+            channel_id,
+            &k,
+            seated.contains(channel_id),
+            &mut outcome,
+        )
+        .await;
+    }
+
+    // Last, once each fold has landed. A floor that failed to publish does not hold its
+    // mark: the floor is fingerprinted and every pass retries it.
+    for (subject, mark) in folded {
+        if let Some(mark) = mark {
+            crate::due::clear(&ctx.doc, &ctx.blobs, ctx.author_id, subject, mark).await?;
+        }
+    }
+
+    Ok(outcome)
+}
+
+/// Publish a channel's floor — its conversations, its tallies, and its member tree when
+/// anyone has been seated in it — onto Sia behind their pointers. Each is fingerprinted, so
+/// a channel whose floor has not moved uploads nothing.
+async fn publish_floor<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    channel_id: &str,
+    k: &[u8; 32],
+    seated: bool,
+    outcome: &mut EngagementOutcome,
+) {
+    match publish_channel_conversations(ctx, channel_id, k).await {
+        Ok(true) => outcome.comments.published_floor += 1,
+        Ok(false) => {}
+        Err(e) => {
+            outcome.comments.floor_failed += 1;
+            outcome
+                .problems
+                .push(problem(channel_id, "conversations floor", &e));
+        }
+    }
+    match publish_channel_tallies(ctx, channel_id, k).await {
+        Ok(true) => outcome.published += 1,
+        Ok(false) => {}
+        Err(e) => {
+            outcome.publish_failed += 1;
+            outcome
+                .problems
+                .push(problem(channel_id, "tallies floor", &e));
+        }
+    }
+    // The member tree, for a channel anyone has been seated in, on the same terms: an
+    // unchanged tree costs reads and fingerprints and uploads nothing.
+    if seated {
+        let sink = crate::members::LiveMembersSink::new(ctx.sia.clone());
+        match crate::members::publish_members(
+            &sink,
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            channel_id,
+            k,
+        )
+        .await
+        {
+            Ok(done) => {
+                outcome.members_published += done.uploaded;
+                if done.repointed {
+                    outcome
+                        .members_pointed
+                        .push(pointer_report(ctx, channel_id, k).await);
+                }
+            }
+            Err(e) => {
+                outcome.members_failed += 1;
+                outcome
+                    .problems
+                    .push(problem(channel_id, "member tree", &e));
+            }
+        }
+    }
 }
 
 /// What every subject folded in one pass reads, gathered once for the pass.
@@ -2559,12 +2762,12 @@ enum Woke {
 /// what it missed while it was down.
 ///
 /// TWO THINGS WAKE IT EARLY, and both are the count moving rather than time passing. A
-/// knock reaches this identity no other way — an out-of-graph like has no directory the
-/// crawl would ever read — and waiting out the cadence to fold one is the last stretch of
-/// delay between somebody liking a post and its author showing it. A doc write is the same
-/// event from the inside: a gesture of this identity's own lands in `endorse`, written by
-/// the frontend, and without a wake the cadence exists to poll for it. What neither wake
-/// does is crawl — see `crawl_this_pass`.
+/// knock is taken by `take_knocks` alone, which sees it through to its subject's tally
+/// without the rest of a pass; it also runs once at the start, to finish any fold the doc
+/// says is owed. A doc write is the same event from the inside: a gesture of this
+/// identity's own lands in `endorse`, written by the frontend, and without a wake the
+/// cadence exists to poll for it. What neither wake does is crawl — see
+/// `crawl_this_pass`.
 pub async fn run_engagement_loop<N: crate::net::Network>(
     ctx: EngagementContext<N>,
     own_did: String,
@@ -2578,9 +2781,18 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
     let mut events = ctx.doc.subscribe().await.ok().map(Box::pin);
     let mut ticks: u32 = 0;
     let mut out_of_band = false;
+    let mut by_knock = true;
     loop {
-        let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
-        on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
+        // A knock left parked by a call that failed is taken with the next pass, whatever
+        // woke it. Reported only when there was something to take, so a start with nothing
+        // owed says nothing.
+        if (by_knock || pin_rpc::queued(&ctx.inbox) > 0) && knocked_or_owed(&ctx).await {
+            on_pass(take_knocks(&ctx, &own_did, now_iso()).await);
+        }
+        if !by_knock || (ticks == 0 && !out_of_band) {
+            let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
+            on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
+        }
 
         let scheduled = async {
             n0_future::time::sleep(cadence).await;
@@ -2605,6 +2817,7 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
             }
             None => n0_future::future::race(scheduled, knocked).await,
         };
+        by_knock = matches!(woke, Woke::Knock);
         out_of_band = match woke {
             Woke::Scheduled => {
                 ticks = ticks.wrapping_add(1);
