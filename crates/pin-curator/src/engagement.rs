@@ -84,6 +84,55 @@ pub struct EngagementContext<N: crate::net::Network> {
     pub inbox: pin_rpc::HeyInbox,
     /// This instance's node id, which every record it is first to hold is stamped with.
     pub instance_id: String,
+    /// Held while a tally is folded, so a pass and a knock never fold at once. A fold reads
+    /// the log as it stands when it lists it, and one listed before another's write but
+    /// published after it would put back a count that write had moved.
+    pub fold_lock: FoldLock,
+}
+
+/// One fold at a time, whoever is folding. A token in a one-slot channel: taking it holds
+/// the lock, putting it back releases it, which needs no runtime the browser lacks.
+#[derive(Clone)]
+pub struct FoldLock {
+    take: async_channel::Receiver<()>,
+    give: async_channel::Sender<()>,
+}
+
+impl Default for FoldLock {
+    fn default() -> Self {
+        let (give, take) = async_channel::bounded(1);
+        let _ = give.try_send(());
+        Self { take, give }
+    }
+}
+
+/// How long a fold may wait on another before the wait is said: the other is holding the
+/// lock through a fold, which takes local reads and writes and no network.
+const FOLD_WAIT_SAID: Duration = Duration::from_secs(10);
+
+impl FoldLock {
+    /// Wait for the lock, saying so when the wait runs long.
+    async fn hold(&self, who: &str) -> FoldHeld<'_> {
+        let asked = n0_future::time::Instant::now();
+        let _ = self.take.recv().await;
+        let waited = asked.elapsed();
+        if waited >= FOLD_WAIT_SAID {
+            log::warn!(
+                "curator {who}: waited {}s for another fold to finish",
+                waited.as_secs()
+            );
+        }
+        FoldHeld(self)
+    }
+}
+
+/// The lock, held until dropped.
+struct FoldHeld<'a>(&'a FoldLock);
+
+impl Drop for FoldHeld<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.give.try_send(());
+    }
 }
 
 /// One failed publish, cut to a log line's worth: a transport error can run to several
@@ -2005,6 +2054,14 @@ async fn fold_step<N: crate::net::Network>(
     everything: bool,
     outcome: &mut EngagementOutcome,
 ) -> Result<Folded, String> {
+    let _held = ctx
+        .fold_lock
+        .hold(if outcome.knocks_taken {
+            "knocks"
+        } else {
+            "engagement"
+        })
+        .await;
     // Subjects only a mark asked for, so a report can say what was finished for somebody else.
     let mut owed_only: BTreeSet<String> = BTreeSet::new();
     for owed in crate::due::outstanding(&ctx.doc, &ctx.blobs, ctx.author_id).await? {
@@ -2823,8 +2880,6 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
 enum Woke {
     /// The cadence came round.
     Scheduled,
-    /// A knock landed.
-    Knock,
     /// A record the fold reads was written, here or on another instance of this identity.
     Written,
     /// The doc's stream closed and will not wake us again.
@@ -2838,13 +2893,13 @@ enum Woke {
 /// `cadence * crawl_every`. The first pass crawls, so a fresh start doesn't wait to learn
 /// what it missed while it was down.
 ///
-/// TWO THINGS WAKE IT EARLY, and both are the count moving rather than time passing. A
-/// knock is taken by `take_knocks` alone, which sees it through to its subject's tally
-/// without the rest of a pass; it also runs once at the start, to finish any fold the doc
-/// says is owed. A doc write is the same event from the inside: a gesture of this
-/// identity's own lands in `endorse`, written by the frontend, and without a wake the
-/// cadence exists to poll for it. What neither wake does is crawl — see
-/// `crawl_this_pass`.
+/// KNOCKS RUN BESIDE THE PASSES. `take_knocks` sees each knock through to its subject's
+/// tally the moment it lands, and at the start finishes any fold the doc says is owed, while
+/// a pass may be minutes into a crawl; the two meet only at the fold, under `fold_lock`.
+///
+/// A DOC WRITE WAKES A PASS EARLY: a gesture of this identity's own lands in `endorse`,
+/// written by the frontend, and without a wake the cadence exists to poll for it. That wake
+/// never crawls — see `crawl_this_pass`.
 pub async fn run_engagement_loop<N: crate::net::Network>(
     ctx: EngagementContext<N>,
     own_did: String,
@@ -2853,9 +2908,9 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
     now_iso: impl Fn() -> String,
     on_pass: impl Fn(Result<EngagementOutcome, String>),
 ) -> ! {
-    // A doc whose stream is unavailable falls back to the cadence and the inbox, which is
+    // Read without pause beside the loop, so the doc never waits on a pass; see `drain`. A
+    // doc whose stream is unavailable falls back to the cadence and the inbox, which is
     // slower for a local gesture and never wrong.
-    // Read without pause beside the loop, so the doc never waits on a pass; see `drain`.
     let (drain, pump, events) = crate::drain::drain("curator engagement");
     match ctx.doc.subscribe().await {
         Ok(stream) => drain.add(Box::pin(stream)),
@@ -2864,33 +2919,18 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
         }
     }
     let mut events = Some(Box::pin(events));
-    let mut ticks: u32 = 0;
-    let mut out_of_band = false;
-    let mut by_knock = true;
-    let run = async {
+
+    // Passes: the cadence, and a doc write that moved what a fold reads.
+    let passes = async {
+        let mut ticks: u32 = 0;
+        let mut out_of_band = false;
         loop {
-            // A knock left parked by a call that failed is taken with the next pass, whatever
-            // woke it. Reported only when there was something to take, so a start with nothing
-            // owed says nothing.
-            if (by_knock || pin_rpc::queued(&ctx.inbox) > 0) && knocked_or_owed(&ctx).await {
-                on_pass(
-                    take_knocks(&ctx, &own_did, now_iso())
-                        .await
-                        .map_err(|e| format!("taking knocks: {e}")),
-                );
-            }
-            if !by_knock || (ticks == 0 && !out_of_band) {
-                let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
-                on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
-            }
+            let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
+            on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
 
             let scheduled = async {
                 n0_future::time::sleep(cadence).await;
                 Woke::Scheduled
-            };
-            let knocked = async {
-                pin_rpc::wait(&ctx.inbox).await;
-                Woke::Knock
             };
             let woke = match events.as_mut() {
                 Some(stream) => {
@@ -2909,18 +2949,16 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
                             }
                         }
                     };
-                    n0_future::future::race(n0_future::future::race(scheduled, knocked), written)
-                        .await
+                    n0_future::future::race(scheduled, written).await
                 }
-                None => n0_future::future::race(scheduled, knocked).await,
+                None => scheduled.await,
             };
-            by_knock = matches!(woke, Woke::Knock);
             out_of_band = match woke {
                 Woke::Scheduled => {
                     ticks = ticks.wrapping_add(1);
                     false
                 }
-                Woke::Knock | Woke::Written => true,
+                Woke::Written => true,
                 // Dropped rather than re-polled: a closed stream yields `None` forever, so
                 // racing it again would return instantly and turn the cadence into a spin. The
                 // pass that follows folds without crawling, which is one redundant fold and
@@ -2932,12 +2970,45 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
             };
         }
     };
-    n0_future::future::race(pump, run).await;
-    unreachable!("the pump and the loop both run forever")
+
+    // Knocks, beside the passes rather than between them, so a crawl spending minutes on the
+    // network never holds a knock back. The two meet only at the fold, which a lock takes in
+    // turn. Reported only when there was something to take, so a start with nothing owed says
+    // nothing; the cadence brings back a knock a failed call left parked.
+    let knocks = async {
+        loop {
+            if knocked_or_owed(&ctx).await {
+                on_pass(
+                    take_knocks(&ctx, &own_did, now_iso())
+                        .await
+                        .map_err(|e| format!("taking knocks: {e}")),
+                );
+            }
+            n0_future::future::race(pin_rpc::wait(&ctx.inbox), n0_future::time::sleep(cadence))
+                .await;
+        }
+    };
+
+    n0_future::future::race(pump, n0_future::future::race(passes, knocks)).await;
+    unreachable!("the pump, the passes and the knocks all run forever")
 }
 
 #[cfg(test)]
 mod tests {
+    /// One holder at a time: a second fold waits until the first lets go.
+    #[tokio::test]
+    async fn the_fold_lock_admits_one_holder_at_a_time() {
+        let lock = super::FoldLock::default();
+        let first = lock.hold("test").await;
+        let second =
+            tokio::time::timeout(std::time::Duration::from_millis(100), lock.hold("test")).await;
+        assert!(second.is_err(), "a second holder waited");
+        drop(first);
+        tokio::time::timeout(std::time::Duration::from_millis(100), lock.hold("test"))
+            .await
+            .expect("and got it once the first let go");
+    }
+
     #[test]
     fn only_a_private_channels_tallies_carry_a_follower_count_in_their_head() {
         let settings = |visibility: &str| -> super::SettingsView {

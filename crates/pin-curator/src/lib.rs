@@ -106,6 +106,7 @@ pub use discover::{
 };
 pub use engagement::{
     engagement_once, run_engagement_loop, take_knocks, EngagementContext, EngagementOutcome,
+    FoldLock,
 };
 pub use identity::{
     publish_identity_once, run_identity_loop, IdentityContext, IdentityOutcome,

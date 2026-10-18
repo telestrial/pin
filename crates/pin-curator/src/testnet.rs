@@ -503,6 +503,7 @@ impl Identity {
             app_key: self.app_key,
             inbox: pin_rpc::new_inbox(),
             instance_id: TEST_INSTANCE.to_string(),
+            fold_lock: Default::default(),
         }
     }
 
@@ -926,10 +927,24 @@ mod loops {
         F: FnOnce(Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        driving_engagement_with(me.engagement_ctx(), me, drive).await
+    }
+
+    /// `driving_engagement` over a context the test already holds, so it can knock into the
+    /// same inbox the loop takes from.
+    async fn driving_engagement_with<F, Fut>(
+        ctx: crate::EngagementContext<FakeNetwork>,
+        me: &Identity,
+        drive: F,
+    ) -> Vec<Result<crate::EngagementOutcome, String>>
+    where
+        F: FnOnce(Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let passes = Arc::new(Mutex::new(Vec::new()));
         let recorder = passes.clone();
         let spinning = crate::run_engagement_loop(
-            me.engagement_ctx(),
+            ctx,
             me.did.clone(),
             NEVER,
             20,
@@ -976,6 +991,66 @@ mod loops {
             }
         })
         .await;
+    }
+
+    /// A KNOCK IS TAKEN WHILE A PASS IS STILL CRAWLING.
+    ///
+    /// The first pass reads a followed person whose resolve takes three seconds; a like
+    /// knocked meanwhile is held and folded, and reported, before that pass ends.
+    #[tokio::test]
+    async fn a_knock_is_taken_while_a_pass_crawls() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let stranger = Identity::new(&world, 3).await;
+        me.follows_and_publishes(&[alice.did.as_str()]).await;
+        world.slow_resolves(Duration::from_secs(3));
+        let like = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&stranger.app_key),
+            pin_engagement::KIND_LIKE,
+            &pin_crypto::engagement_subject(
+                &pin_crypto::channel_id(&me.channel_key()),
+                "2026-09-12T00:00:00.000Z",
+            ),
+            "version-1",
+            "2026-09-26T00:00:00.000Z",
+            None,
+        )
+        .expect("sign");
+        let ctx = me.engagement_ctx();
+        let inbox = ctx.inbox.clone();
+
+        let reports = driving_engagement_with(ctx, &me, |passes| async move {
+            // Into the crawl, and waiting on the resolve.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(pin_rpc::HeyHandler::new(inbox)
+                .accept_knock(&pin_rpc::hey_request(&serde_json::to_value(&like).unwrap())));
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(1_500);
+            while tokio::time::Instant::now() < deadline {
+                if passes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_ref().is_ok_and(|o| o.knocks_taken && o.knocked == 1))
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+
+        let taken = reports
+            .iter()
+            .position(|r| r.as_ref().is_ok_and(|o| o.knocks_taken && o.knocked == 1));
+        let passed = reports
+            .iter()
+            .position(|r| r.as_ref().is_ok_and(|o| !o.knocks_taken));
+        assert!(taken.is_some(), "the knock was taken: {reports:?}");
+        assert!(
+            passed.is_none(),
+            "and the crawling pass had not finished when it was"
+        );
     }
 
     /// Wait for at least `n` engagement passes, or give up after `within`.

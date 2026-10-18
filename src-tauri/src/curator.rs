@@ -1458,6 +1458,7 @@ pub async fn curator_start_engagement(
         app_key,
         inbox,
         instance_id: engine.node_id.clone(),
+        fold_lock: Default::default(),
     };
     // Marked started only once everything the loop needs is in hand. Setting it up front
     // makes a TRANSIENT failure permanent: the command returns an error the caller
