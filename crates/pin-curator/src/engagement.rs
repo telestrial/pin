@@ -401,15 +401,33 @@ async fn own_subjects<N: crate::net::Network>(
     Ok(table)
 }
 
-/// What became of a member tree's `_m` pointer just signed, read back once through the
-/// network: the channel, the key, the object it was signed to name, and whether the key
-/// answers with it. Observes only — a pointer that does not read back is re-signed by the
-/// keep-alive, not here.
-pub(crate) async fn pointer_report<N: crate::net::Network>(
+/// What a member pointer's key answered when read back.
+enum ReadBack {
+    Found,
+    Absent,
+    Unreadable(String),
+    /// The key names some other object: a generation this identity superseded, or one a
+    /// K-holder signed.
+    Other(String),
+}
+
+impl std::fmt::Display for ReadBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadBack::Found => write!(f, "found"),
+            ReadBack::Absent => write!(f, "absent"),
+            ReadBack::Unreadable(e) => write!(f, "unreadable ({e})"),
+            ReadBack::Other(url) => write!(f, "names another object {}", object_id_of(url)),
+        }
+    }
+}
+
+/// The member pointer this identity last signed for a channel, and what its key answers now.
+async fn read_back<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
     channel_id: &str,
     channel_key: &[u8; 32],
-) -> String {
+) -> (String, Option<String>, ReadBack) {
     let key = pin_channel::members_locator_key(channel_key).unwrap_or_else(|e| format!("<{e}>"));
     let published_key = pin_derive::published_key(&ctx.app_key);
     let signed = crate::read_published(
@@ -421,21 +439,73 @@ pub(crate) async fn pointer_report<N: crate::net::Network>(
     )
     .await
     .and_then(|p| p.url);
-    let read_back = match ctx.net.resolve(&key).await {
-        Err(e) => format!("unreadable ({e})"),
+    let answer = match ctx.net.resolve(&key).await {
+        Err(e) => ReadBack::Unreadable(e),
         Ok(records) => match pin_channel::members_url_in(&records) {
-            None => "absent".to_string(),
-            Some(url) if Some(&url) == signed.as_ref() => "found".to_string(),
-            Some(url) => format!("names another object {}", object_id_of(&url)),
+            None => ReadBack::Absent,
+            Some(url) if Some(&url) == signed.as_ref() => ReadBack::Found,
+            Some(url) => ReadBack::Other(url),
         },
     };
+    (key, signed, answer)
+}
+
+fn report_line(channel_id: &str, key: &str, signed: Option<&str>, answer: &ReadBack) -> String {
     format!(
-        "{channel_id}: signed _m at {key} naming {}; read back: {read_back}",
-        signed
-            .as_deref()
-            .map(object_id_of)
-            .unwrap_or("nothing recorded")
+        "{channel_id}: signed _m at {key} naming {}; read back: {answer}",
+        signed.map(object_id_of).unwrap_or("nothing recorded")
     )
+}
+
+/// How long a pass waits before each re-read of a member pointer that did not read back,
+/// and so how many times it re-signs one. A new member waits on this pointer and nothing
+/// else, so a pass sees it through rather than leaving it to the keep-alive, half an hour
+/// away.
+pub(crate) const POINTER_RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(6),
+];
+
+/// Read a member pointer just signed back, and while its key answers with nothing or with
+/// another object, sign it again and read again after each of `waits` — with none, a single
+/// read that only reports. The line names the key and the object, and tells found from
+/// absent from unreadable from a key naming some other object, the four things a log reader
+/// has to separate. A key that cannot be
+/// read is read again without re-signing, since the signature is not what failed. Answers the
+/// log line, which says how many re-signs it took.
+pub(crate) async fn see_pointer_through<N: crate::net::Network, S: crate::members::MembersSink>(
+    ctx: &EngagementContext<N>,
+    sink: &S,
+    channel_id: &str,
+    channel_key: &[u8; 32],
+    waits: &[Duration],
+) -> String {
+    let mut resigned = 0;
+    let mut tries = waits.iter();
+    loop {
+        let (key, signed, answer) = read_back(ctx, channel_id, channel_key).await;
+        let line = report_line(channel_id, &key, signed.as_deref(), &answer);
+        let line = if resigned > 0 {
+            format!("{line} after {resigned} re-sign(s)")
+        } else {
+            line
+        };
+        let (Some(wait), Some(url)) = (tries.next(), signed.as_deref()) else {
+            return line;
+        };
+        match answer {
+            ReadBack::Found => return line,
+            ReadBack::Absent | ReadBack::Other(_) => {
+                if let Err(e) = sink.point(channel_key, url).await {
+                    return format!("{line}; re-signing failed: {e}");
+                }
+                resigned += 1;
+            }
+            ReadBack::Unreadable(_) => {}
+        }
+        n0_future::time::sleep(*wait).await;
+    }
 }
 
 /// The object id in a Sia share URL, which is its path segment after `objects/` — short
@@ -2006,9 +2076,9 @@ async fn publish_floor<N: crate::net::Network>(
             Ok(done) => {
                 outcome.members_published += done.uploaded;
                 if done.repointed {
-                    outcome
-                        .members_pointed
-                        .push(pointer_report(ctx, channel_id, k).await);
+                    outcome.members_pointed.push(
+                        see_pointer_through(ctx, &sink, channel_id, k, &POINTER_RETRY_WAITS).await,
+                    );
                 }
             }
             Err(e) => {

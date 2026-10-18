@@ -2596,7 +2596,13 @@ mod visibility {
         )
         .await;
         let ctx = alice.engagement_ctx();
-        let report = || crate::engagement::pointer_report(&ctx, &channel_id, &k);
+        // No waits: one read, reported, nothing signed again.
+        let sink = LosingSink {
+            world: world.clone(),
+            lose: std::cell::Cell::new(0),
+            signed: std::cell::Cell::new(0),
+        };
+        let report = || crate::engagement::see_pointer_through(&ctx, &sink, &channel_id, &k, &[]);
 
         let unreachable = report().await;
         assert!(
@@ -2621,6 +2627,99 @@ mod visibility {
         assert!(report()
             .await
             .ends_with("read back: names another object bbbb"));
+    }
+
+    /// A sink whose first `lose` signatures never reach the DHT, as the one live failure's
+    /// did; every signature after them lands.
+    struct LosingSink {
+        world: Arc<World>,
+        lose: std::cell::Cell<usize>,
+        signed: std::cell::Cell<usize>,
+    }
+
+    impl crate::members::MembersSink for LosingSink {
+        async fn upload(&self, _: Vec<Vec<u8>>) -> Result<Vec<(String, String)>, String> {
+            unreachable!("nothing is uploaded when a pointer is seen through")
+        }
+
+        async fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn point(&self, channel_key: &[u8; 32], top_url: &str) -> Result<(), String> {
+            self.signed.set(self.signed.get() + 1);
+            if self.lose.get() > 0 {
+                self.lose.set(self.lose.get() - 1);
+                return Ok(());
+            }
+            self.world.put_packet(
+                &pin_channel::members_locator_key(channel_key)?,
+                pin_channel::members_records(top_url),
+            );
+            Ok(())
+        }
+    }
+
+    /// A MEMBER POINTER THAT DOES NOT READ BACK IS SIGNED AGAIN, by the pass, until it does
+    /// or the waits run out — rather than by the keep-alive half an hour later, which is
+    /// what a new member waited on when a signature was lost live.
+    #[tokio::test]
+    async fn a_member_pointer_that_does_not_read_back_is_signed_again() {
+        let world = World::new();
+        let alice = Identity::new(&world, 1).await;
+        let k = alice.channel_key();
+        let channel_id = pin_crypto::channel_id(&k);
+        let key = pin_channel::members_locator_key(&k).unwrap();
+        let signed = "sia://sia.storage/objects/aaaa/shared#encryption_key=x";
+        crate::write_published(
+            &alice.doc,
+            alice.author_id,
+            &pin_derive::published_key(&alice.app_key),
+            &pin_derive::published_members_rkey(&channel_id),
+            &crate::PublishedState {
+                id: String::new(),
+                url: Some(signed.to_string()),
+                older_id: None,
+                fp: None,
+            },
+        )
+        .await;
+        // The first signature, the pass's own, was lost.
+        world.put_packet(&key, Vec::new());
+        let ctx = alice.engagement_ctx();
+        let waits = [std::time::Duration::ZERO; 3];
+        let sink = |lose: usize| LosingSink {
+            world: world.clone(),
+            lose: std::cell::Cell::new(lose),
+            signed: std::cell::Cell::new(0),
+        };
+
+        let one_lost = sink(1);
+        let line =
+            crate::engagement::see_pointer_through(&ctx, &one_lost, &channel_id, &k, &waits).await;
+        assert!(
+            line.ends_with("read back: found after 2 re-sign(s)"),
+            "{line}"
+        );
+        assert_eq!(one_lost.signed.get(), 2);
+
+        // Found at once: nothing signed again.
+        let none_lost = sink(0);
+        let line =
+            crate::engagement::see_pointer_through(&ctx, &none_lost, &channel_id, &k, &waits).await;
+        assert!(line.ends_with("read back: found"), "{line}");
+        assert_eq!(none_lost.signed.get(), 0);
+
+        // Never lands: it stops when the waits run out, and says so.
+        world.put_packet(&key, Vec::new());
+        let all_lost = sink(usize::MAX);
+        let line =
+            crate::engagement::see_pointer_through(&ctx, &all_lost, &channel_id, &k, &waits).await;
+        assert!(
+            line.ends_with("read back: absent after 3 re-sign(s)"),
+            "{line}"
+        );
+        assert_eq!(all_lost.signed.get(), 3);
     }
 
     /// A KNOCK IS SEEN THROUGH TO ITS TALLY WITH NO PASS AT ALL, and leaves nothing owed.
