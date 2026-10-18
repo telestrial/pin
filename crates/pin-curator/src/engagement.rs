@@ -120,6 +120,15 @@ pub struct EngagementOutcome {
     /// did, where `tallies` is what it changed: a fold-only pass folds what moved, and a
     /// crawling pass folds everything this identity holds a record for.
     pub folded: usize,
+    /// Of `folded`, subjects folded because the doc said one was owed: a mark left by an
+    /// instance that stopped between holding a record and folding its subject, this one or
+    /// another of this identity's. Above zero after a start means work was finished that
+    /// would otherwise have waited for a crawl.
+    pub owed: usize,
+    /// Marks left standing because their subject would not fold; the next step retries them.
+    pub owed_left: usize,
+    /// Whether this report is from taking knocks rather than from a pass.
+    pub knocks_taken: bool,
     /// Subjects whose tally was rewritten.
     pub tallies: usize,
     /// Subjects whose tally was removed because nothing endorses them any more.
@@ -1399,57 +1408,6 @@ pub async fn engagement_once<N: crate::net::Network>(
         outcome.added += 1;
     }
 
-    // ONE scan per lane for the whole loop, rather than one per subject.
-    //
-    // Both gathers below used to open with `list_rkeys`, which is `Query::all()` over the
-    // whole doc — so a pass paid two whole-doc scans PER TOUCHED SUBJECT. A crawling pass
-    // touches every subject this identity holds a record for, so that multiplier was the
-    // size of the back catalogue.
-    //
-    // Taken HERE and not reused from the list at the top of the pass, which is the reason
-    // the gathers scanned for themselves: that one predates the write loop above, and a
-    // record written this pass has to be in the set it is folded from. Re-taken once, after
-    // every write and before any fold.
-    //
-    // A second thing falls out and is worth keeping: every subject in this loop now folds
-    // from the log AS OF ONE MOMENT. Scanning per subject meant two subjects in one pass
-    // could be folded against different states of the same log.
-    let log_rkeys = crate::list_rkeys(
-        &ctx.doc,
-        ctx.author_id,
-        pin_derive::ENGAGEMENT_LOG_COLLECTION,
-    )
-    .await
-    .unwrap_or_default();
-    let comment_rkeys =
-        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::COMMENT_LOG_COLLECTION)
-            .await
-            .unwrap_or_default();
-
-    // A crawling pass folds EVERYTHING this identity holds a record for, in either lane.
-    //
-    // This is the self-healing that folding every seen subject on every pass used to give
-    // for free. A pass can fail between writing a record and folding its subject — the
-    // channel-doc write is a `?` — and the next pass finds that record unchanged and marks
-    // nothing, so without this the tally would wait for something unrelated to move. The
-    // crawl period bounds how long it waits. From the logs rather than from `found`, so a
-    // subject whose only records were knocked in by strangers — whom no crawl reads — is
-    // healed too, which the `found` seeding never did.
-    if crawl {
-        touched.extend(
-            log_rkeys
-                .iter()
-                .filter_map(|k| pin_derive::parse_engagement_log_rkey(k))
-                .map(|(subject, _, _)| subject.to_string()),
-        );
-        touched.extend(
-            comment_rkeys
-                .iter()
-                .filter_map(|k| pin_derive::parse_comment_log_rkey(k))
-                .map(|(subject, _, _)| subject.to_string()),
-        );
-    }
-
     // A channel whose members changed: every count in it moves, though no record behind
     // them did. After the drain, so a member who left this pass is already out.
     let mut audiences: HashMap<String, Audience> = HashMap::new();
@@ -1485,25 +1443,34 @@ pub async fn engagement_once<N: crate::net::Network>(
         touched.insert(own_did.to_string());
     }
 
-    // Republish every tally that moved.
-    let scope = FoldScope {
-        settings: &settings,
-        own_did,
-        subjects: &subjects,
-        log_rkeys: &log_rkeys,
-        comment_rkeys: &comment_rkeys,
-        blocked: &blocked,
-        reached: &reached,
-        comments_reached: &comments_reached,
-        graph: &graph,
-        now_iso: &now_iso,
-    };
-    for subject in &touched {
-        fold_subject(ctx, &scope, &mut audiences, subject, &mut outcome).await?;
-    }
+    // Republish every tally that moved, and every one the doc says is owed.
+    let folded = fold_step(
+        ctx,
+        FoldScopeIn {
+            settings: &settings,
+            own_did,
+            subjects: &subjects,
+            blocked: &blocked,
+            reached: &reached,
+            comments_reached: &comments_reached,
+            graph: &graph,
+            now_iso: &now_iso,
+        },
+        &mut audiences,
+        touched.into_iter().map(|s| (s, None)).collect(),
+        crawl,
+        &mut outcome,
+    )
+    .await?;
 
-    // After the fold, so a pass that failed partway leaves the old mark and the next pass
-    // folds the channel again.
+    // After the fold, and only when every subject folded, so a pass that failed partway
+    // leaves the old mark and the next pass folds the channel again.
+    let moved_audiences = if folded.failed == 0 {
+        moved_audiences
+    } else {
+        Vec::new()
+    };
+    let blocks_moved = blocks_moved && folded.failed == 0;
     for (channel_id, fingerprint) in moved_audiences {
         let _ = crate::write_record(
             &ctx.doc,
@@ -1594,6 +1561,7 @@ pub async fn take_knocks<N: crate::net::Network>(
     if owed.is_empty() && pin_rpc::queued(&ctx.inbox) == 0 {
         return Ok(EngagementOutcome {
             knocks_refused: pin_rpc::take_refused(&ctx.inbox),
+            knocks_taken: true,
             ..Default::default()
         });
     }
@@ -1605,7 +1573,10 @@ pub async fn take_knocks<N: crate::net::Network>(
     // A list that will not read takes nothing, leaving every count as it was published:
     // folding without it would put back somebody this identity has blocked.
     let blocked = blocked_actors(ctx, own_did).await?;
-    let mut outcome = EngagementOutcome::default();
+    let mut outcome = EngagementOutcome {
+        knocks_taken: true,
+        ..Default::default()
+    };
 
     // Emptied whatever happens to them. A knock left parked would be re-examined every
     // pass forever, and the inbox has a ceiling it would eventually reach.
@@ -1669,8 +1640,9 @@ pub async fn take_knocks<N: crate::net::Network>(
     // instance that dies between holding a record and folding its subject leaves the doc
     // saying what is left. A knock that turns out not to verify costs one fold of a subject
     // that did not move.
-    let mut due: BTreeMap<String, Option<Vec<u8>>> =
-        owed.into_iter().map(|d| (d.subject, d.mark)).collect();
+    // Marks already owed are added by the fold step itself.
+    drop(owed);
+    let mut due: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
     for knock in knocks.iter().chain(&comment_knocks) {
         let Some(subject) = knock["subject"].as_str() else {
             continue;
@@ -1873,16 +1845,6 @@ pub async fn take_knocks<N: crate::net::Network>(
     )
     .await;
 
-    // A listing that will not read leaves every mark for the next call. Folding from an
-    // empty one would publish every count as zero.
-    let log_rkeys = crate::list_rkeys(
-        &ctx.doc,
-        ctx.author_id,
-        pin_derive::ENGAGEMENT_LOG_COLLECTION,
-    )
-    .await?;
-    let comment_rkeys =
-        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
     let graph = {
         let mut g = graph_actors(&settings);
         g.insert(own_did.to_string());
@@ -1891,36 +1853,28 @@ pub async fn take_knocks<N: crate::net::Network>(
     // Nobody's directory was read, so no retention check is stamped: each tally carries
     // forward the one it had.
     let reached = BTreeSet::new();
-    let scope = FoldScope {
-        settings: &settings,
-        own_did,
-        subjects: &subjects,
-        log_rkeys: &log_rkeys,
-        comment_rkeys: &comment_rkeys,
-        blocked: &blocked,
-        reached: &reached,
-        comments_reached: &comments_reached,
-        graph: &graph,
-        now_iso: &now_iso,
-    };
     let mut audiences: HashMap<String, Audience> = HashMap::new();
-    let mut floors: BTreeSet<String> = BTreeSet::new();
-    let mut folded: Vec<(&String, &Option<Vec<u8>>)> = Vec::new();
-    for (subject, mark) in &due {
-        // One subject that will not fold keeps its mark and does not hold up the others.
-        match fold_subject(ctx, &scope, &mut audiences, subject, &mut outcome).await {
-            Ok(()) => {
-                folded.push((subject, mark));
-                if let Some(channel_id) = subjects.get(subject) {
-                    floors.insert(channel_id.clone());
-                }
-            }
-            Err(e) => outcome.problems.push(problem(subject, "fold", &e)),
-        }
-    }
+    let folded = fold_step(
+        ctx,
+        FoldScopeIn {
+            settings: &settings,
+            own_did,
+            subjects: &subjects,
+            blocked: &blocked,
+            reached: &reached,
+            comments_reached: &comments_reached,
+            graph: &graph,
+            now_iso: &now_iso,
+        },
+        &mut audiences,
+        due,
+        false,
+        &mut outcome,
+    )
+    .await?;
 
     let seated = crate::members::seated_channels(&ctx.doc, ctx.author_id).await?;
-    for channel_id in &floors {
+    for channel_id in &folded.channels {
         let Some(k) = owned_channel_key(&settings, channel_id) else {
             continue;
         };
@@ -1932,14 +1886,6 @@ pub async fn take_knocks<N: crate::net::Network>(
             &mut outcome,
         )
         .await;
-    }
-
-    // Last, once each fold has landed. A floor that failed to publish does not hold its
-    // mark: the floor is fingerprinted and every pass retries it.
-    for (subject, mark) in folded {
-        if let Some(mark) = mark {
-            crate::due::clear(&ctx.doc, &ctx.blobs, ctx.author_id, subject, mark).await?;
-        }
     }
 
     Ok(outcome)
@@ -2006,6 +1952,131 @@ async fn publish_floor<N: crate::net::Network>(
             }
         }
     }
+}
+
+/// The pass-wide inputs a fold step reads, before the logs are listed.
+#[derive(Clone, Copy)]
+struct FoldScopeIn<'a> {
+    settings: &'a SettingsView,
+    own_did: &'a str,
+    subjects: &'a SubjectTable,
+    blocked: &'a BTreeSet<String>,
+    reached: &'a BTreeSet<String>,
+    comments_reached: &'a BTreeSet<String>,
+    graph: &'a BTreeSet<String>,
+    now_iso: &'a str,
+}
+
+/// What a fold step did: the channels whose subjects folded, and how many would not.
+struct Folded {
+    channels: BTreeSet<String>,
+    failed: usize,
+}
+
+/// Fold `due` — subjects with the mark that names each, when one was written — and every
+/// subject the doc says is owed a fold, then clear each mark whose fold landed.
+///
+/// The one place a tally is folded, whoever asked: a pass for what it moved, a knock for
+/// what it named. The logs are listed HERE, after whatever wrote to them and once for the
+/// whole step, so every subject folds from the log as of one moment and a record written
+/// before the step is in the set its subject is folded from. A listing that will not read
+/// folds nothing and leaves every mark: folding from an empty one would publish every count
+/// as zero.
+///
+/// `everything` folds every subject either log holds a record for — the self-healing a
+/// crawling pass gives. A pass can fail between writing a record and folding its subject,
+/// and the next one finds that record unchanged and moves nothing, so without it the tally
+/// would wait for something unrelated to move. Taken from the logs rather than from what a
+/// pass saw, so a subject whose only records were knocked in by strangers, whom no crawl
+/// reads, is healed too.
+///
+/// A subject that will not fold keeps its mark and does not hold up the others.
+async fn fold_step<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    scope: FoldScopeIn<'_>,
+    audiences: &mut HashMap<String, Audience>,
+    mut due: BTreeMap<String, Option<Vec<u8>>>,
+    everything: bool,
+    outcome: &mut EngagementOutcome,
+) -> Result<Folded, String> {
+    // Subjects only a mark asked for, so a report can say what was finished for somebody else.
+    let mut owed_only: BTreeSet<String> = BTreeSet::new();
+    for owed in crate::due::outstanding(&ctx.doc, &ctx.blobs, ctx.author_id).await? {
+        if !due.contains_key(&owed.subject) {
+            owed_only.insert(owed.subject.clone());
+        }
+        let mark = due.entry(owed.subject).or_insert(None);
+        if mark.is_none() {
+            *mark = owed.mark;
+        }
+    }
+    let log_rkeys = crate::list_rkeys(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::ENGAGEMENT_LOG_COLLECTION,
+    )
+    .await?;
+    let comment_rkeys =
+        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::COMMENT_LOG_COLLECTION).await?;
+    if everything {
+        let held = log_rkeys
+            .iter()
+            .filter_map(|k| pin_derive::parse_engagement_log_rkey(k))
+            .map(|(subject, _, _)| subject.to_string())
+            .chain(
+                comment_rkeys
+                    .iter()
+                    .filter_map(|k| pin_derive::parse_comment_log_rkey(k))
+                    .map(|(subject, _, _)| subject.to_string()),
+            );
+        for subject in held {
+            due.entry(subject).or_insert(None);
+        }
+    }
+
+    let fold_scope = FoldScope {
+        settings: scope.settings,
+        own_did: scope.own_did,
+        subjects: scope.subjects,
+        log_rkeys: &log_rkeys,
+        comment_rkeys: &comment_rkeys,
+        blocked: scope.blocked,
+        reached: scope.reached,
+        comments_reached: scope.comments_reached,
+        graph: scope.graph,
+        now_iso: scope.now_iso,
+    };
+    let mut done = Folded {
+        channels: BTreeSet::new(),
+        failed: 0,
+    };
+    let mut landed: Vec<(&String, &Option<Vec<u8>>)> = Vec::new();
+    for (subject, mark) in &due {
+        match fold_subject(ctx, &fold_scope, audiences, subject, outcome).await {
+            Ok(()) => {
+                landed.push((subject, mark));
+                if owed_only.contains(subject) {
+                    outcome.owed += 1;
+                }
+                if let Some(channel_id) = scope.subjects.get(subject) {
+                    done.channels.insert(channel_id.clone());
+                }
+            }
+            Err(e) => {
+                done.failed += 1;
+                if mark.is_some() {
+                    outcome.owed_left += 1;
+                }
+                outcome.problems.push(problem(subject, "fold", &e));
+            }
+        }
+    }
+    for (subject, mark) in landed {
+        if let Some(mark) = mark {
+            crate::due::clear(&ctx.doc, &ctx.blobs, ctx.author_id, subject, mark).await?;
+        }
+    }
+    Ok(done)
 }
 
 /// What every subject folded in one pass reads, gathered once for the pass.
@@ -2793,7 +2864,11 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
             // woke it. Reported only when there was something to take, so a start with nothing
             // owed says nothing.
             if (by_knock || pin_rpc::queued(&ctx.inbox) > 0) && knocked_or_owed(&ctx).await {
-                on_pass(take_knocks(&ctx, &own_did, now_iso()).await);
+                on_pass(
+                    take_knocks(&ctx, &own_did, now_iso())
+                        .await
+                        .map_err(|e| format!("taking knocks: {e}")),
+                );
             }
             if !by_knock || (ticks == 0 && !out_of_band) {
                 let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);

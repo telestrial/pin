@@ -2360,13 +2360,93 @@ mod visibility {
             None
         );
 
-        crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
+        let taken = crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
             .await
             .expect("take");
         assert_eq!(
             channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
             Some(1),
             "the owed fold ran"
+        );
+        assert_eq!(
+            (taken.knocks_taken, taken.owed, taken.owed_left),
+            (true, 1, 0),
+            "and the report says it finished one owed fold"
+        );
+        assert!(
+            crate::due::outstanding(&john.doc, &john.blobs, john.author_id)
+                .await
+                .expect("list")
+                .is_empty()
+        );
+    }
+
+    /// AN ORDINARY PASS FINISHES AN OWED FOLD TOO — which is how a mark that synced in from
+    /// another of this identity's instances is picked up with nothing knocked here.
+    #[tokio::test]
+    async fn a_pass_finishes_a_fold_another_instance_left_owed() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        john.follows_and_publishes(&[]).await;
+        let subject = own_post_subject(&john);
+        let ctx = john.engagement_ctx();
+        // The pass a start runs, which settles the marks a first pass refolds everything for.
+        crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:00.000Z".into(),
+            false,
+            false,
+        )
+        .await
+        .expect("first pass");
+
+        let like = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&alice.app_key),
+            pin_engagement::KIND_LIKE,
+            &subject,
+            "version-1",
+            "2026-10-17T00:00:01.000Z",
+            None,
+        )
+        .expect("sign");
+        crate::due::mark(
+            &john.doc,
+            john.author_id,
+            &subject,
+            "2026-10-17T00:00:01.500Z",
+            "another instance",
+        )
+        .await
+        .expect("mark");
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::ENGAGEMENT_LOG_COLLECTION,
+            &pin_derive::engagement_log_rkey(&subject, pin_engagement::KIND_LIKE, &alice.did),
+            serde_json::to_vec(&like).unwrap(),
+        )
+        .await
+        .expect("hold");
+
+        let pass = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:02.000Z".into(),
+            false,
+            false,
+        )
+        .await
+        .expect("pass");
+        assert_eq!(
+            (pass.knocks_taken, pass.owed),
+            (false, 1),
+            "a pass, finishing one owed fold"
+        );
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            Some(1)
         );
         assert!(
             crate::due::outstanding(&john.doc, &john.blobs, john.author_id)

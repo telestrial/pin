@@ -1557,6 +1557,8 @@ pub async fn curator_start_engagement(
                     // From somebody blocked, in every lane: proof in the log that a block holds.
                     let held_back = o.held_back + c.held_back + o.mentions.held_back;
                     if o.added > 0
+                        || o.owed > 0
+                        || o.owed_left > 0
                         || o.withdrawn > 0
                         || held_back > 0
                         || o.unreachable > 0
@@ -1575,9 +1577,13 @@ pub async fn curator_start_engagement(
                         || comment_withdrawals > 0
                         || !o.problems.is_empty()
                     {
+                        // What took the knocks says so, apart from a pass: the two now run
+                        // separately, and which one did the work is half of reading the line.
+                        let what = if o.knocks_taken { "knocks" } else { "engagement" };
                         log::info!(
-                            "curator engagement: reached {} unreachable {} added {} withdrawn {} folded {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
-                            o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.tallies,
+                            "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
+                            o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.owed,
+                            o.owed_left, o.tallies,
                             o.cleared, o.rejected, o.not_ours, o.published,
                             o.publish_failed, o.members_published, o.members_failed,
                             o.invitations, o.requests, o.denials, o.members_left, held_back,
@@ -1589,7 +1595,7 @@ pub async fn curator_start_engagement(
                             comment_withdrawal_section
                         );
                         if !o.problems.is_empty() {
-                            log::warn!("curator engagement: {}", o.problems.join("; "));
+                            log::warn!("curator {what}: {}", o.problems.join("; "));
                         }
                     }
                 }
