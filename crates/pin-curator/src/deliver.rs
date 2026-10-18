@@ -1454,25 +1454,21 @@ fn deliverable_written(event: &LiveEvent) -> bool {
     let key = String::from_utf8_lossy(key);
     // A gesture or a comment made here asks for delivery itself (`gesture`), and so does the
     // identity loop for the follows it signs; so do an invitation (`members`), a request or
-    // its withdrawal, and a denial (`access`). One that syncs in from another instance of
-    // this identity is the one that wakes it: that instance may have stopped before it
+    // its withdrawal, and a denial (`access`), and a post published or edited, whose
+    // mentions are pointed at it (`own_manifest`). One that syncs in from another instance
+    // of this identity is the one that wakes it: that instance may have stopped before it
     // knocked.
-    if Lane::ALL
-        .iter()
-        .map(|lane| lane.records())
-        .chain([
-            pin_derive::MEMBERS_COLLECTION,
-            pin_derive::JOIN_REQUEST_COLLECTION,
-            pin_derive::JOIN_DECISION_COLLECTION,
-        ])
-        .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
-    {
-        return remote;
-    }
-    // A post published or edited: who it mentions is pointed at it.
-    key.starts_with(&pin_derive::collection_prefix(
-        crate::own_manifest::OWN_MANIFEST_COLLECTION,
-    ))
+    remote
+        && Lane::ALL
+            .iter()
+            .map(|lane| lane.records())
+            .chain([
+                pin_derive::MEMBERS_COLLECTION,
+                pin_derive::JOIN_REQUEST_COLLECTION,
+                pin_derive::JOIN_DECISION_COLLECTION,
+                crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            ])
+            .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
 }
 
 /// What ended a wait.
@@ -1722,9 +1718,11 @@ mod tests {
         }
         assert!(!deliverable_written(&wrote("invite-deliver/chan:seat")));
         assert!(!deliverable_written(&wrote("invite-box/chan:seat")));
-        // A post published: who it names is pointed at it now, not a cadence from now. Its
-        // marks are its own and must not wake the loop that writes them.
-        assert!(deliverable_written(&wrote("channel/chan")));
+        // A post published asks: who it names is pointed at it now, not a cadence from now.
+        // Synced in, it wakes the loop. Its marks are its own and must not wake the loop that
+        // writes them.
+        assert!(!deliverable_written(&wrote("channel/chan")));
+        assert!(deliverable_written(&crate::testnet::synced("channel/chan")));
         assert!(!deliverable_written(&wrote(
             "mention-deliver/chan:abc:did:dht:x"
         )));
