@@ -272,6 +272,15 @@ pub async fn live_instances(
         .collect()
 }
 
+/// Whether `node_id` is one of this identity's own instances: any registration in the doc,
+/// live or not, since every one was written by a device holding this identity's keys.
+pub(crate) async fn is_own_instance(doc: &Doc, author_id: AuthorId, node_id: &str) -> bool {
+    crate::list_rkeys(doc, author_id, INSTANCE_COLLECTION)
+        .await
+        .map(|ids| ids.iter().any(|id| id == node_id))
+        .unwrap_or(false)
+}
+
 /// Every registration in the doc, keyed by node id. Unreadable entries are skipped
 /// rather than failing the read — one malformed record must not hide the rest.
 async fn read_registrations(
