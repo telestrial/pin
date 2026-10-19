@@ -46,11 +46,43 @@ pub struct ServeContext {
 ///
 /// One at a time: an answer is a settings read, a few key derivations and a publish-state
 /// read, so a queue does not form behind it in practice.
+///
+/// Every answer is logged, a refusal with why. The reason is for this log only: on the wire
+/// every refusal is one reset, and a requester learns nothing from it.
 pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
     while let Some(request) = requests.next().await {
-        let reply = answer(&ctx, &request.pointer).await;
-        request.answer(reply);
+        let key = short(&request.pointer);
+        let node = short(&request.requester.to_string());
+        match answer(&ctx, &request.pointer).await {
+            Ok(served) => {
+                log::info!(
+                    "curator get: served {key} to {node}{}",
+                    if served.with_object {
+                        " with its object"
+                    } else {
+                        ", packet only"
+                    }
+                );
+                request.answer(Some(served.bytes));
+            }
+            Err(why) => {
+                log::info!("curator get: refused {key} to {node}: {why}");
+                request.answer(None);
+            }
+        }
     }
+}
+
+/// The first eight characters of a key or node id, which is enough to tell them apart in a log.
+fn short(s: &str) -> String {
+    s.chars().take(8).collect()
+}
+
+/// A reply ready to write, and whether it carries the object.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Served {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) with_object: bool,
 }
 
 /// What a servable pointer is, and how to check the held packet is the current one.
@@ -61,13 +93,15 @@ struct Servable {
     url_in: fn(&[TxtRecord]) -> Option<String>,
 }
 
-/// The reply for one pointer, or `None` to refuse it.
-pub(crate) async fn answer(ctx: &ServeContext, pointer: &str) -> Option<Vec<u8>> {
-    let key = pin_pkarr::parse_key(pointer).ok()?.to_string();
-    let servable = servable(ctx, &key).await?;
+/// The reply for one pointer, or why it is refused.
+pub(crate) async fn answer(ctx: &ServeContext, pointer: &str) -> Result<Served, &'static str> {
+    let key = pin_pkarr::parse_key(pointer)
+        .map_err(|_| "not a key")?
+        .to_string();
+    let servable = servable(ctx, &key).await.ok_or("not servable")?;
 
-    let records = pin_pkarr::published_records(&key)?;
-    let named = (servable.url_in)(&records)?;
+    let records = pin_pkarr::published_records(&key).ok_or("not held")?;
+    let named = (servable.url_in)(&records).ok_or("names no object")?;
     let published_key = pin_derive::published_key(&ctx.app_key);
     let current = read_published(
         &ctx.doc,
@@ -76,17 +110,21 @@ pub(crate) async fn answer(ctx: &ServeContext, pointer: &str) -> Option<Vec<u8>>
         &published_key,
         &servable.rkey,
     )
-    .await?
-    .url?;
+    .await
+    .and_then(|state| state.url)
+    .ok_or("no publish state")?;
     if named != current {
-        return None;
+        return Err("superseded");
     }
 
-    let packet = pin_pkarr::published_packet(&key)?;
+    let packet = pin_pkarr::published_packet(&key).ok_or("not held")?;
     let object = pin_channel::published_object(&key)
         .filter(|held| held.public && held.item_url == named)
         .map(|held| held.blob.into_bytes());
-    pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply { packet, object })
+    let with_object = object.is_some();
+    let bytes = pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply { packet, object })
+        .ok_or("too large")?;
+    Ok(Served { bytes, with_object })
 }
 
 /// Whether `key` is one this identity serves to anyone, and what it is.
@@ -231,7 +269,8 @@ mod tests {
         current(&ctx, &manifest_rkey(&keys[0]), "sia://v2").await;
 
         let reply = answer(&ctx, &key).await.expect("served");
-        let reply = pin_rpc::decode_pointer_reply(&reply).unwrap();
+        assert!(reply.with_object);
+        let reply = pin_rpc::decode_pointer_reply(&reply.bytes).unwrap();
         let (records, _) = pin_pkarr::verify_relay_payload(&key, &reply.packet)
             .expect("the packet verifies against the key asked for");
         assert_eq!(
@@ -249,14 +288,14 @@ mod tests {
         let (_bob, ctx, keys) = owner(12).await;
         let key = hold_manifest(&keys[0], "sia://v4", true);
         current(&ctx, &manifest_rkey(&keys[0]), "sia://v5").await;
-        assert_eq!(answer(&ctx, &key).await, None);
+        assert_eq!(answer(&ctx, &key).await, Err("superseded"));
     }
 
     #[tokio::test]
     async fn a_pointer_with_no_publish_state_is_refused() {
         let (_bob, ctx, keys) = owner(13).await;
         let key = hold_manifest(&keys[0], "sia://v1", true);
-        assert_eq!(answer(&ctx, &key).await, None);
+        assert_eq!(answer(&ctx, &key).await, Err("no publish state"));
     }
 
     #[tokio::test]
@@ -265,7 +304,7 @@ mod tests {
         for k in [&keys[1], &keys[2]] {
             let key = hold_manifest(k, "sia://held", false);
             current(&ctx, &manifest_rkey(k), "sia://held").await;
-            assert_eq!(answer(&ctx, &key).await, None);
+            assert_eq!(answer(&ctx, &key).await, Err("not servable"));
         }
     }
 
@@ -274,8 +313,8 @@ mod tests {
         let (_bob, ctx, keys) = owner(15).await;
         current(&ctx, &manifest_rkey(&keys[0]), "sia://v1").await;
         let key = pin_channel::manifest_locator_key(&keys[0]).unwrap();
-        assert_eq!(answer(&ctx, &key).await, None);
-        assert_eq!(answer(&ctx, "not a key").await, None);
+        assert_eq!(answer(&ctx, &key).await, Err("not held"));
+        assert_eq!(answer(&ctx, "not a key").await, Err("not a key"));
     }
 
     #[tokio::test]
@@ -291,7 +330,8 @@ mod tests {
         );
         current(&ctx, &manifest_rkey(&keys[0]), "sia://new").await;
 
-        let reply = pin_rpc::decode_pointer_reply(&answer(&ctx, &key).await.unwrap()).unwrap();
+        let reply =
+            pin_rpc::decode_pointer_reply(&answer(&ctx, &key).await.unwrap().bytes).unwrap();
         assert_eq!(reply.object, None);
     }
 
@@ -307,7 +347,8 @@ mod tests {
         let reply = answer(&ctx, &format!("did:dht:{did}"))
             .await
             .expect("served");
-        let reply = pin_rpc::decode_pointer_reply(&reply).unwrap();
+        assert!(!reply.with_object);
+        let reply = pin_rpc::decode_pointer_reply(&reply.bytes).unwrap();
         assert_eq!(reply.object, None);
         assert!(!reply.packet.is_empty());
     }
