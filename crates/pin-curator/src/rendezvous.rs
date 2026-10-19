@@ -190,7 +190,7 @@ async fn advertise(
     )
     .await?;
 
-    let existing = read_directory(rv_seed).await;
+    let existing = read_directory(rv_seed).await?;
     let merged = merge_directory(
         existing,
         Entry {
@@ -211,15 +211,22 @@ async fn advertise(
     Ok(merged)
 }
 
-/// The directory as currently published, or empty when it can't be read.
-async fn read_directory(rv_seed: &[u8; 32]) -> Vec<Entry> {
-    let Ok(public_key) = pin_pkarr::public_key_from_seed(rv_seed) else {
-        return Vec::new();
-    };
-    let Ok(records) = pin_pkarr::resolve(&public_key).await else {
-        return Vec::new();
-    };
-    parse_directory(&pin_pkarr::rejoin_txt(&records, DIR_PREFIX))
+/// The directory as currently published: empty when the network answered that none is,
+/// and an error when nobody answered.
+///
+/// The two must not meet, because the directory is merged into and republished: reading
+/// "nobody answered" as an empty directory republishes one naming this instance alone,
+/// and every other instance drops out of it until it re-adds itself. A directory that
+/// was read and would not parse is still read as empty — see `parse_directory`.
+async fn read_directory(rv_seed: &[u8; 32]) -> Result<Vec<Entry>, String> {
+    let public_key = pin_pkarr::public_key_from_seed(rv_seed)?;
+    match pin_pkarr::lookup(&public_key).await? {
+        pin_pkarr::Lookup::Found(records) => Ok(parse_directory(&pin_pkarr::rejoin_txt(
+            &records, DIR_PREFIX,
+        ))),
+        pin_pkarr::Lookup::Absent => Ok(Vec::new()),
+        pin_pkarr::Lookup::Unknown(why) => Err(format!("directory: nobody answered: {why}")),
+    }
 }
 
 /// Resolve one peer's ticket, or `None` when it isn't there yet.
@@ -255,7 +262,11 @@ pub async fn rendezvous_once(
             outcome.advertised = true;
             dir
         }
-        Err(_) => read_directory(&rv_seed).await,
+        Err(e) => {
+            log::warn!("curator rendezvous: not advertised this pass: {e}");
+            // Nothing to connect to this pass when the directory will not read either.
+            read_directory(&rv_seed).await.unwrap_or_default()
+        }
     };
 
     let peers = pick_peers(&dir, &ctx.instance_id, now_secs, ENTRY_TTL_SECS);
