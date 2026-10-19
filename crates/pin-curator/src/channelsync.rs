@@ -39,8 +39,11 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr as _;
 use std::time::Duration;
 
+use iroh::EndpointAddr;
 use iroh_blobs::api::Store;
-use iroh_docs::{api::Doc, engine::LiveEvent, store::Query, AuthorId, DocTicket};
+use iroh_docs::{
+    api::Doc, engine::LiveEvent, store::Query, AuthorId, Capability, DocTicket, NamespaceId,
+};
 use n0_future::{boxed::BoxStream, StreamExt as _};
 use pin_derive::record_key;
 use pin_engagement::Aggregate;
@@ -76,6 +79,9 @@ pub struct ChannelSyncOutcome {
     pub unavailable: usize,
     /// Channels that failed to import. The next pass retries.
     pub failed: usize,
+    /// Of `imported`, the ones that needed no DHT lookup: the doc's capability was held and
+    /// the crawl's record of the author said where to dial.
+    pub held: usize,
     /// Manifests pushed into `sub/<id>` since the last report.
     pub pushed: usize,
     /// Pushed manifests refused for being older than what's cached.
@@ -148,9 +154,12 @@ async fn reconcile(
             outcome.unavailable += 1;
             continue;
         };
-        match import_channel(ctx, channel_id, &content.key).await {
-            Ok(Some((doc, stream))) => {
+        match import_channel(ctx, channel_id, author, &content.key).await {
+            Ok(Some((doc, stream, looked_up))) => {
                 events.add(stream);
+                if !looked_up {
+                    outcome.held += 1;
+                }
                 let w = Watched {
                     key: k,
                     author: (*author).to_string(),
@@ -174,10 +183,20 @@ async fn reconcile(
     Ok(outcome)
 }
 
-/// Resolve one channel's read ticket and import it, live-syncing from its author.
+/// Import one channel's doc and live-sync it from its author.
 ///
-/// `Ok(None)` when the author publishes no ticket, or it hasn't propagated — the
-/// ordinary case, and the reason this returns an option rather than an error.
+/// What an import needs is the doc's read capability and somewhere to dial. Both are held
+/// when this channel was imported before and the crawl has read its author: the
+/// capability in `doc-cap/<channelID>`, written the first time, and the author's endpoints
+/// in their `directory/<did>` record. Only what is missing sends this to the DHT for the
+/// author's ticket — which is also where a capability is first learned, and where an
+/// author the crawl has not read yet is found.
+///
+/// `Ok(None)` when there is no capability or nowhere to dial: an author who publishes no
+/// ticket, or is unreachable, is the ordinary case and the channel stays on the polling
+/// rung. A capability with no address is not imported, because a replica dialing nobody
+/// would be counted as watched and never looked at again. The flag says whether a lookup
+/// was made.
 ///
 /// Subscribes BEFORE starting sync, so the first reconciliation's events can't be
 /// missed: that initial catch-up is the one we most want to see.
@@ -185,26 +204,38 @@ async fn reconcile(
 async fn import_channel(
     ctx: &ChannelSyncContext,
     channel_id: &str,
+    author: &str,
     content_key: &[u8; 32],
-) -> Result<Option<(Doc, BoxStream<(String, LiveEvent)>)>, String> {
-    let seed = pin_derive::channel_doc_ticket_seed(content_key);
-    let public_key = pin_pkarr::public_key_from_seed(&seed)?;
-    let records = match pin_pkarr::resolve(&public_key).await {
-        Ok(r) => r,
-        // Unresolvable reads the same as unpublished here: either way there is no live
-        // path to this author right now.
-        Err(_) => return Ok(None),
+) -> Result<Option<(Doc, BoxStream<(String, LiveEvent)>, bool)>, String> {
+    let held = held_namespace(ctx, channel_id).await;
+    let mut nodes = held_reach(ctx, author).await;
+    let mut namespace = held;
+    let looked_up = namespace.is_none() || nodes.is_empty();
+    if looked_up {
+        if let Some(DocTicket {
+            capability,
+            nodes: found,
+        }) = resolve_ticket(channel_id, content_key).await?
+        {
+            let id = capability.id();
+            if held != Some(id) {
+                remember_namespace(ctx, channel_id, id).await?;
+            }
+            namespace = Some(id);
+            nodes.extend(found);
+        }
+    }
+    let Some(namespace) = namespace else {
+        return Ok(None);
     };
-    let raw = pin_pkarr::rejoin_txt(&records, TICKET_PREFIX);
-    if raw.is_empty() {
+    if nodes.is_empty() {
         return Ok(None);
     }
-    let ticket = DocTicket::from_str(&raw).map_err(|e| format!("{channel_id}: bad ticket: {e}"))?;
-    let DocTicket { capability, nodes } = ticket;
 
+    // Read, whatever the ticket carried: a subscriber never writes to its author's doc.
     let doc = ctx
         .docs
-        .import_namespace(capability)
+        .import_namespace(Capability::Read(namespace))
         .await
         .map_err(|e| format!("{channel_id}: import: {e}"))?;
     let stream = doc
@@ -223,7 +254,85 @@ async fn import_channel(
             None
         }
     }));
-    Ok(Some((doc, tagged)))
+    Ok(Some((doc, tagged, looked_up)))
+}
+
+/// The author's ticket for a channel's live doc, `None` when none is published or nobody
+/// answered — either way there is no live path to this author right now.
+async fn resolve_ticket(
+    channel_id: &str,
+    content_key: &[u8; 32],
+) -> Result<Option<DocTicket>, String> {
+    let seed = pin_derive::channel_doc_ticket_seed(content_key);
+    let public_key = pin_pkarr::public_key_from_seed(&seed)?;
+    let Ok(records) = pin_pkarr::resolve(&public_key).await else {
+        return Ok(None);
+    };
+    let raw = pin_pkarr::rejoin_txt(&records, TICKET_PREFIX);
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    DocTicket::from_str(&raw)
+        .map(Some)
+        .map_err(|e| format!("{channel_id}: bad ticket: {e}"))
+}
+
+/// The cached read capability of a channel's live doc.
+///
+/// On a private channel a member who has been removed may still hold this. That is no new
+/// exposure: the namespace never changes, they held it before, and what the doc carries is
+/// sealed under the channel's current key.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DocCap {
+    namespace: String,
+}
+
+async fn held_namespace(ctx: &ChannelSyncContext, channel_id: &str) -> Option<NamespaceId> {
+    let raw = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::DOC_CAP_COLLECTION,
+        channel_id,
+    )
+    .await
+    .ok()??;
+    let cap: DocCap = serde_json::from_slice(&raw).ok()?;
+    cap.namespace.parse().ok()
+}
+
+async fn remember_namespace(
+    ctx: &ChannelSyncContext,
+    channel_id: &str,
+    namespace: NamespaceId,
+) -> Result<(), String> {
+    let value = serde_json::to_vec(&DocCap {
+        namespace: namespace.to_string(),
+    })
+    .map_err(|e| format!("{channel_id}: encode capability: {e}"))?;
+    crate::write_record(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::DOC_CAP_COLLECTION,
+        channel_id,
+        value,
+    )
+    .await
+}
+
+/// Where the crawl last read this author could be dialed. Any tier: a stale address here
+/// costs a background dial that fails, where delivery pays a timeout in line.
+async fn held_reach(ctx: &ChannelSyncContext, author: &str) -> Vec<EndpointAddr> {
+    crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, author)
+        .await
+        .map(|record| {
+            record
+                .reach
+                .iter()
+                .filter_map(crate::instance::dial_addr)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether an event means something arrived that we should re-read.
@@ -893,6 +1002,53 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(push().await, TallyPush::Cached));
+    }
+
+    #[tokio::test]
+    async fn a_held_capability_and_a_crawled_author_import_with_no_lookup() {
+        // The restart case: the doc's capability was learned on an earlier import and the
+        // crawl has read the author, so nothing about the import needs the DHT.
+        let world = crate::testnet::World::new();
+        let author = crate::testnet::Identity::new(&world, 1).await;
+        let bob = crate::testnet::Identity::new(&world, 2).await;
+        let ctx = ChannelSyncContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            docs: bob.docs.clone(),
+            app_key: bob.app_key,
+        };
+        let channel_id = "yuq7aw4ke7u4pngi";
+        let namespace = iroh_docs::NamespaceSecret::from_bytes(&[9u8; 32]).id();
+
+        remember_namespace(&ctx, channel_id, namespace)
+            .await
+            .unwrap();
+        assert_eq!(held_namespace(&ctx, channel_id).await, Some(namespace));
+
+        let node_id = "1238ae212c14022ec58c4d4f3a8d97c88308caa7bee544a930bd9902c7d40ee1";
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::DIRECTORY_COLLECTION,
+            &author.did,
+            serde_json::to_vec(&serde_json::json!({
+                "reach": [{ "nodeID": node_id, "relay": "https://relay.example./" }],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(held_reach(&ctx, &author.did).await.len(), 1);
+
+        let (_, _, looked_up) = import_channel(&ctx, channel_id, &author.did, &[0u8; 32])
+            .await
+            .unwrap()
+            .expect("imported from what is held");
+        assert!(
+            !looked_up,
+            "an import with everything held made a DHT lookup"
+        );
     }
 
     #[test]

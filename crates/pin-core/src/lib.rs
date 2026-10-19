@@ -727,6 +727,7 @@ pub async fn start_channel_sync_loop(
                 let report = match &result {
                     Ok(o) => serde_json::json!({
                         "imported": o.imported,
+                        "held": o.held,
                         "watching": o.watching,
                         "unavailable": o.unavailable,
                         "failed": o.failed,

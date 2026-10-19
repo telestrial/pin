@@ -1351,8 +1351,8 @@ pub async fn curator_start_channel_sync(
                     || o.threads > 0
                 {
                     log::info!(
-                        "curator channel sync: imported {} watching {} unavailable {} failed {} pushed {} stale {} tallies {} threads {}",
-                        o.imported, o.watching, o.unavailable, o.failed, o.pushed, o.stale, o.tallies, o.threads
+                        "curator channel sync: imported {} (held {}) watching {} unavailable {} failed {} pushed {} stale {} tallies {} threads {}",
+                        o.imported, o.held, o.watching, o.unavailable, o.failed, o.pushed, o.stale, o.tallies, o.threads
                     );
                 }
             }
