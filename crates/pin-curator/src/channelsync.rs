@@ -277,6 +277,24 @@ async fn resolve_ticket(
         .map_err(|e| format!("{channel_id}: bad ticket: {e}"))
 }
 
+/// Hand an author's live replicas where the crawl last read them to be.
+///
+/// Additive: `start_sync` on a doc already syncing records the addresses in the engine's
+/// address book and dials each, leaving the peers it had alone. So an author whose device
+/// moved is reached again without the replica being imported anew — and an address that
+/// has not moved costs one sync round that finds nothing to exchange.
+async fn redial_author(ctx: &ChannelSyncContext, watched: &HashMap<String, Watched>, did: &str) {
+    let nodes = held_reach(ctx, did).await;
+    if nodes.is_empty() {
+        return;
+    }
+    for (channel_id, w) in watched.iter().filter(|(_, w)| w.author == did) {
+        if let Err(e) = w.doc.start_sync(nodes.clone()).await {
+            log::warn!("curator channel sync: {channel_id}: redial {did}: {e}");
+        }
+    }
+}
+
 /// The cached read capability of a channel's live doc.
 ///
 /// On a private channel a member who has been removed may still hold this. That is no new
@@ -711,35 +729,56 @@ async fn scan_tallies(
 /// base32, so a wake cannot be read as a replica's event.
 const KEY_WAKE: &str = "key:";
 
-/// This identity's own doc, as the channels a content key was just written for.
-async fn key_wakes(doc: &Doc) -> Option<BoxStream<(String, LiveEvent)>> {
+/// The tag a reach wake carries, followed by the did whose crawl record was written.
+const REACH_WAKE: &str = "reach:";
+
+/// This identity's own doc, as the two writes this loop acts on: a content key for a channel
+/// (the climb), and the crawl's record of a person, which carries where they can be dialed.
+async fn own_doc_wakes(doc: &Doc) -> Option<BoxStream<(String, LiveEvent)>> {
     let stream = match doc.subscribe().await {
         Ok(stream) => stream,
         Err(e) => {
             log::warn!(
-                "curator channel sync: no key wakes ({e}); a member's climb rescans on reconcile alone"
+                "curator channel sync: no own-doc wakes ({e}); a member's climb and an author's move are seen on reconcile alone"
             );
             return None;
         }
     };
-    let prefix = pin_derive::collection_prefix(pin_derive::CONTENT_KEY_COLLECTION);
+    let keys = pin_derive::collection_prefix(pin_derive::CONTENT_KEY_COLLECTION);
+    let directories = pin_derive::collection_prefix(pin_derive::DIRECTORY_COLLECTION);
     Some(Box::pin(stream.filter_map(move |ev| {
         let ev = ev
-            .map_err(|e| log::warn!("curator channel sync: a key event arrived as an error: {e}"))
+            .map_err(|e| {
+                log::warn!("curator channel sync: an own-doc event arrived as an error: {e}")
+            })
             .ok()?;
-        let channel = key_wake_channel(&ev, &prefix)?;
-        Some((format!("{KEY_WAKE}{channel}"), ev))
+        let tag = own_doc_wake(&ev, &keys, &directories)?;
+        Some((tag, ev))
     })))
 }
 
-/// The channel a write of a content key names, from its rkey `<channelID>:<epoch>;`.
-fn key_wake_channel(event: &LiveEvent, prefix: &str) -> Option<String> {
+/// The tagged wake an own-doc write is, or `None` for one this loop does not act on.
+fn own_doc_wake(event: &LiveEvent, keys: &str, directories: &str) -> Option<String> {
+    if let Some(channel) = key_wake_channel(event, keys) {
+        return Some(format!("{KEY_WAKE}{channel}"));
+    }
+    let did = written_rkey(event, directories)?;
+    Some(format!("{REACH_WAKE}{did}"))
+}
+
+/// The rkey of a record written under `prefix`, by this device or another of this identity's.
+fn written_rkey(event: &LiveEvent, prefix: &str) -> Option<String> {
     let entry = match event {
         LiveEvent::InsertLocal { entry } | LiveEvent::InsertRemote { entry, .. } => entry,
         _ => return None,
     };
     let key = std::str::from_utf8(entry.key()).ok()?;
-    let rkey = key.strip_prefix(prefix)?;
+    key.strip_prefix(prefix).map(str::to_string)
+}
+
+/// The channel a write of a content key names, from its rkey `<channelID>:<epoch>;`.
+fn key_wake_channel(event: &LiveEvent, prefix: &str) -> Option<String> {
+    let rkey = written_rkey(event, prefix)?;
     Some(rkey.split(':').next()?.to_string())
 }
 
@@ -777,9 +816,10 @@ pub async fn run_channel_sync_loop(
     // Retried when content lands, because nothing else would come back for them.
     let mut pending: HashMap<String, HashSet<String>> = HashMap::new();
     // A content key landing in this identity's own doc — the climb — is what makes values
-    // sealed at that epoch readable, so it rescans the channel's replica. Joined into the
-    // same pump, tagged so it cannot be mistaken for a replica's own event.
-    if let Some(wakes) = key_wakes(&ctx.doc).await {
+    // sealed at that epoch readable, so it rescans the channel's replica. The crawl writing
+    // somebody's record may say they moved, so their replicas are handed where they are now.
+    // Joined into the same pump, tagged so neither can be mistaken for a replica's own event.
+    if let Some(wakes) = own_doc_wakes(&ctx.doc).await {
         drain.add(wakes);
     }
 
@@ -809,6 +849,10 @@ pub async fn run_channel_sync_loop(
             // ends, so this always runs to the cadence.
             let pump = async {
                 while let Some((channel_id, event)) = events.next().await {
+                    if let Some(did) = channel_id.strip_prefix(REACH_WAKE) {
+                        redial_author(&ctx, &watched, did).await;
+                        continue;
+                    }
                     if let Some(id) = channel_id.strip_prefix(KEY_WAKE) {
                         if let Some(w) = watched.get(id) {
                             let (t, c) = scan_values(&ctx, id, w).await;
@@ -1068,6 +1112,23 @@ mod tests {
             Some("yuq7aw4ke7u4pngi")
         );
         assert_eq!(key_wake_channel(&event, "membership/"), None);
+    }
+
+    #[test]
+    fn a_crawl_record_written_wakes_a_redial_of_its_person() {
+        let keys = pin_derive::collection_prefix(pin_derive::CONTENT_KEY_COLLECTION);
+        let directories = pin_derive::collection_prefix(pin_derive::DIRECTORY_COLLECTION);
+        let did = "did:dht:abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst";
+        let wake = |key: &str| own_doc_wake(&arrival(key), &keys, &directories);
+        assert_eq!(
+            wake(&format!("{directories}{did}")).as_deref(),
+            Some(format!("{REACH_WAKE}{did}").as_str())
+        );
+        assert_eq!(
+            wake(&format!("{keys}yuq7aw4ke7u4pngi:1;")).as_deref(),
+            Some("key:yuq7aw4ke7u4pngi")
+        );
+        assert_eq!(wake("settings/self"), None);
     }
 
     #[test]
