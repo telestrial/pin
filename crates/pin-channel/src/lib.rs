@@ -206,12 +206,14 @@ async fn seal_and_point(
     payload_json: &str,
 ) -> Result<Published, String> {
     let sealed = object::seal(sealing, pointer.kind, payload_json.as_bytes())?;
-    upload_and_point(sia, pointer, sealed).await
+    upload_and_point(sia, sealing, pointer, sealed).await
 }
 
-/// Upload an object already sealed and sign a pointer to it, in that order.
+/// Upload an object already sealed and sign a pointer to it, in that order — and hold the
+/// object, so a peer asking for this pointer can be handed it with no Sia download.
 async fn upload_and_point(
     sia: &pin_sia::Session,
+    sealing: &Sealing<'_>,
     pointer: Pointer,
     sealed: String,
 ) -> Result<Published, String> {
@@ -225,6 +227,15 @@ async fn upload_and_point(
         &pin_pkarr::chunk_txt(pointer.prefix, &uploaded.item_url),
     )
     .await?;
+    remember_object(
+        &locator_key,
+        HeldObject {
+            channel_id: pin_crypto::channel_id(sealing.channel_key),
+            kind: pointer.kind,
+            public: sealing.publish_read_key,
+            blob: sealed.clone(),
+        },
+    );
 
     Ok(Published {
         locator_key,
@@ -232,6 +243,41 @@ async fn upload_and_point(
         item_url: uploaded.item_url,
         blob: sealed,
     })
+}
+
+/// An object this process published, as a peer asking for its pointer would be handed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldObject {
+    /// The channel it belongs to, which is what decides who may be handed it.
+    pub channel_id: String,
+    pub kind: Kind,
+    /// Whether the read key rides in the head — a public channel's object, readable by
+    /// anyone holding K. A non-public one's tier (Private or Secret) is the publisher's
+    /// settings to say, not the seal's.
+    pub public: bool,
+    /// The sealed object exactly as uploaded.
+    pub blob: String,
+}
+
+/// What this process last published under each pointer key, by z-base32 key.
+///
+/// In memory for the reason `pin_pkarr`'s published packets are: a restart empties it, and
+/// what refills it is the next publish. A keep-alive re-signs a pointer without uploading,
+/// so after a restart a pointer can be held here as a packet with no object until its
+/// channel next publishes — a peer is then handed the packet alone and reads the object
+/// from Sia.
+static HELD: std::sync::Mutex<std::collections::BTreeMap<String, HeldObject>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn remember_object(locator_key: &str, held: HeldObject) {
+    if let Ok(mut map) = HELD.lock() {
+        map.insert(locator_key.to_string(), held);
+    }
+}
+
+/// The object this process last published under a pointer key, when it has published one.
+pub fn published_object(locator_key: &str) -> Option<HeldObject> {
+    HELD.lock().ok()?.get(locator_key).cloned()
 }
 
 /// Re-sign a pointer at its current value, refreshing its TTL without minting an object.
@@ -345,7 +391,7 @@ pub async fn publish_tallies(
     followers: Option<u64>,
 ) -> Result<Published, String> {
     let sealed = object::seal_tallies(sealing, tallies_json.as_bytes(), followers)?;
-    upload_and_point(sia, tallies_pointer(sealing.channel_key), sealed).await
+    upload_and_point(sia, sealing, tallies_pointer(sealing.channel_key), sealed).await
 }
 
 /// Seal a channel's conversations, upload them, and point at them.
