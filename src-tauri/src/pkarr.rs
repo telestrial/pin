@@ -52,8 +52,8 @@ pub async fn pkarr_publish(
 }
 
 /// Resolve a `did:dht:<key>` (or bare key) from the DHT to its current TXT records. An
-/// empty vec means nothing is published or resolvable — a miss is an ordinary outcome,
-/// matching the web side, and callers read "no records" as "no pointer".
+/// empty vec means the DHT answered that nothing is published — an ordinary outcome,
+/// matching the web side. No node answering is an error: that says nothing about the key.
 #[tauri::command]
 pub async fn pkarr_resolve(
     state: tauri::State<'_, PkarrState>,
@@ -61,7 +61,7 @@ pub async fn pkarr_resolve(
 ) -> Result<Vec<TxtRecord>, String> {
     state
         .rt
-        .spawn(async move { pin_pkarr::resolve(&key).await })
+        .spawn(async move { pin_pkarr::lookup_records(&key).await })
         .await
         .map_err(|e| format!("task: {e}"))?
 }

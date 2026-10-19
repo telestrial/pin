@@ -278,6 +278,17 @@ pub enum Lookup {
     Unknown(String),
 }
 
+/// The records under a key, empty when the network answered that none are published, and
+/// an error when nobody answered — for a caller that wants records and must not read the
+/// second as the first.
+pub async fn lookup_records(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
+    match lookup(did_or_key).await? {
+        Lookup::Found(records) => Ok(records),
+        Lookup::Absent => Ok(Vec::new()),
+        Lookup::Unknown(why) => Err(format!("{did_or_key}: nobody answered: {why}")),
+    }
+}
+
 impl Lookup {
     /// The records, with an absence and an unknown both read as none — what `resolve`
     /// has always returned, for callers that have not yet been asked to tell them apart.

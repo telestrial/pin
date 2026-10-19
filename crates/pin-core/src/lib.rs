@@ -3051,11 +3051,11 @@ pub async fn pkarr_publish(seed: Vec<u8>, records_json: String) -> Result<(), Js
 }
 
 /// Resolve a `did:dht:<key>` (or bare key) to its current TXT records, as JSON. An
-/// empty array means nothing is published or resolvable — an ordinary outcome, not an
-/// error.
+/// empty array means a relay answered that nothing is published — an ordinary outcome.
+/// No relay answering rejects: that says nothing about the key.
 #[wasm_bindgen]
 pub async fn pkarr_resolve(key: String) -> Result<String, JsValue> {
-    let records = pin_pkarr::resolve(&key)
+    let records = pin_pkarr::lookup_records(&key)
         .await
         .map_err(|e| JsValue::from_str(&e))?;
     serde_json::to_string(&records).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
