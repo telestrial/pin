@@ -456,6 +456,16 @@ export function unpublishFakeDirectory(didDht: string): void {
   getCurrentWorld().pkarr.delete(keyOf(didDht))
 }
 
+/** Keys whose lookup reaches nobody: production's `pkarr_resolve` rejects when no relay
+ *  or node answered, so the fake must be able to as well, or every caller's handling of it
+ *  goes untested. Cleared by `resetAllStores`. */
+export const fakeUnansweredKeys = new Set<string>()
+
+/** Make a did:dht's lookup reach nobody, the way an unreachable relay looks to a reader. */
+export function unanswerFakeKey(didDht: string): void {
+  fakeUnansweredKeys.add(keyOf(didDht))
+}
+
 /** The pkarr key a did:dht names, which is the did with its method prefix taken off. */
 function keyOf(didDht: string): string {
   return didDht.startsWith('did:dht:')
@@ -503,6 +513,9 @@ export function fakePkarrModule() {
       const key = didOrKey.startsWith('did:dht:')
         ? didOrKey.slice('did:dht:'.length)
         : didOrKey
+      if (fakeUnansweredKeys.has(key)) {
+        throw new Error(`${didOrKey}: nobody answered`)
+      }
       return getCurrentWorld().pkarr.get(key) ?? []
     },
     // The did the AppKey really derives — through its own seed, as production's does.

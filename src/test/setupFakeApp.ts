@@ -25,7 +25,7 @@ import { useModerationStore } from '../stores/moderation'
 import { usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
-import { didOfSync, setCurrentWorld } from './fakeModules'
+import { didOfSync, fakeUnansweredKeys, setCurrentWorld } from './fakeModules'
 import { createFakeWorld, FakeSiaClient, type FakeWorld } from './fakeSia'
 
 // A real-shaped AppKey hex (64 chars), because it's an HKDF input rather than an opaque
@@ -107,6 +107,7 @@ export function resetAllStores(): void {
   // so the next test starts genuinely clean.
   localStorage.clear()
   setCurrentWorld(null)
+  fakeUnansweredKeys.clear()
 }
 
 // The channel's current published manifest, read back off its locator (the
