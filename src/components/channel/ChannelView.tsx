@@ -91,6 +91,9 @@ function useBrowsedChannel(
   const [loading, setLoading] = useState(false)
   const [locked, setLocked] = useState<Locked | null>(null)
   const [profile, setProfile] = useState<ChannelProfile | null>(null)
+  // The read did not reach anybody — which says nothing about the channel, so the page
+  // says it could not look rather than showing an empty channel or a closed door.
+  const [unreachable, setUnreachable] = useState(false)
   // Bumped when a key for this channel is climbed to, which is what reads it again.
   const [attempt, setAttempt] = useState(0)
 
@@ -100,6 +103,7 @@ function useBrowsedChannel(
     setManifest(null)
     setLocked(null)
     setProfile(null)
+    setUnreachable(false)
     if (!enabled || !channelKey) return
     setLoading(true)
     resolveChannelViaLocator(channelKey, author)
@@ -110,7 +114,10 @@ function useBrowsedChannel(
         // A locator that will not resolve is a read failure, never an empty channel. The
         // page says it could not be read rather than that it holds nothing — unless the
         // object said it is members-only and no key is held for it, which is an answer.
-        if (!isKeyNotHeld(err)) return
+        if (!isKeyNotHeld(err)) {
+          if (!cancelled) setUnreachable(true)
+          return
+        }
         const memberships = await readMemberships().catch(() => null)
         if (cancelled || !memberships) return
         if (memberships.some((m) => m.channelID === channelID)) {
@@ -118,11 +125,15 @@ function useBrowsedChannel(
           return
         }
         // Not a member. A private channel still shows its page; a secret one shows
-        // nothing, and neither does one whose profile will not read — the safe direction.
+        // nothing. A profile read that reached nobody is neither, and is said as such.
         const shown = await resolveChannelProfile(channelKey, author).catch(
-          () => null,
+          () => undefined,
         )
         if (cancelled) return
+        if (shown === undefined) {
+          setUnreachable(true)
+          return
+        }
         setProfile(shown)
         setLocked(shown ? 'members-only' : 'not-invited')
       })
@@ -145,7 +156,8 @@ function useBrowsedChannel(
     })
   }, [locked, channelID])
 
-  return { manifest, loading, locked, profile }
+  const retry = () => setAttempt((n) => n + 1)
+  return { manifest, loading, locked, profile, unreachable, retry }
 }
 
 export function ChannelView({
@@ -389,7 +401,12 @@ export function ChannelView({
   // A Secret channel this identity cannot read says that and nothing else: no name, no
   // picture, no button to ask. A request button would turn Secret into Private-but-unlisted
   // and hand part of who-knows-it-exists to whoever forwarded the link.
-  if ((browsing || watching) && !manifest && browsed.locked && !profileOnly) {
+  if (
+    (browsing || watching) &&
+    !manifest &&
+    (browsed.locked || browsed.unreachable) &&
+    !profileOnly
+  ) {
     return (
       <div className="flex-1 p-6 lg:min-h-0">
         <div className="flex flex-col gap-6 lg:h-full lg:min-h-0 lg:flex-row lg:items-start">
@@ -403,7 +420,21 @@ export function ChannelView({
               >
                 Back
               </button>
-              {browsed.locked === 'not-invited' ? (
+              {browsed.unreachable ? (
+                <div className="space-y-2">
+                  <p className="text-sm text-neutral-700">
+                    Couldn’t reach this channel right now.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={browsed.retry}
+                    disabled={loading}
+                    className="text-sm text-neutral-600 hover:text-neutral-900 underline cursor-pointer disabled:opacity-50"
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : browsed.locked === 'not-invited' ? (
                 <p className="text-sm text-neutral-700">You’re not invited.</p>
               ) : (
                 <p className="text-sm text-neutral-700">

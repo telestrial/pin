@@ -5,12 +5,13 @@
 // itself — the author's signature verifies and the object then refuses to open for want of
 // a key — so these cover that reading against a network failure, which must not become a
 // claim about who is invited, and against an invitation whose key has not been climbed to
-// yet, which is the one case where "no key held" is not a refusal.
+// yet, which is the one case where "no key held" is not a refusal. A read that reached
+// nobody — of the channel, or of its profile — says it could not look, and nothing more.
 //
 // The resolve is stubbed with the exact strings `pin-channel` and `pin-curator` produce;
 // both are pinned by a Rust test where they are made.
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/docs', async () =>
@@ -26,12 +27,13 @@ vi.mock('../lib/pkarr', async () =>
 const resolveChannelViaLocator = vi.fn(
   async (_key: string, _author: string): Promise<unknown> => null,
 )
+// A secret channel shows no page to a non-member.
+const resolveChannelProfile = vi.fn(async (): Promise<unknown> => null)
 vi.mock('../lib/channelLocator', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/channelLocator')>()),
   resolveChannelViaLocator: (key: string, author: string) =>
     resolveChannelViaLocator(key, author),
-  // A secret channel shows no page to a non-member.
-  resolveChannelProfile: async () => null,
+  resolveChannelProfile: () => resolveChannelProfile(),
 }))
 
 import {
@@ -81,6 +83,8 @@ describe('integration: a Secret link opened without an invitation', () => {
     resetAllStores()
     docStore.clear()
     resolveChannelViaLocator.mockReset()
+    resolveChannelProfile.mockReset()
+    resolveChannelProfile.mockResolvedValue(null)
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
     )
@@ -99,12 +103,33 @@ describe('integration: a Secret link opened without an invitation', () => {
     ])
   })
 
-  it('makes no claim when the channel could not be reached', async () => {
-    resolveChannelViaLocator.mockRejectedValue('timed out resolving locator')
+  it('says it could not reach a channel that did not answer, and reads again', async () => {
+    resolveChannelViaLocator.mockRejectedValue(
+      'locator: nobody answered: no relay answered',
+    )
     view()
 
-    await waitFor(() => expect(resolveChannelViaLocator).toHaveBeenCalled())
-    await screen.findByText('No items yet.')
+    expect(
+      await screen.findByText('Couldn’t reach this channel right now.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No items yet.')).toBeNull()
+    expect(screen.queryByText('You’re not invited.')).toBeNull()
+
+    resolveChannelViaLocator.mockResolvedValue(MANIFEST)
+    screen.getByRole('button', { name: 'Try again' }).click()
+    expect(
+      await screen.findByRole('heading', { name: 'The back room' }),
+    ).toBeInTheDocument()
+  })
+
+  it('does not say "not invited" when the profile read did not answer', async () => {
+    resolveChannelViaLocator.mockRejectedValue('no read key for epoch 2')
+    resolveChannelProfile.mockRejectedValue('profile: nobody answered')
+    view()
+
+    expect(
+      await screen.findByText('Couldn’t reach this channel right now.'),
+    ).toBeInTheDocument()
     expect(screen.queryByText('You’re not invited.')).toBeNull()
   })
 
