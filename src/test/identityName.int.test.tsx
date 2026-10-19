@@ -30,11 +30,17 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'
 import {
+  identityProfile,
   useIdentityName,
   useIdentityProfile,
 } from '../lib/hooks/useIdentityName'
 import { useAuthStore } from '../stores/auth'
-import { fakeDocStore as docStore, publishFakeDirectory } from './fakeModules'
+import {
+  fakeDocStore as docStore,
+  fakeUnansweredKeys,
+  publishFakeDirectory,
+  unanswerFakeKey,
+} from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
 /** What a row renders for one person. */
@@ -205,6 +211,16 @@ describe('rendering a person', () => {
     expect(screen.getByTestId('name')).toHaveTextContent('just-renamed')
     expect(looked).not.toHaveBeenCalledWith(`${directory_collection()}/${me}`)
     looked.mockRestore()
+  })
+
+  it('asks again after a lookup that reached nobody, rather than caching no name', async () => {
+    const them = 'did:dht:offlineforamoment'
+    await publish(them, 'back-online', 'none')
+    unanswerFakeKey(them)
+    expect(await identityProfile(them)).toBeNull()
+
+    fakeUnansweredKeys.clear()
+    expect((await identityProfile(them))?.username).toBe('back-online')
   })
 
   it('names someone unreachable by a short did rather than dropping them', async () => {

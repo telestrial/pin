@@ -90,11 +90,12 @@ function resolve(
     )
     return doc?.profile ? displayable(doc.profile) : null
   })()
-    .catch(() => null)
     .then((profile) => {
       cache.set(didDht, profile)
       return profile
     })
+    // A lookup that failed is not cached as "no name": the next row asks again.
+    .catch(() => null)
     .finally(() => {
       inFlight.delete(didDht)
     })
