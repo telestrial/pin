@@ -978,7 +978,7 @@ async fn manifest_pointer(
         &addrs,
         &key,
         pin_channel::manifest_url_in,
-        pin_channel::resolve_url(channel_key),
+        pin_pkarr::lookup_records(&key),
     )
     .await
 }

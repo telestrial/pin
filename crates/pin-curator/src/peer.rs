@@ -50,36 +50,34 @@ pub(crate) async fn ask(endpoint: &Endpoint, at: &[EndpointAddr], key: &str) -> 
     None
 }
 
-/// Read a pointer: from the author's peers when one answers, from the DHT otherwise.
+/// Read a packet: from the key's owner's instances when one answers, from the DHT otherwise.
 ///
-/// The URL the pointer names, and the object a peer served beside it — unopened, and
-/// absent when the answer came from the DHT or the peer did not hold it. The peers get a
-/// head start: an answer inside it is taken, a refusal inside it goes straight to the DHT,
-/// and a peer still working when it runs out races the DHT for the first usable answer.
-/// The DHT's own answer stands when no peer gives one, absence and errors included, so
-/// this never reads worse than the DHT alone.
-pub(crate) async fn read_pointer<D>(
+/// The packet's records, and the object a peer served beside it — unopened, and absent when
+/// the answer came from the DHT or the peer did not hold it. The peers get a head start: an
+/// answer inside it is taken, a refusal inside it goes straight to the DHT, and a peer still
+/// working when it runs out races the DHT for the first usable answer. The DHT's own answer
+/// stands when no peer gives one, absence (no records) and errors included, so this never
+/// reads worse than the DHT alone.
+pub(crate) async fn read_packet<D>(
     endpoint: Option<&Endpoint>,
     addrs: &[EndpointAddr],
     key: &str,
-    url_in: fn(&[TxtRecord]) -> Option<String>,
     dht: D,
-) -> Result<Option<(String, Option<Vec<u8>>)>, String>
+) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String>
 where
-    D: std::future::Future<Output = Result<Option<String>, String>>,
+    D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
 {
     let Some(endpoint) = endpoint.filter(|_| !addrs.is_empty()) else {
-        return Ok(dht.await?.map(|url| (url, None)));
+        return Ok((dht.await?, None));
     };
     let peer = async {
         let served = ask(endpoint, addrs, key).await?;
-        let url = url_in(&served.records)?;
-        Some((url, served.object))
+        Some((served.records, served.object))
     };
     let mut peer = std::pin::pin!(peer);
     match n0_future::time::timeout(HEAD_START, &mut peer).await {
-        Ok(Some(found)) => return Ok(Some(found)),
-        Ok(None) => return Ok(dht.await?.map(|url| (url, None))),
+        Ok(Some(found)) => return Ok(found),
+        Ok(None) => return Ok((dht.await?, None)),
         Err(_) => {}
     }
     let mut dht = std::pin::pin!(dht);
@@ -88,14 +86,31 @@ where
     })
     .await;
     match first {
-        Either::Peer(Some(found)) => Ok(Some(found)),
-        Either::Peer(None) => Ok(dht.await?.map(|url| (url, None))),
-        Either::Dht(Ok(Some(url))) => Ok(Some((url, None))),
+        Either::Peer(Some(found)) => Ok(found),
+        Either::Peer(None) => Ok((dht.await?, None)),
+        Either::Dht(Ok(records)) if !records.is_empty() => Ok((records, None)),
         Either::Dht(other) => match peer.await {
-            Some(found) => Ok(Some(found)),
-            None => Ok(other?.map(|url| (url, None))),
+            Some(found) => Ok(found),
+            None => Ok((other?, None)),
         },
     }
+}
+
+/// Read a pointer's URL the way [`read_packet`] reads its packet: the URL it names, and the
+/// object a peer served beside it. `None` when the packet names no URL — what an absent
+/// pointer reads as, whoever answered.
+pub(crate) async fn read_pointer<D>(
+    endpoint: Option<&Endpoint>,
+    addrs: &[EndpointAddr],
+    key: &str,
+    url_in: fn(&[TxtRecord]) -> Option<String>,
+    dht: D,
+) -> Result<Option<(String, Option<Vec<u8>>)>, String>
+where
+    D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
+{
+    let (records, object) = read_packet(endpoint, addrs, key, dht).await?;
+    Ok(url_in(&records).map(|url| (url, object)))
 }
 
 enum Either<P, D> {
@@ -315,14 +330,18 @@ mod tests {
         (pin_pkarr::public_key_from_seed(&seed).unwrap(), reply)
     }
 
-    /// The DHT as a read sees it: `answer`, and whether it was ever asked.
+    /// The DHT as a read sees it: a manifest pointer to `answer` (none for an absence), and
+    /// whether it was ever asked.
     fn dht(
         answer: Result<Option<String>, String>,
         asked: &std::sync::atomic::AtomicBool,
-    ) -> impl std::future::Future<Output = Result<Option<String>, String>> + '_ {
+    ) -> impl std::future::Future<Output = Result<Vec<TxtRecord>, String>> + '_ {
         async move {
             asked.store(true, std::sync::atomic::Ordering::SeqCst);
-            answer
+            answer.map(|url| {
+                url.map(|u| pin_channel::manifest_records(&u))
+                    .unwrap_or_default()
+            })
         }
     }
 
