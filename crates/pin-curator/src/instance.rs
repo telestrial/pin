@@ -80,6 +80,17 @@ pub struct InstanceAddr {
     pub relay: Option<String>,
 }
 
+/// Turn published coordinates into something dialable: an endpoint's node id and home relay.
+///
+/// An endpoint with no address is dropped rather than dialed: dialing a bare id is exactly
+/// the fall-through to a discovery service that publishing addresses exists to avoid, and
+/// a peer that advertised no address has said it doesn't know where it is.
+pub(crate) fn dial_addr(addr: &InstanceAddr) -> Option<iroh::EndpointAddr> {
+    let id = addr.node_id.parse().ok()?;
+    let relay = addr.relay.as_deref()?.parse().ok()?;
+    Some(iroh::EndpointAddr::new(id).with_relay_url(relay))
+}
+
 /// Separators for the published endpoint list.
 ///
 /// Neither can appear in what they join: a node id is base32, and `|` is not a legal

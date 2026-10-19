@@ -36,12 +36,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use iroh::{Endpoint, EndpointAddr};
+use iroh::Endpoint;
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, engine::LiveEvent, AuthorId};
 use n0_future::StreamExt as _;
 use pin_engagement::{Endorsement, Retraction};
 
+use crate::instance::dial_addr;
 use crate::{read_record, read_settings, InstanceAddr, SettingsView};
 
 /// How long to give one dial before moving to the next endpoint.
@@ -283,17 +284,6 @@ fn target_for(record: &Endorsement, subjects: &HashMap<String, String>) -> Optio
         return Some(record.subject.clone());
     }
     subjects.get(&record.subject).cloned()
-}
-
-/// Turn published coordinates into something dialable.
-///
-/// An endpoint with no address is dropped rather than dialed: dialing a bare id is exactly
-/// the fall-through to a discovery service that publishing addresses exists to avoid, and
-/// a peer that advertised no address has said it doesn't know where it is.
-fn dialable(addr: &InstanceAddr) -> Option<EndpointAddr> {
-    let id = addr.node_id.parse().ok()?;
-    let relay = addr.relay.as_deref()?.parse().ok()?;
-    Some(EndpointAddr::new(id).with_relay_url(relay))
 }
 
 /// Every subject belonging to a channel this identity reads, mapped to that channel's
@@ -656,7 +646,7 @@ async fn reach_target(ctx: &DeliverContext, did: &str, value: &serde_json::Value
         return Reached {
             sent: true,
             endpoints: held.len(),
-            dialable: held.iter().filter_map(dialable).count(),
+            dialable: held.iter().filter_map(dial_addr).count(),
             from: "held",
         };
     }
@@ -664,7 +654,7 @@ async fn reach_target(ctx: &DeliverContext, did: &str, value: &serde_json::Value
     Reached {
         sent: knock(ctx, &live, value).await,
         endpoints: live.len(),
-        dialable: live.iter().filter_map(dialable).count(),
+        dialable: live.iter().filter_map(dial_addr).count(),
         from: "resolved",
     }
 }
@@ -686,7 +676,7 @@ async fn knock(
 ) -> bool {
     let frame = pin_rpc::hey_request(record);
 
-    for addr in endpoints.iter().filter_map(dialable) {
+    for addr in endpoints.iter().filter_map(dial_addr) {
         let Ok(Ok(conn)) =
             n0_future::time::timeout(DIAL_TIMEOUT, ctx.endpoint.connect(addr, pin_rpc::ALPN)).await
         else {
@@ -1978,7 +1968,7 @@ mod tests {
             node_id: node_id(),
             relay: Some("https://use1-1.relay.n0.iroh.link./".into()),
         };
-        let dial = dialable(&addr).expect("a well-formed endpoint is dialable");
+        let dial = dial_addr(&addr).expect("a well-formed endpoint is dialable");
         // The id survives publish → parse → dial unchanged, which is what makes the
         // published set usable at all.
         assert_eq!(dial.id.to_string(), addr.node_id);
@@ -1990,7 +1980,7 @@ mod tests {
         // THE point of publishing addresses. Dialing a bare id is the fall-through to a
         // discovery service that carrying the relay URL exists to avoid, so an endpoint
         // that didn't say where it is gets skipped rather than quietly looked up.
-        assert!(dialable(&InstanceAddr {
+        assert!(dial_addr(&InstanceAddr {
             node_id: node_id(),
             relay: None,
         })
@@ -2001,12 +1991,12 @@ mod tests {
     fn a_malformed_endpoint_is_skipped_rather_than_panicking() {
         // Published coordinates are somebody else's bytes, so neither half can be trusted
         // to parse.
-        assert!(dialable(&InstanceAddr {
+        assert!(dial_addr(&InstanceAddr {
             node_id: "not-a-key".into(),
             relay: Some("https://relay/".into()),
         })
         .is_none());
-        assert!(dialable(&InstanceAddr {
+        assert!(dial_addr(&InstanceAddr {
             node_id: node_id(),
             relay: Some("not a url".into()),
         })
