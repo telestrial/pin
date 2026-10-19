@@ -171,6 +171,9 @@ pub struct PullContext {
     pub app_key: [u8; 32],
     /// What asks this loop for a pass now: a membership taken, whose key is a climb away.
     pub asks: Asks,
+    /// Where a channel's pointer is asked of its author's instances first, when they can
+    /// be dialed — see `peer::read_pointer`. `None` reads the DHT and Sia only.
+    pub endpoint: Option<iroh::Endpoint>,
 }
 
 /// What one pass did. Reported rather than logged so a caller can surface it (or, in a
@@ -882,8 +885,27 @@ pub async fn resolve_channel(
     else {
         return Ok(None);
     };
+    let (manifest_json, blob, content) =
+        open_served_or_fetch(sia, holdings, channel_key, &item_url, served, author).await?;
+    Ok(Some(pin_channel::Resolved {
+        manifest_json,
+        blob,
+        content,
+    }))
+}
+
+/// A manifest a peer served, opened as a downloaded one would be — or, when there was none
+/// or it will not open, the one at `item_url` downloaded and opened.
+async fn open_served_or_fetch(
+    sia: &pin_sia::Session,
+    holdings: &Holdings<'_>,
+    channel_key: &[u8; 32],
+    item_url: &str,
+    served: Option<Vec<u8>>,
+    author: &str,
+) -> Result<(String, String, pin_channel::ContentKey), String> {
     if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
-        if let Ok((manifest_json, content)) = open_channel_object(
+        if let Ok((json, content)) = open_channel_object(
             holdings,
             channel_key,
             &blob,
@@ -892,27 +914,18 @@ pub async fn resolve_channel(
         )
         .await
         {
-            return Ok(Some(pin_channel::Resolved {
-                manifest_json,
-                blob,
-                content,
-            }));
+            return Ok((json, blob, content));
         }
     }
-    let (manifest_json, blob, content) = fetch_channel_object(
+    fetch_channel_object(
         sia,
         holdings,
         channel_key,
-        &item_url,
+        item_url,
         pin_channel::Kind::Manifest,
         author,
     )
-    .await?;
-    Ok(Some(pin_channel::Resolved {
-        manifest_json,
-        blob,
-        content,
-    }))
+    .await
 }
 
 /// What a channel's page shows to somebody holding only K: its profile, as JSON, read from
@@ -1371,28 +1384,32 @@ pub(crate) fn is_older_than_cached(
     }
 }
 
-/// Download a channel's manifest and open it with whatever key this identity holds for it,
-/// answering with the manifest, the blob exactly as fetched, and the key it opened with.
+/// Open the manifest a peer served, or download the one at `item_url`, with whatever key this
+/// identity holds for it — answering with the manifest, the blob as it arrived, and the key
+/// it opened with.
 async fn fetch_held(
     ctx: &PullContext,
-    channel_id: &str,
     channel_key: &[u8; 32],
     item_url: &str,
+    served: Option<Vec<u8>>,
     author: &str,
 ) -> Result<(String, String, pin_channel::ContentKey), String> {
-    let _ = channel_id;
-    fetch_channel_object(
+    open_served_or_fetch(
         &ctx.sia,
-        &Holdings {
-            doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
-            app_key: Some(&ctx.app_key),
-        },
+        &pull_holdings(ctx),
         channel_key,
         item_url,
-        pin_channel::Kind::Manifest,
+        served,
         author,
     )
     .await
+}
+
+fn pull_holdings(ctx: &PullContext) -> Holdings<'_> {
+    Holdings {
+        doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
+        app_key: Some(&ctx.app_key),
+    }
 }
 
 /// One pass: refresh every subscribed channel's cached manifest and published counts, and
@@ -1433,8 +1450,10 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         // have counts that have, so neither half's skip may stand in for the other's.
         pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
 
-        let item_url = match pin_channel::resolve_url(&k).await {
-            Ok(Some(url)) => url,
+        let pointer =
+            manifest_pointer(&pull_holdings(ctx), ctx.endpoint.as_ref(), &k, author).await;
+        let (item_url, served) = match pointer {
+            Ok(Some(found)) => found,
             Ok(None) => {
                 outcome.unresolved += 1;
                 continue;
@@ -1461,7 +1480,7 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
             continue;
         }
 
-        match fetch_held(ctx, channel_id, &k, &mark.url, author).await {
+        match fetch_held(ctx, &k, &mark.url, served, author).await {
             Ok((manifest_json, blob, content)) => {
                 // What's already cached may be NEWER than what we just resolved. A
                 // browser resolves through pkarr relays that lag minutes behind the

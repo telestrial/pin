@@ -1091,6 +1091,8 @@ pub async fn curator_start_pull(
         sia: sia.session(),
         app_key,
         asks: engine.asks.clone(),
+        // Set beside the doc slot with no await between, so it is up whenever the engine is.
+        endpoint: current_endpoint(&curator),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_pull_loop(ctx, PULL_CADENCE, |result| match result {

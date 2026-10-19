@@ -574,6 +574,7 @@ pub async fn start_pull_loop(
         sia: sia(),
         app_key,
         asks: eng.asks.clone(),
+        endpoint: Some(eng.endpoint.clone()),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_pull_loop(

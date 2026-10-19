@@ -844,6 +844,7 @@ mod loops {
             sia: std::sync::Arc::new(pin_sia::Session::new()),
             app_key: me.app_key,
             asks: asks.clone(),
+            endpoint: None,
         };
         let passes = Arc::new(Mutex::new(0usize));
         let counter = passes.clone();
@@ -1725,6 +1726,7 @@ mod visibility {
             sia: std::sync::Arc::new(pin_sia::Session::new()),
             app_key: me.app_key,
             asks: Default::default(),
+            endpoint: None,
         };
         let cached = || async {
             crate::read_record(
