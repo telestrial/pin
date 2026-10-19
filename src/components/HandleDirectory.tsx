@@ -389,7 +389,13 @@ export function HandleDirectory({
       // Rung two, and it runs even when the index answered — this is what landing means.
       // The index is only ever as fresh as the crawl's last pass, so a rename, a new
       // channel or a channel withdrawn shows up on this page only if it goes and looks.
-      const doc = await resolveIdentityDoc(client, handle)
+      const doc = await resolveIdentityDoc(client, handle).catch((err) => {
+        // A re-read that reached nobody leaves a page the index rendered standing, for
+        // the reason an absence below does.
+        if (indexed) return undefined
+        throw err
+      })
+      if (doc === undefined) return
       if (!doc) {
         // Never over a page that already rendered. A resolve that did not answer says
         // nothing about whether this identity exists, and turning that into "not found"

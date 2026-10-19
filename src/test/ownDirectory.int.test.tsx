@@ -506,6 +506,20 @@ describe('integration: your own directory comes from local state', () => {
     expect(screen.queryByText(/doesn't resolve/)).toBeNull()
   })
 
+  it('keeps a rendered page when the revalidation reaches nobody', async () => {
+    // The same rule when nobody answered at all, which rejects rather than resolving to
+    // null: a page the index rendered is not replaced by an error.
+    signedInWith([owned()])
+    hold(THEM, 'from-the-index')
+    resolveIdentityDoc.mockRejectedValue(new Error('nobody answered'))
+
+    render(directory(THEM))
+
+    await waitFor(() => expect(resolveIdentityDoc).toHaveBeenCalled())
+    expect(screen.getByText('from-the-index')).toBeInTheDocument()
+    expect(screen.queryByText(/Failed to load/)).toBeNull()
+  })
+
   it('reports an identity it could reach on neither rung as not found', async () => {
     // The other direction, and the reason the one above is a guard rather than a blanket
     // refusal to ever say not-found: with nothing rendered there is no page to protect.
