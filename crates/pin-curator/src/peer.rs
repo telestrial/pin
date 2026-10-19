@@ -1,0 +1,455 @@
+//! Ask a peer for a pointer: the requester's half of `get`.
+//!
+//! What comes back is checked here and nowhere else, because who sent it is not evidence
+//! of anything: the packet must verify against the key that was asked for, or it is no
+//! answer. The object is handed on unopened — opening it means checking its head against
+//! the author a caller expects, which is the same check a Sia download gets and belongs
+//! with the caller that knows who that is.
+//!
+//! Every way this can fail reads as `None`: an address that will not dial, a peer that
+//! resets the stream (not held, not allowed, not current — the server does not say
+//! which), a reply that is not a packet for this key. A caller then reads the DHT and Sia,
+//! which is the floor this never replaces.
+
+use std::time::Duration;
+
+use iroh::{Endpoint, EndpointAddr};
+use pin_pkarr::TxtRecord;
+
+/// How long one address gets to answer a dial. Short: a dead address is the common
+/// failure, and the DHT is waiting behind it.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a dialed peer gets to answer the request itself.
+const ASK_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long the author's peers get before the DHT is asked too. Long enough for a reachable
+/// peer to answer through a relay, short enough that an unreachable one costs little more
+/// than the DHT would have alone.
+const HEAD_START: Duration = Duration::from_millis(1500);
+
+/// A pointer as a peer served it, with the packet verified against its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Served {
+    /// The packet's TXT records.
+    pub(crate) records: Vec<TxtRecord>,
+    /// When the packet was signed, in microseconds, as pkarr stamps it — what a caller
+    /// compares against anything else it holds for the key.
+    pub(crate) signed_at: u64,
+    /// The sealed object the packet names, when the peer held it. Unopened.
+    pub(crate) object: Option<Vec<u8>>,
+}
+
+/// Ask each address in turn for `key`, and return the first verified answer.
+pub(crate) async fn ask(endpoint: &Endpoint, at: &[EndpointAddr], key: &str) -> Option<Served> {
+    for addr in at {
+        if let Some(served) = ask_one(endpoint, addr.clone(), key).await {
+            return Some(served);
+        }
+    }
+    None
+}
+
+/// Read a pointer: from the author's peers when one answers, from the DHT otherwise.
+///
+/// The URL the pointer names, and the object a peer served beside it — unopened, and
+/// absent when the answer came from the DHT or the peer did not hold it. The peers get a
+/// head start: an answer inside it is taken, a refusal inside it goes straight to the DHT,
+/// and a peer still working when it runs out races the DHT for the first usable answer.
+/// The DHT's own answer stands when no peer gives one, absence and errors included, so
+/// this never reads worse than the DHT alone.
+pub(crate) async fn read_pointer<D>(
+    endpoint: Option<&Endpoint>,
+    addrs: &[EndpointAddr],
+    key: &str,
+    url_in: fn(&[TxtRecord]) -> Option<String>,
+    dht: D,
+) -> Result<Option<(String, Option<Vec<u8>>)>, String>
+where
+    D: std::future::Future<Output = Result<Option<String>, String>>,
+{
+    let Some(endpoint) = endpoint.filter(|_| !addrs.is_empty()) else {
+        return Ok(dht.await?.map(|url| (url, None)));
+    };
+    let peer = async {
+        let served = ask(endpoint, addrs, key).await?;
+        let url = url_in(&served.records)?;
+        Some((url, served.object))
+    };
+    let mut peer = std::pin::pin!(peer);
+    match n0_future::time::timeout(HEAD_START, &mut peer).await {
+        Ok(Some(found)) => return Ok(Some(found)),
+        Ok(None) => return Ok(dht.await?.map(|url| (url, None))),
+        Err(_) => {}
+    }
+    let mut dht = std::pin::pin!(dht);
+    let first = n0_future::future::race(async { Either::Peer((&mut peer).await) }, async {
+        Either::Dht((&mut dht).await)
+    })
+    .await;
+    match first {
+        Either::Peer(Some(found)) => Ok(Some(found)),
+        Either::Peer(None) => Ok(dht.await?.map(|url| (url, None))),
+        Either::Dht(Ok(Some(url))) => Ok(Some((url, None))),
+        Either::Dht(other) => match peer.await {
+            Some(found) => Ok(Some(found)),
+            None => Ok(other?.map(|url| (url, None))),
+        },
+    }
+}
+
+enum Either<P, D> {
+    Peer(P),
+    Dht(D),
+}
+
+/// Where the crawl last read this person to be dialable. Empty for anyone it has not read.
+/// Any tier: a stale address costs a dial that fails, and the DHT is behind it.
+pub(crate) async fn addrs_of(
+    doc: &iroh_docs::api::Doc,
+    blobs: &iroh_blobs::api::Store,
+    author_id: iroh_docs::AuthorId,
+    did: &str,
+) -> Vec<EndpointAddr> {
+    crate::discover::read_directory(doc, blobs, author_id, did)
+        .await
+        .map(|record| {
+            record
+                .reach
+                .iter()
+                .filter_map(crate::instance::dial_addr)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn ask_one(endpoint: &Endpoint, addr: EndpointAddr, key: &str) -> Option<Served> {
+    let conn = n0_future::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, pin_rpc::ALPN))
+        .await
+        .ok()?
+        .ok()?;
+    let reply = n0_future::time::timeout(ASK_TIMEOUT, pin_rpc::get_pointer(&conn, key))
+        .await
+        .ok()
+        .flatten();
+    conn.close(0u32.into(), b"bye");
+    let reply = reply?;
+    let (records, signed_at) = pin_pkarr::verify_relay_payload(key, &reply.packet).ok()?;
+    Some(Served {
+        records,
+        signed_at,
+        object: reply.object,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real serve loop on one endpoint, holding one public channel's manifest as its
+    /// publish would, and a client asking from another. What 3c serves, read the way 4b
+    /// will read it.
+    #[tokio::test]
+    async fn a_peer_serves_a_public_pointer_that_verifies_and_refuses_the_rest() {
+        let world = crate::testnet::World::new();
+        let owner = crate::testnet::Identity::new(&world, 31).await;
+        let k = [31u8; 32];
+        let channel_id = pin_crypto::channel_id(&k);
+        owner
+            .set_settings(serde_json::json!({
+                "myChannels": [{
+                    "channelID": channel_id,
+                    "channelKey": pin_crypto::channel_key_to_base64(&k),
+                    "name": "A channel",
+                    "visibility": "public",
+                }],
+            }))
+            .await;
+        let seed = pin_derive::channel_locator_seed(&k);
+        pin_pkarr::remember_published(
+            &pin_pkarr::build_packet(&seed, &pin_channel::manifest_records("sia://m1")).unwrap(),
+        );
+        let key = pin_pkarr::public_key_from_seed(&seed).unwrap();
+        pin_channel::remember_object(
+            &key,
+            pin_channel::HeldObject {
+                channel_id: channel_id.clone(),
+                kind: pin_channel::Kind::Manifest,
+                public: true,
+                blob: "sealed".into(),
+                item_url: "sia://m1".into(),
+            },
+        );
+        crate::write_published(
+            &owner.doc,
+            owner.author_id,
+            &pin_derive::published_key(&owner.app_key),
+            &pin_derive::published_channel_rkey(&channel_id),
+            &crate::PublishedState {
+                id: "object".into(),
+                url: Some("sia://m1".into()),
+                older_id: None,
+                fp: None,
+            },
+        )
+        .await;
+
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        let serve = crate::run_serve_loop(
+            crate::ServeContext {
+                doc: owner.doc.clone(),
+                blobs: owner.blobs.clone(),
+                author_id: owner.author_id,
+                app_key: owner.app_key,
+            },
+            requests,
+        );
+
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asks = async {
+            let served = ask(&client, &[addr.clone()], &key).await;
+            let refused = ask(
+                &client,
+                &[addr.clone()],
+                &pin_channel::tallies_locator_key(&k).unwrap(),
+            )
+            .await;
+            (served, refused)
+        };
+        let (served, refused) = tokio::select! {
+            got = asks => got,
+            _ = serve => unreachable!("the serve loop outlives the asks"),
+        };
+        router.shutdown().await.ok();
+
+        let served = served.expect("served");
+        assert_eq!(
+            pin_channel::manifest_url_in(&served.records).as_deref(),
+            Some("sia://m1")
+        );
+        assert_eq!(served.object.as_deref(), Some(&b"sealed"[..]));
+        assert!(served.signed_at > 0);
+        assert_eq!(refused, None, "nothing published under the tallies key");
+    }
+
+    #[tokio::test]
+    async fn a_packet_signed_by_another_key_is_no_answer() {
+        // A server answering with somebody else's packet — a mix-up or a lie. It must be
+        // refused here, since the caller trusts what this returns as the key's own.
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        let other = pin_pkarr::build_packet(&[34u8; 32], &pin_channel::manifest_records("sia://x"))
+            .unwrap();
+        let lie = async {
+            while let Some(request) = requests.next().await {
+                request.answer(pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply {
+                    packet: other.to_relay_payload().to_vec(),
+                    object: None,
+                }));
+            }
+        };
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = pin_pkarr::public_key_from_seed(&[33u8; 32]).unwrap();
+        let at = [addr];
+        let got = tokio::select! {
+            got = ask(&client, &at, &asked) => got,
+            _ = lie => unreachable!("the server outlives the ask"),
+        };
+        router.shutdown().await.ok();
+        assert_eq!(got, None);
+    }
+
+    /// A server answering every `get` with `reply` — a stand-in for a peer, with no doc.
+    async fn answering(reply: Option<Vec<u8>>) -> (iroh::protocol::Router, EndpointAddr) {
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        tokio::spawn(async move {
+            while let Some(request) = requests.next().await {
+                request.answer(reply.clone());
+            }
+        });
+        (router, addr)
+    }
+
+    /// A manifest pointer to `url` under the key `seed` derives, and the key.
+    fn manifest_reply(seed: u8, url: &str, object: Option<&[u8]>) -> (String, Vec<u8>) {
+        let seed = pin_derive::channel_locator_seed(&[seed; 32]);
+        let packet = pin_pkarr::build_packet(&seed, &pin_channel::manifest_records(url)).unwrap();
+        let reply = pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply {
+            packet: packet.to_relay_payload().to_vec(),
+            object: object.map(<[u8]>::to_vec),
+        })
+        .unwrap();
+        (pin_pkarr::public_key_from_seed(&seed).unwrap(), reply)
+    }
+
+    /// The DHT as a read sees it: `answer`, and whether it was ever asked.
+    fn dht(
+        answer: Result<Option<String>, String>,
+        asked: &std::sync::atomic::AtomicBool,
+    ) -> impl std::future::Future<Output = Result<Option<String>, String>> + '_ {
+        async move {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            answer
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_answering_inside_the_head_start_is_taken_and_the_dht_is_not_asked() {
+        let (key, reply) = manifest_reply(41, "sia://peer", Some(b"sealed"));
+        let (router, addr) = answering(Some(reply)).await;
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let got = read_pointer(
+            Some(&client),
+            &[addr],
+            &key,
+            pin_channel::manifest_url_in,
+            dht(Ok(Some("sia://dht".into())), &asked),
+        )
+        .await
+        .unwrap();
+        router.shutdown().await.ok();
+        assert_eq!(got, Some(("sia://peer".into(), Some(b"sealed".to_vec()))));
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_refuses_hands_the_read_to_the_dht() {
+        let (key, _) = manifest_reply(42, "sia://peer", None);
+        let (router, addr) = answering(None).await;
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let got = read_pointer(
+            Some(&client),
+            &[addr],
+            &key,
+            pin_channel::manifest_url_in,
+            dht(Ok(Some("sia://dht".into())), &asked),
+        )
+        .await
+        .unwrap();
+        router.shutdown().await.ok();
+        assert_eq!(got, Some(("sia://dht".into(), None)));
+    }
+
+    #[tokio::test]
+    async fn with_nowhere_to_ask_the_dht_answers_as_it_would_alone() {
+        let key = pin_pkarr::public_key_from_seed(&[43u8; 32]).unwrap();
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let absent = read_pointer(
+            Some(&client),
+            &[],
+            &key,
+            pin_channel::manifest_url_in,
+            dht(Ok(None), &asked),
+        )
+        .await;
+        assert_eq!(absent, Ok(None));
+        let unknown = read_pointer(
+            None,
+            &[],
+            &key,
+            pin_channel::manifest_url_in,
+            dht(Err("nobody answered".into()), &asked),
+        )
+        .await;
+        assert_eq!(unknown, Err("nobody answered".into()));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_answers_loses_to_the_dht_after_the_head_start() {
+        // Dialable and silent: it takes the request and never replies.
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        let key = pin_pkarr::public_key_from_seed(&[44u8; 32]).unwrap();
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let got = read_pointer(
+            Some(&client),
+            &[addr],
+            &key,
+            pin_channel::manifest_url_in,
+            dht(Ok(Some("sia://dht".into())), &asked),
+        )
+        .await
+        .unwrap();
+        let took = started.elapsed();
+        router.shutdown().await.ok();
+        drop(requests);
+        assert_eq!(got, Some(("sia://dht".into(), None)));
+        assert!(took >= HEAD_START, "the DHT waited out the head start");
+        // The stand-in DHT answers at once, so the read ends just after the head start; a
+        // read that waited for the peer would end at its ask timeout instead.
+        assert!(
+            took < HEAD_START + Duration::from_secs(2),
+            "did not wait for the peer to give up: took {took:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_that_will_not_answer_is_no_answer() {
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        // An endpoint that existed and is gone: its id dials nothing.
+        let gone = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = gone.addr();
+        gone.close().await;
+        let key = pin_pkarr::public_key_from_seed(&[32u8; 32]).unwrap();
+        assert_eq!(ask(&client, &[addr], &key).await, None);
+    }
+}

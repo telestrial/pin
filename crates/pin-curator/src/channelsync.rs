@@ -338,19 +338,9 @@ async fn remember_namespace(
     .await
 }
 
-/// Where the crawl last read this author could be dialed. Any tier: a stale address here
-/// costs a background dial that fails, where delivery pays a timeout in line.
+/// Where the crawl last read this author could be dialed.
 async fn held_reach(ctx: &ChannelSyncContext, author: &str) -> Vec<EndpointAddr> {
-    crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, author)
-        .await
-        .map(|record| {
-            record
-                .reach
-                .iter()
-                .filter_map(crate::instance::dial_addr)
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::peer::addrs_of(&ctx.doc, &ctx.blobs, ctx.author_id, author).await
 }
 
 /// Whether an event means something arrived that we should re-read.

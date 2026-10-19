@@ -1795,7 +1795,8 @@ pub async fn channel_resolve(
     let eng = engine().ok();
     let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
     let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    match pin_curator::resolve_channel(&sia(), &holdings, &key, &author)
+    let endpoint = eng.as_ref().map(|e| &e.endpoint);
+    match pin_curator::resolve_channel(&sia(), &holdings, endpoint, &key, &author)
         .await
         .map_err(je)?
     {
@@ -1815,7 +1816,11 @@ pub async fn channel_resolve_profile(
     author: String,
 ) -> Result<Option<String>, JsValue> {
     let key = key32(channel_key)?;
-    pin_curator::resolve_channel_profile(&sia(), &key, &author)
+    let eng = engine().ok();
+    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
+    let holdings = holdings(eng.as_deref(), blobs.as_ref(), None);
+    let endpoint = eng.as_ref().map(|e| &e.endpoint);
+    pin_curator::resolve_channel_profile(&sia(), &holdings, endpoint, &key, &author)
         .await
         .map_err(je)
 }

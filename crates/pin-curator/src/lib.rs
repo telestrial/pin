@@ -89,6 +89,7 @@ mod mentions;
 pub mod moderation;
 pub mod net;
 mod own_manifest;
+mod peer;
 pub mod people;
 mod reading;
 mod receipts;
@@ -864,15 +865,40 @@ pub async fn fetch_channel_object(
 
 /// Read a channel's manifest from K, opening it with what this identity holds. `None` when
 /// the locator resolves to nothing, which is ordinary.
+///
+/// Asks the author's own instances first when an endpoint is given and the crawl knows
+/// where they are (`get`), and the DHT and Sia otherwise or as well — see
+/// `peer::read_pointer`. A served object is opened exactly as a downloaded one, and one
+/// that will not open is downloaded instead.
 pub async fn resolve_channel(
     sia: &pin_sia::Session,
     holdings: &Holdings<'_>,
+    endpoint: Option<&iroh::Endpoint>,
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<pin_channel::Resolved>, String> {
-    let Some(item_url) = pin_channel::resolve_url(channel_key).await? else {
+    let Some((item_url, served)) =
+        manifest_pointer(holdings, endpoint, channel_key, author).await?
+    else {
         return Ok(None);
     };
+    if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
+        if let Ok((manifest_json, content)) = open_channel_object(
+            holdings,
+            channel_key,
+            &blob,
+            pin_channel::Kind::Manifest,
+            author,
+        )
+        .await
+        {
+            return Ok(Some(pin_channel::Resolved {
+                manifest_json,
+                blob,
+                content,
+            }));
+        }
+    }
     let (manifest_json, blob, content) = fetch_channel_object(
         sia,
         holdings,
@@ -897,15 +923,51 @@ pub async fn resolve_channel(
 /// who is not a member. Both read as "no page here", which is what a caller shows.
 pub async fn resolve_channel_profile(
     sia: &pin_sia::Session,
+    holdings: &Holdings<'_>,
+    endpoint: Option<&iroh::Endpoint>,
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<String>, String> {
-    let Some(item_url) = pin_channel::resolve_url(channel_key).await? else {
+    let Some((item_url, served)) =
+        manifest_pointer(holdings, endpoint, channel_key, author).await?
+    else {
         return Ok(None);
     };
+    if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
+        if let Ok(profile) =
+            pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
+        {
+            return Ok(profile);
+        }
+    }
     let bytes = sia.download_item(&item_url).await?;
     let blob = String::from_utf8(bytes).map_err(|_| "manifest is not text".to_string())?;
     pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
+}
+
+/// A channel's manifest pointer — its URL, and the object when a peer served it — from the
+/// author's instances when they answer, from the DHT otherwise.
+async fn manifest_pointer(
+    holdings: &Holdings<'_>,
+    endpoint: Option<&iroh::Endpoint>,
+    channel_key: &[u8; 32],
+    author: &str,
+) -> Result<Option<(String, Option<Vec<u8>>)>, String> {
+    let addrs = match (endpoint, holdings.doc) {
+        (Some(_), Some((doc, blobs, author_id))) => {
+            peer::addrs_of(doc, blobs, author_id, author).await
+        }
+        _ => Vec::new(),
+    };
+    let key = pin_channel::manifest_locator_key(channel_key)?;
+    peer::read_pointer(
+        endpoint,
+        &addrs,
+        &key,
+        pin_channel::manifest_url_in,
+        pin_channel::resolve_url(channel_key),
+    )
+    .await
 }
 
 /// Whether one of this identity's channels is one only its members may read.

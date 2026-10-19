@@ -421,6 +421,14 @@ pub(crate) fn current_engine(state: &CuratorState) -> Result<Arc<DocEngine>, Str
     engine.ok_or_else(|| "Curator is not running".to_string())
 }
 
+/// The running Curator's iroh endpoint, or `None` before it is up — what a read dials a
+/// peer from.
+pub(crate) fn current_endpoint(state: &CuratorState) -> Option<iroh::Endpoint> {
+    let slot = state.0.lock().unwrap().endpoint_slot.clone();
+    let endpoint = slot.lock().unwrap().clone();
+    endpoint
+}
+
 /// The running engine's namespace id (the doc's public identifier), or `None` if the
 /// engine isn't up — the desktop equivalent of pin-core's `open` return value.
 #[tauri::command]
