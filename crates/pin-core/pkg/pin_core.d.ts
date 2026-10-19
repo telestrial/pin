@@ -759,8 +759,8 @@ export function pkarr_rejoin_txt(records_json: string, prefix: string): string;
 
 /**
  * Resolve a `did:dht:<key>` (or bare key) to its current TXT records, as JSON. An
- * empty array means nothing is published or resolvable — an ordinary outcome, not an
- * error.
+ * empty array means a relay answered that nothing is published — an ordinary outcome.
+ * No relay answering rejects: that says nothing about the key.
  */
 export function pkarr_resolve(key: string): Promise<string>;
 
