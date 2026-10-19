@@ -234,6 +234,7 @@ async fn upload_and_point(
             kind: pointer.kind,
             public: sealing.publish_read_key,
             blob: sealed.clone(),
+            item_url: uploaded.item_url.clone(),
         },
     );
 
@@ -257,6 +258,9 @@ pub struct HeldObject {
     pub public: bool,
     /// The sealed object exactly as uploaded.
     pub blob: String,
+    /// Where it was uploaded: what the pointer published beside it names, so a server can
+    /// tell this is the object the packet it hands over points at.
+    pub item_url: String,
 }
 
 /// What this process last published under each pointer key, by z-base32 key.
@@ -269,7 +273,9 @@ pub struct HeldObject {
 static HELD: std::sync::Mutex<std::collections::BTreeMap<String, HeldObject>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn remember_object(locator_key: &str, held: HeldObject) {
+/// Hold an object as published under a pointer key. Public so a server's tests can hold one
+/// exactly as a publish would; it changes nothing but what this process will hand a peer.
+pub fn remember_object(locator_key: &str, held: HeldObject) {
     if let Ok(mut map) = HELD.lock() {
         map.insert(locator_key.to_string(), held);
     }
@@ -516,6 +522,28 @@ pub fn manifest_records(item_url: &str) -> Vec<pin_pkarr::TxtRecord> {
 /// The manifest's URL in a resolved pointer packet, or `None` when it names none.
 pub fn manifest_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
     let url = pin_pkarr::rejoin_txt(records, POINTER_PREFIX);
+    (!url.is_empty()).then_some(url)
+}
+
+/// The pkarr key a channel's tallies pointer is published under.
+pub fn tallies_locator_key(channel_key: &[u8; 32]) -> Result<String, String> {
+    pin_pkarr::public_key_from_seed(&tallies_pointer(channel_key).seed)
+}
+
+/// The tallies' URL in a resolved pointer packet, or `None` when it names none.
+pub fn tallies_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
+    let url = pin_pkarr::rejoin_txt(records, TALLIES_PREFIX);
+    (!url.is_empty()).then_some(url)
+}
+
+/// The pkarr key a channel's conversations pointer is published under.
+pub fn conversations_locator_key(channel_key: &[u8; 32]) -> Result<String, String> {
+    pin_pkarr::public_key_from_seed(&conversations_pointer(channel_key).seed)
+}
+
+/// The conversations' URL in a resolved pointer packet, or `None` when it names none.
+pub fn conversations_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
+    let url = pin_pkarr::rejoin_txt(records, CONVERSATIONS_PREFIX);
     (!url.is_empty()).then_some(url)
 }
 
