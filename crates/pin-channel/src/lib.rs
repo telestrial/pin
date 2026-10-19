@@ -248,13 +248,7 @@ async fn repoint(pointer: Pointer, item_url: &str) -> Result<(), String> {
 /// pointer and must not reach a caller as `None`.
 async fn resolve_pointer(pointer: Pointer) -> Result<Option<String>, String> {
     let locator_key = pin_pkarr::public_key_from_seed(&pointer.seed)?;
-    let records = match pin_pkarr::lookup(&locator_key).await? {
-        pin_pkarr::Lookup::Found(records) => records,
-        pin_pkarr::Lookup::Absent => return Ok(None),
-        pin_pkarr::Lookup::Unknown(why) => {
-            return Err(format!("{locator_key}: nobody answered: {why}"))
-        }
-    };
+    let records = pin_pkarr::lookup_records(&locator_key).await?;
 
     let item_url = pin_pkarr::rejoin_txt(&records, pointer.prefix);
     if item_url.is_empty() {
