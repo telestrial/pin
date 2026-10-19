@@ -584,6 +584,7 @@ pub async fn start_pull_loop(
                 let report = match &result {
                     Ok(o) => serde_json::json!({
                         "cached": o.cached,
+                        "fromPeer": o.from_peer,
                         "unresolved": o.unresolved,
                         "failed": o.failed,
                         "dropped": o.dropped,

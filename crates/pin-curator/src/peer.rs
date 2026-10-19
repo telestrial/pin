@@ -50,6 +50,33 @@ pub(crate) async fn ask(endpoint: &Endpoint, at: &[EndpointAddr], key: &str) -> 
     None
 }
 
+/// Where a read's answer came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A peer's answer.
+    Peer,
+    /// The DHT's, after a peer refused or could not be reached inside the head start.
+    PeerRefused,
+    /// The DHT's, after a peer was still working when the head start ran out.
+    PeerSlow,
+    /// The DHT's, with no peer to ask.
+    NoPeers,
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Source::Peer => "peer",
+            Source::PeerRefused => "dht (peer refused)",
+            Source::PeerSlow => "dht (peer slow)",
+            Source::NoPeers => "dht (no peers known)",
+        })
+    }
+}
+
+/// A packet as read: its records, the object a peer served beside it, and where it came from.
+pub(crate) type Read = (Vec<TxtRecord>, Option<Vec<u8>>, Source);
+
 /// Read a packet: from the key's owner's instances when one answers, from the DHT otherwise.
 ///
 /// The packet's records, and the object a peer served beside it — unopened, and absent when
@@ -63,12 +90,40 @@ pub(crate) async fn read_packet<D>(
     addrs: &[EndpointAddr],
     key: &str,
     dht: D,
-) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String>
+) -> Result<Read, String>
+where
+    D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
+{
+    let read = race(endpoint, addrs, key, dht).await;
+    match &read {
+        Ok((_, object, from)) => log::debug!(
+            "curator peer read: {}: {from}{}",
+            key.chars().take(8).collect::<String>(),
+            if object.is_some() {
+                ", with its object"
+            } else {
+                ""
+            }
+        ),
+        Err(e) => log::debug!(
+            "curator peer read: {}: {e}",
+            key.chars().take(8).collect::<String>()
+        ),
+    }
+    read
+}
+
+async fn race<D>(
+    endpoint: Option<&Endpoint>,
+    addrs: &[EndpointAddr],
+    key: &str,
+    dht: D,
+) -> Result<Read, String>
 where
     D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
 {
     let Some(endpoint) = endpoint.filter(|_| !addrs.is_empty()) else {
-        return Ok((dht.await?, None));
+        return Ok((dht.await?, None, Source::NoPeers));
     };
     let peer = async {
         let served = ask(endpoint, addrs, key).await?;
@@ -76,8 +131,8 @@ where
     };
     let mut peer = std::pin::pin!(peer);
     match n0_future::time::timeout(HEAD_START, &mut peer).await {
-        Ok(Some(found)) => return Ok(found),
-        Ok(None) => return Ok((dht.await?, None)),
+        Ok(Some((records, object))) => return Ok((records, object, Source::Peer)),
+        Ok(None) => return Ok((dht.await?, None, Source::PeerRefused)),
         Err(_) => {}
     }
     let mut dht = std::pin::pin!(dht);
@@ -86,31 +141,34 @@ where
     })
     .await;
     match first {
-        Either::Peer(Some(found)) => Ok(found),
-        Either::Peer(None) => Ok((dht.await?, None)),
-        Either::Dht(Ok(records)) if !records.is_empty() => Ok((records, None)),
+        Either::Peer(Some((records, object))) => Ok((records, object, Source::Peer)),
+        Either::Peer(None) => Ok((dht.await?, None, Source::PeerSlow)),
+        Either::Dht(Ok(records)) if !records.is_empty() => Ok((records, None, Source::PeerSlow)),
         Either::Dht(other) => match peer.await {
-            Some(found) => Ok(found),
-            None => Ok((other?, None)),
+            Some((records, object)) => Ok((records, object, Source::Peer)),
+            None => Ok((other?, None, Source::PeerSlow)),
         },
     }
 }
 
-/// Read a pointer's URL the way [`read_packet`] reads its packet: the URL it names, and the
-/// object a peer served beside it. `None` when the packet names no URL — what an absent
-/// pointer reads as, whoever answered.
+/// A pointer as read: the URL it names and the object a peer served beside it — `None` when
+/// it names no URL, which is what an absent pointer reads as, whoever answered — and where
+/// the answer came from.
+pub(crate) type PointerRead = (Option<(String, Option<Vec<u8>>)>, Source);
+
+/// Read a pointer's URL the way [`read_packet`] reads its packet.
 pub(crate) async fn read_pointer<D>(
     endpoint: Option<&Endpoint>,
     addrs: &[EndpointAddr],
     key: &str,
     url_in: fn(&[TxtRecord]) -> Option<String>,
     dht: D,
-) -> Result<Option<(String, Option<Vec<u8>>)>, String>
+) -> Result<PointerRead, String>
 where
     D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
 {
-    let (records, object) = read_packet(endpoint, addrs, key, dht).await?;
-    Ok(url_in(&records).map(|url| (url, object)))
+    let (records, object, from) = read_packet(endpoint, addrs, key, dht).await?;
+    Ok((url_in(&records).map(|url| (url, object)), from))
 }
 
 enum Either<P, D> {
@@ -363,7 +421,13 @@ mod tests {
         .await
         .unwrap();
         router.shutdown().await.ok();
-        assert_eq!(got, Some(("sia://peer".into(), Some(b"sealed".to_vec()))));
+        assert_eq!(
+            got,
+            (
+                Some(("sia://peer".into(), Some(b"sealed".to_vec()))),
+                Source::Peer
+            )
+        );
         assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
     }
 
@@ -385,7 +449,7 @@ mod tests {
         .await
         .unwrap();
         router.shutdown().await.ok();
-        assert_eq!(got, Some(("sia://dht".into(), None)));
+        assert_eq!(got, (Some(("sia://dht".into(), None)), Source::PeerRefused));
     }
 
     #[tokio::test]
@@ -403,7 +467,7 @@ mod tests {
             dht(Ok(None), &asked),
         )
         .await;
-        assert_eq!(absent, Ok(None));
+        assert_eq!(absent, Ok((None, Source::NoPeers)));
         let unknown = read_pointer(
             None,
             &[],
@@ -447,7 +511,7 @@ mod tests {
         let took = started.elapsed();
         router.shutdown().await.ok();
         drop(requests);
-        assert_eq!(got, Some(("sia://dht".into(), None)));
+        assert_eq!(got, (Some(("sia://dht".into(), None)), Source::PeerSlow));
         assert!(took >= HEAD_START, "the DHT waited out the head start");
         // The stand-in DHT answers at once, so the read ends just after the head start; a
         // read that waited for the peer would end at its ask timeout instead.

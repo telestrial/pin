@@ -182,6 +182,9 @@ pub struct PullContext {
 pub struct PullOutcome {
     /// Channels whose manifest was resolved and cached.
     pub cached: usize,
+    /// Channels whose pointer this pass was answered by the author's own instance rather
+    /// than the DHT.
+    pub from_peer: usize,
     /// Channels that resolved to nothing — never published, or the record has aged off
     /// the DHT. Ordinary, not an error.
     pub unresolved: usize,
@@ -880,9 +883,9 @@ pub async fn resolve_channel(
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<pin_channel::Resolved>, String> {
-    let Some((item_url, served)) =
-        manifest_pointer(holdings, endpoint, channel_key, author).await?
-    else {
+    let (found, from) = manifest_pointer(holdings, endpoint, channel_key, author).await?;
+    log_read(channel_key, "manifest", from);
+    let Some((item_url, served)) = found else {
         return Ok(None);
     };
     let (manifest_json, blob, content) =
@@ -941,9 +944,9 @@ pub async fn resolve_channel_profile(
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<String>, String> {
-    let Some((item_url, served)) =
-        manifest_pointer(holdings, endpoint, channel_key, author).await?
-    else {
+    let (found, from) = manifest_pointer(holdings, endpoint, channel_key, author).await?;
+    log_read(channel_key, "profile", from);
+    let Some((item_url, served)) = found else {
         return Ok(None);
     };
     if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
@@ -958,6 +961,17 @@ pub async fn resolve_channel_profile(
     pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
 }
 
+/// Where a page's read of a channel was answered from. A page is opened by somebody, so this
+/// is one line per visit; the pull loop counts instead, since it reads every channel on a
+/// cadence.
+fn log_read(channel_key: &[u8; 32], what: &str, from: peer::Source) {
+    let id = pin_crypto::channel_id(channel_key);
+    log::info!(
+        "curator read: {} {what} from {from}",
+        id.chars().take(8).collect::<String>()
+    );
+}
+
 /// A channel's manifest pointer — its URL, and the object when a peer served it — from the
 /// author's instances when they answer, from the DHT otherwise.
 async fn manifest_pointer(
@@ -965,7 +979,7 @@ async fn manifest_pointer(
     endpoint: Option<&iroh::Endpoint>,
     channel_key: &[u8; 32],
     author: &str,
-) -> Result<Option<(String, Option<Vec<u8>>)>, String> {
+) -> Result<peer::PointerRead, String> {
     let addrs = match (endpoint, holdings.doc) {
         (Some(_), Some((doc, blobs, author_id))) => {
             peer::addrs_of(doc, blobs, author_id, author).await
@@ -1453,8 +1467,13 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         let pointer =
             manifest_pointer(&pull_holdings(ctx), ctx.endpoint.as_ref(), &k, author).await;
         let (item_url, served) = match pointer {
-            Ok(Some(found)) => found,
-            Ok(None) => {
+            Ok((Some(found), from)) => {
+                if from == peer::Source::Peer {
+                    outcome.from_peer += 1;
+                }
+                found
+            }
+            Ok((None, _)) => {
                 outcome.unresolved += 1;
                 continue;
             }

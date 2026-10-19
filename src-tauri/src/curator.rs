@@ -1128,8 +1128,9 @@ pub async fn curator_start_pull(
                     || !c.problems.is_empty()
                 {
                     log::info!(
-                        "curator pull: cached {} unresolved {} failed {} dropped {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {}{}",
+                        "curator pull: cached {} from-peer {} unresolved {} failed {} dropped {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {}{}",
                         o.cached,
+                        o.from_peer,
                         o.unresolved,
                         o.failed,
                         o.dropped,

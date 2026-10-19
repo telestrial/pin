@@ -87,7 +87,7 @@ impl Network for LiveNetwork {
             pin_pkarr::lookup_records(did),
         )
         .await
-        .map(|(records, _)| records)
+        .map(|(records, _, _)| records)
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
