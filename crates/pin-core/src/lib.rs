@@ -207,11 +207,17 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
     // listening socket, so inbound arrives over its relay rather than a direct
     // path, but it answers the identical protocol.
     let hey_inbox = pin_rpc::new_inbox();
+    // `get` answers peers from what this tab published. The loop is started below, once the
+    // doc it reads is open; a request arriving before then waits in the queue.
+    let (get_service, get_requests) = pin_rpc::new_get_queue();
     let router = Router::builder(endpoint.clone())
         .accept(BLOBS_ALPN, BlobsProtocol::new(&blobs, None))
         .accept(GOSSIP_ALPN, gossip.clone())
         .accept(DOCS_ALPN, docs.clone())
-        .accept(HEY_ALPN, HeyHandler::new(hey_inbox.clone()))
+        .accept(
+            HEY_ALPN,
+            HeyHandler::new(hey_inbox.clone()).with_get(get_service),
+        )
         .spawn();
 
     let author = Author::from_bytes(&author_seed);
@@ -250,6 +256,14 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         docs,
         _router: router,
     });
+    // Ends when this engine's router is dropped by a rebuild, which closes the queue.
+    let serve = pin_curator::ServeContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key,
+    };
+    wasm_bindgen_futures::spawn_local(pin_curator::run_serve_loop(serve, get_requests));
     ENGINE.with(|e| *e.borrow_mut() = Some(eng));
     Ok(namespace_id)
 }

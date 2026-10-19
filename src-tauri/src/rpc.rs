@@ -12,7 +12,7 @@ use std::time::Duration;
 use iroh::{Endpoint, EndpointAddr};
 
 use pin_rpc::{hey_request, MAX_FRAME};
-pub use pin_rpc::{new_inbox, queued, HeyHandler, HeyInbox, ALPN};
+pub use pin_rpc::{new_get_queue, new_inbox, queued, HeyHandler, HeyInbox, ALPN};
 
 /// How long to wait for a sent knock to show up in the inbox.
 ///

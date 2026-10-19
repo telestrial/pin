@@ -2322,8 +2322,24 @@ async fn curator_loop(
     // its loops as soon as the doc slot is set, and a loop that asks for the inbox in that
     // window would find nothing and never be started again.
     *inbox_slot.lock().unwrap() = Some(inbox.clone());
-    let mut rb = iroh::protocol::Router::builder(endpoint.clone())
-        .accept(crate::rpc::ALPN, crate::rpc::HeyHandler::new(inbox.clone()));
+    // `get` is served only with a repo to answer from: what may be served is derived from
+    // this identity's settings, so without the doc every request would be refused anyway.
+    let mut hey = crate::rpc::HeyHandler::new(inbox.clone());
+    let app_key = creds
+        .as_ref()
+        .and_then(|c| pin_derive::decode_app_key(&c.app_key_hex));
+    if let (Some(engine), Some(app_key)) = (doc_engine.as_ref(), app_key) {
+        let (service, requests) = crate::rpc::new_get_queue();
+        hey = hey.with_get(service);
+        let ctx = pin_curator::ServeContext {
+            doc: engine.doc.clone(),
+            blobs: (*engine.blobs).clone(),
+            author_id: engine.author_id,
+            app_key,
+        };
+        tokio::spawn(pin_curator::run_serve_loop(ctx, requests));
+    }
+    let mut rb = iroh::protocol::Router::builder(endpoint.clone()).accept(crate::rpc::ALPN, hey);
     if let Some(engine) = doc_engine.as_ref() {
         rb = rb
             .accept(
@@ -2335,7 +2351,7 @@ async fn curator_loop(
     }
     let r = rb.spawn();
     diag.lock().unwrap().rpc_serving = true;
-    log::info!("curator serving (alpn pin-keeper/0: /hey; iroh-docs when up)");
+    log::info!("curator serving (alpn pin-keeper/0: /hey, and get with a repo; iroh-docs when up)");
 
     // One-shot self-test: a throwaway client dials us and sends a /hey knock. It
     // withdraws its own synthetic frame afterwards — see `pin_rpc::remove`, and note the
