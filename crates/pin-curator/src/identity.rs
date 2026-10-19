@@ -55,7 +55,7 @@ pub(crate) const IROH_PREFIX: &str = "_iroh";
 
 /// Where this identity's directory publish state lives, so the superseded blob gets
 /// reclaimed like any other supersede.
-const DIRECTORY_RKEY: &str = "directory";
+pub(crate) const DIRECTORY_RKEY: &str = "directory";
 
 /// Where the comments blob's publish state lives. Its own rkey, so the two blobs supersede
 /// independently: a comment written while the profile stands still replaces one object.
