@@ -47,6 +47,17 @@
 //! publishes, fold it into a count. Store-and-forward retry lives on the sender, so the
 //! inbox tolerates an offline receiver.
 //!
+//! **`get` is the other verb: a peer asking for something this instance published.** One
+//! target, a pointer — a pkarr key this process signed — answered with the signed packet
+//! and, when held, the sealed object it names: the DHT lookup and the Sia download a
+//! reader would otherwise make, from somebody who has both in hand. Everything the reply
+//! carries verifies on its own, the packet against its key and the object against its
+//! author, so who served it does not matter. This crate does not decide what is served:
+//! it hands each request, with the requester's node id, to whoever holds the state, and
+//! writes back what it is given. **Anything not served is a reset** — not held, not
+//! allowed, a full queue — which is indistinguishable from a node that is not there, so a
+//! requester learns nothing from a refusal and falls back to the DHT and Sia.
+//!
 //! **Every instance that's up serves this**, browser tab or desktop. A tab has no
 //! listening socket, so inbound arrives over the relay it already holds rather than
 //! a direct path, but it answers the same protocol — hence one shared crate instead
@@ -76,6 +87,16 @@ pub const MAX_FRAME: usize = 64 * 1024;
 /// drain has made room.
 pub const MAX_INBOX: usize = 1024;
 
+/// The largest `get` reply written or read. A manifest carries the full text of every post
+/// in its channel, so this is a bound on what one channel may grow to before pagination,
+/// not an estimate of a typical reply.
+pub const MAX_REPLY: usize = 4 * 1024 * 1024;
+
+/// How many `get` requests may wait on the serve loop at once. Past it a request is reset,
+/// as a full inbox resets a knock. Abuse is noted rather than handled: this bounds memory,
+/// it is not a rate limit.
+pub const MAX_GETS_IN_FLIGHT: usize = 64;
+
 /// Sent when a knock is refused, to reset the stream rather than close it cleanly.
 ///
 /// The code itself is never read: a sender only needs its read to fail, and reading a
@@ -88,6 +109,120 @@ struct Request {
     /// `hey`: the signed record, exactly as its author wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     record: Option<serde_json::Value>,
+    /// `get`: what is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<Target>,
+}
+
+/// What a `get` asks for: a pointer, by its z-base32 pkarr key.
+#[derive(Serialize, Deserialize)]
+struct Target {
+    pointer: String,
+}
+
+/// A `get` waiting for whoever holds the state to answer it.
+#[derive(Debug)]
+pub struct GetRequest {
+    /// The pkarr key asked for, as the requester spelled it.
+    pub pointer: String,
+    /// Who asked: the node id the connection authenticated, from its TLS handshake. Not a
+    /// claim the requester made — the one thing about them this side knows for certain.
+    pub requester: iroh::EndpointId,
+    reply: async_channel::Sender<Option<Vec<u8>>>,
+}
+
+impl GetRequest {
+    /// Answer it: the reply's bytes, or `None` to refuse. Dropping it unanswered refuses
+    /// too, so a serve loop that fails cannot leave a requester waiting.
+    pub fn answer(self, reply: Option<Vec<u8>>) {
+        let _ = self.reply.try_send(reply);
+    }
+}
+
+/// The handler's side of the `get` queue: where requests are put.
+#[derive(Debug, Clone)]
+pub struct GetService {
+    queue: async_channel::Sender<GetRequest>,
+}
+
+/// The serve loop's side of the `get` queue: where requests are taken.
+#[derive(Debug, Clone)]
+pub struct GetRequests {
+    queue: async_channel::Receiver<GetRequest>,
+}
+
+impl GetRequests {
+    /// The next request, or `None` once every handler is gone.
+    pub async fn next(&self) -> Option<GetRequest> {
+        self.queue.recv().await.ok()
+    }
+}
+
+/// A fresh `get` queue: the half the handler is given and the half the serve loop reads.
+///
+/// A queue rather than a callback, because what answers a request reads a doc, and a
+/// browser's doc reads are not `Send` where the handler's future has to be.
+pub fn new_get_queue() -> (GetService, GetRequests) {
+    let (queue, taken) = async_channel::bounded(MAX_GETS_IN_FLIGHT);
+    (GetService { queue }, GetRequests { queue: taken })
+}
+
+/// What a `get` for a pointer returns: the signed packet in pkarr's relay form, and the
+/// sealed object it names when the server holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointerReply {
+    pub packet: Vec<u8>,
+    pub object: Option<Vec<u8>>,
+}
+
+/// A pointer reply as bytes: the packet's length as two big-endian bytes, the packet, then
+/// the object if there is one. A packet is under a kilobyte, so two bytes always hold it.
+/// `None` when the reply would exceed [`MAX_REPLY`].
+pub fn encode_pointer_reply(reply: &PointerReply) -> Option<Vec<u8>> {
+    let len = u16::try_from(reply.packet.len()).ok()?;
+    let object = reply.object.as_deref().unwrap_or_default();
+    let mut out = Vec::with_capacity(2 + reply.packet.len() + object.len());
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&reply.packet);
+    out.extend_from_slice(object);
+    (out.len() <= MAX_REPLY).then_some(out)
+}
+
+/// Read a pointer reply back, or `None` when it is not one.
+pub fn decode_pointer_reply(bytes: &[u8]) -> Option<PointerReply> {
+    let (len, rest) = bytes.split_first_chunk::<2>()?;
+    let len = u16::from_be_bytes(*len) as usize;
+    if len == 0 || rest.len() < len {
+        return None;
+    }
+    let (packet, object) = rest.split_at(len);
+    Some(PointerReply {
+        packet: packet.to_vec(),
+        object: (!object.is_empty()).then(|| object.to_vec()),
+    })
+}
+
+/// The request frame for a `get` of a pointer.
+pub fn get_request(pointer: &str) -> Vec<u8> {
+    serde_json::to_vec(&Request {
+        verb: "get".to_string(),
+        record: None,
+        target: Some(Target {
+            pointer: pointer.to_string(),
+        }),
+    })
+    .unwrap_or_default()
+}
+
+/// Ask a connected peer for a pointer. `None` for a refusal, a peer that went away, or a
+/// reply that is not one — the same to the caller, who reads the DHT and Sia instead. The
+/// reply is NOT verified here; this crate carries bytes and the caller checks them.
+pub async fn get_pointer(connection: &Connection, pointer: &str) -> Option<PointerReply> {
+    let (mut send, mut recv) = connection.open_bi().await.ok()?;
+    send.write_all(&get_request(pointer)).await.ok()?;
+    send.finish().ok()?;
+    let bytes = recv.read_to_end(MAX_REPLY).await.ok()?;
+    decode_pointer_reply(&bytes)
 }
 
 /// An inbound knock, parked until the reconcile loop drains it.
@@ -217,11 +352,48 @@ pub fn remove(inbox: &HeyInbox, record: &serde_json::Value) -> bool {
 #[derive(Debug, Clone)]
 pub struct HeyHandler {
     inbox: HeyInbox,
+    /// Where `get` requests go. `None` refuses every one.
+    gets: Option<GetService>,
 }
 
 impl HeyHandler {
     pub fn new(inbox: HeyInbox) -> Self {
-        Self { inbox }
+        Self { inbox, gets: None }
+    }
+
+    /// Serve `get` through this queue as well as taking knocks.
+    pub fn with_get(mut self, gets: GetService) -> Self {
+        self.gets = Some(gets);
+        self
+    }
+
+    /// Hand a `get` to the serve loop and wait for its answer: the bytes to write, or
+    /// `None` to reset. A frame that is not a `get` is `Err`, for the knock path to take.
+    async fn serve_get(
+        &self,
+        requester: iroh::EndpointId,
+        request: &[u8],
+    ) -> Result<Option<Vec<u8>>, ()> {
+        let Ok(req) = serde_json::from_slice::<Request>(request) else {
+            return Err(());
+        };
+        if req.verb != "get" {
+            return Err(());
+        }
+        let (Some(target), Some(gets)) = (req.target, &self.gets) else {
+            return Ok(None);
+        };
+        let (reply, answer) = async_channel::bounded(1);
+        let request = GetRequest {
+            pointer: target.pointer,
+            requester,
+            reply,
+        };
+        if gets.queue.try_send(request).is_err() {
+            return Ok(None);
+        }
+        let bytes = answer.recv().await.ok().flatten();
+        Ok(bytes.filter(|b| b.len() <= MAX_REPLY))
     }
 
     /// Take one request frame. Returns whether it was parked.
@@ -274,6 +446,22 @@ impl ProtocolHandler for HeyHandler {
                 .read_to_end(MAX_FRAME)
                 .await
                 .map_err(AcceptError::from_err)?;
+            // One stream at a time per connection, so a `get` holds up the next stream
+            // while it waits. The serve loop answers from memory, which keeps that short.
+            if let Ok(served) = self.serve_get(connection.remote_id(), &request).await {
+                match served {
+                    Some(bytes) => {
+                        send.write_all(&bytes)
+                            .await
+                            .map_err(AcceptError::from_err)?;
+                        send.finish().map_err(AcceptError::from_err)?;
+                    }
+                    None => {
+                        let _ = send.reset(REFUSED);
+                    }
+                }
+                continue;
+            }
             // Answered on custody alone, and decided here rather than after the drain
             // verifies anything — so the one bit a knocker can read is whether we took
             // the frame, never what we made of it.
@@ -296,6 +484,7 @@ pub fn hey_request(record: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&Request {
         verb: "hey".to_string(),
         record: Some(record.clone()),
+        target: None,
     })
     .unwrap_or_default()
 }
@@ -356,6 +545,180 @@ mod tests {
             router.shutdown().await.ok();
             acknowledged
         })
+    }
+
+    /// Serve `get` from two real endpoints, answering through a serve loop that knows one
+    /// pointer, and return what the CLIENT's raw read gave — bytes, or an error for a reset —
+    /// with the node id the serve loop was told and the client's own.
+    ///
+    /// `fill` queues the queue's capacity of requests unanswered first, and runs no loop.
+    fn served(
+        pointer: &str,
+        fill: bool,
+    ) -> (
+        Result<Vec<u8>, ()>,
+        Option<iroh::EndpointId>,
+        iroh::EndpointId,
+    ) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (service, requests) = new_get_queue();
+            let server = iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap();
+            let addr = server.addr();
+            let router = iroh::protocol::Router::builder(server)
+                .accept(ALPN, HeyHandler::new(new_inbox()).with_get(service.clone()))
+                .spawn();
+
+            // Held unanswered to fill the queue: a request still in it is one the loop has
+            // not taken, so nothing below takes them.
+            let mut held = Vec::new();
+            if fill {
+                for _ in 0..MAX_GETS_IN_FLIGHT {
+                    let (reply, answer) = async_channel::bounded(1);
+                    service
+                        .queue
+                        .try_send(GetRequest {
+                            pointer: "filler".into(),
+                            requester: addr.id,
+                            reply,
+                        })
+                        .unwrap();
+                    held.push(answer);
+                }
+            }
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let seen_by_loop = seen.clone();
+            let serve = async move {
+                if fill {
+                    return std::future::pending::<()>().await;
+                }
+                while let Some(req) = requests.next().await {
+                    *seen_by_loop.lock().unwrap() = Some(req.requester);
+                    let reply = (req.pointer == "known").then(|| {
+                        encode_pointer_reply(&PointerReply {
+                            packet: b"packet".to_vec(),
+                            object: Some(b"object".to_vec()),
+                        })
+                        .unwrap()
+                    });
+                    req.answer(reply);
+                }
+            };
+
+            let client = iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap();
+            let client_id = client.id();
+            // The raw stream rather than `get_pointer`, which reads a reset and an empty
+            // reply alike: on the wire they differ, and only the reset looks like nobody there.
+            let ask = async {
+                let conn = client.connect(addr, ALPN).await.unwrap();
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                send.write_all(&get_request(pointer)).await.unwrap();
+                send.finish().unwrap();
+                let got = recv.read_to_end(MAX_REPLY).await.map_err(|_| ());
+                conn.close(0u32.into(), b"bye");
+                got
+            };
+            let got = tokio::select! {
+                got = ask => got,
+                _ = serve => unreachable!("the serve loop runs until the queue closes"),
+            };
+            router.shutdown().await.ok();
+            drop(held);
+            let requester = *seen.lock().unwrap();
+            (got, requester, client_id)
+        })
+    }
+
+    #[test]
+    fn a_served_pointer_reaches_the_requester_and_names_who_asked() {
+        let (got, requester, client) = served("known", false);
+        assert_eq!(
+            decode_pointer_reply(&got.expect("served")),
+            Some(PointerReply {
+                packet: b"packet".to_vec(),
+                object: Some(b"object".to_vec()),
+            })
+        );
+        // The node id the connection authenticated, which is what access is decided on.
+        assert_eq!(requester, Some(client));
+    }
+
+    #[test]
+    fn a_pointer_not_served_reaches_the_requester_as_nothing() {
+        let (got, requester, _) = served("unknown", false);
+        assert_eq!(
+            got,
+            Err(()),
+            "refused by a reset, as a node that is not there"
+        );
+        assert!(requester.is_some(), "the loop was asked, and refused");
+    }
+
+    #[test]
+    fn a_full_queue_refuses_without_asking_the_loop() {
+        let (got, requester, _) = served("known", true);
+        assert_eq!(got, Err(()), "refused by a reset");
+        assert_eq!(requester, None);
+    }
+
+    #[test]
+    fn a_handler_with_no_serve_loop_refuses_a_get_and_still_takes_knocks() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let server = iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap();
+            let addr = server.addr();
+            let inbox = new_inbox();
+            let router = iroh::protocol::Router::builder(server)
+                .accept(ALPN, HeyHandler::new(inbox.clone()))
+                .spawn();
+            let client = iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap();
+            let conn = client.connect(addr, ALPN).await.unwrap();
+            assert_eq!(get_pointer(&conn, "known").await, None);
+
+            // The same connection carries a knock after the refused get.
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&hey_request(&record())).await.unwrap();
+            send.finish().unwrap();
+            assert!(recv.read_to_end(MAX_FRAME).await.is_ok());
+            assert_eq!(queued(&inbox), 1);
+            conn.close(0u32.into(), b"bye");
+            router.shutdown().await.ok();
+        });
+    }
+
+    #[test]
+    fn a_pointer_reply_round_trips_with_and_without_an_object() {
+        for object in [Some(b"sealed object".to_vec()), None] {
+            let reply = PointerReply {
+                packet: vec![7u8; 600],
+                object,
+            };
+            let bytes = encode_pointer_reply(&reply).unwrap();
+            assert_eq!(decode_pointer_reply(&bytes), Some(reply));
+        }
+        assert_eq!(
+            decode_pointer_reply(&[0, 0]),
+            None,
+            "an empty packet is no reply"
+        );
+        assert_eq!(
+            decode_pointer_reply(&[0, 9, 1, 2]),
+            None,
+            "a truncated one neither"
+        );
+        let too_big = PointerReply {
+            packet: vec![1],
+            object: Some(vec![0u8; MAX_REPLY]),
+        };
+        assert_eq!(encode_pointer_reply(&too_big), None);
     }
 
     #[test]
