@@ -737,6 +737,16 @@ pub const REQUEST_COLLECTION: &str = "request";
 /// alone would leave a clobbered cache stale until the author happened to republish.
 pub const PULL_COLLECTION: &str = "pull";
 
+/// The collection holding the read capability of each channel's live doc, keyed by the
+/// channel's own id: the namespace a channel-doc ticket names.
+///
+/// Kept so a restart imports the doc without resolving the ticket again. Only the namespace,
+/// never the ticket's addresses: the namespace is fixed for the channel's life, so the record
+/// is written once, where the addresses move whenever the author's device does and would
+/// rewrite it — and re-mirror the snapshot — each time. Addresses come from the crawl's
+/// record of the author instead.
+pub const DOC_CAP_COLLECTION: &str = "doc-cap";
+
 /// The collection recording which of this identity's endorsements have been delivered to
 /// the identity they are about, keyed by the endorsement's own rkey.
 ///
@@ -1246,6 +1256,7 @@ mod tests {
             }
             add(FOLLOW_SEAL_COLLECTION, endorse_rkey("follow", ch));
             add(MENTION_SCAN_COLLECTION, ch.clone());
+            add(DOC_CAP_COLLECTION, ch.clone());
             for h in &hashes {
                 for author in &dids {
                     let held = mention_rkey(ch, h, author);
