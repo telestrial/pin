@@ -283,6 +283,8 @@ pub fn start_curator(
             return CuratorState::snapshot(&inner);
         }
     };
+    // Joining Mainline takes seconds; start it before the loops' first lookups need it.
+    pin_pkarr::warm_up();
     // The frontend passes the already-unlocked Sia AppKey; it's the seed the docs
     // namespace and the did:dht identity derive from. Without it the node still
     // binds, it just has no repo (surfaced in diagnostics, not fatal).

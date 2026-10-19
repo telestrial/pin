@@ -387,6 +387,15 @@ fn dht_client() -> Result<Client, String> {
     Ok(DHT.get_or_init(|| built).clone())
 }
 
+/// Start joining the DHT now rather than on the first publish or resolve.
+///
+/// A no-op in a browser, which has no node of its own. Failing here costs nothing: the
+/// first call that needs the node builds it.
+pub fn warm_up() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = dht_client();
+}
+
 /// Publish straight to the Mainline DHT — no relay, so no relay cache to lag behind.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
