@@ -10,7 +10,7 @@ use pkarr::dns::rdata::RData;
 use pkarr::{Client, Keypair, PublicKey, SignedPacket};
 
 /// A TXT name/value pair. The wire shape the frontend already speaks (`PkarrTxt`).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TxtRecord {
     pub name: String,
     pub value: String,
