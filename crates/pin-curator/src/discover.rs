@@ -581,6 +581,41 @@ fn covered_elsewhere(settings: &SettingsView, own_did: &str) -> BTreeSet<String>
     covered
 }
 
+/// The standing members of this identity's own members-only channels who are not already
+/// in its graph — the people whose devices `get` must recognize, and so whose records the
+/// crawl keeps current.
+///
+/// Not added to the graph: the graph also decides counts, delivery and who the mention
+/// picker offers, and a member is somebody this identity let in, not somebody it follows.
+/// A roster that will not read leaves its channel out; the pass is no worse than before.
+async fn kept_members<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    settings: &SettingsView,
+    covered: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut kept = BTreeSet::new();
+    let Ok(seated) = crate::members::seated_channels(&ctx.doc, ctx.author_id).await else {
+        return kept;
+    };
+    for owned in settings
+        .my_channels
+        .iter()
+        .filter(|owned| seated.contains(&owned.channel_id))
+    {
+        let Ok(roster) =
+            crate::members::roster(&ctx.doc, &ctx.blobs, ctx.author_id, &owned.channel_id).await
+        else {
+            continue;
+        };
+        for seat in roster.into_iter().filter(|s| s.removed_at.is_none()) {
+            if !covered.contains(&seat.did) {
+                kept.insert(seat.did);
+            }
+        }
+    }
+    kept
+}
+
 /// Every identity held, with the identities it points at.
 ///
 /// The edges alone, because that is all the frontier depends on — carrying whole records
@@ -681,7 +716,11 @@ const DECAY_AFTER_SECS: i64 = 7 * 24 * 60 * 60;
 /// Ranked by distance and then by did, so the boundary is stable — the same held set
 /// decides the same way twice, and two instances of one identity agree without
 /// coordinating.
-fn wanted_tiers(held: &Held, covered: &BTreeSet<String>) -> BTreeMap<String, DirectoryTier> {
+fn wanted_tiers(
+    held: &Held,
+    covered: &BTreeSet<String>,
+    keep: &BTreeSet<String>,
+) -> BTreeMap<String, DirectoryTier> {
     let dist = distances(covered, &held.edges);
     let mut ranked: Vec<&String> = held.edges.keys().collect();
     ranked.sort_by_key(|did| (dist.get(*did).copied().unwrap_or(UNREACHED), *did));
@@ -691,8 +730,9 @@ fn wanted_tiers(held: &Held, covered: &BTreeSet<String>) -> BTreeMap<String, Dir
         .enumerate()
         .map(|(rank, did)| {
             // Somebody this identity follows is the engagement crawl's to keep current, and
-            // never fades however far the graph happens to place them.
-            let tier = if covered.contains(did) || rank < MAX_FULL {
+            // never fades however far the graph happens to place them. Nor does a member of
+            // one of its channels, whose devices `get` recognizes by this record.
+            let tier = if covered.contains(did) || keep.contains(did) || rank < MAX_FULL {
                 DirectoryTier::Full
             } else if rank < MAX_REDUCED {
                 DirectoryTier::Reduced
@@ -981,8 +1021,17 @@ pub async fn discover_once<N: crate::net::Network>(
     outcome.held = held.edges.len();
     outcome.unread = held.unread;
 
-    let requests = read_requests(ctx).await;
+    let mut requests = read_requests(ctx).await;
     outcome.requested = requests.len();
+    // A member with no record is read as a request is, at the front. One already held is
+    // NOT a request — requests are re-read every pass — and is kept current by the rotation
+    // instead, since `keep` holds it in the full tier.
+    let kept = kept_members(ctx, &settings, &covered).await;
+    requests.extend(
+        kept.iter()
+            .filter(|did| !held.edges.contains_key(*did))
+            .cloned(),
+    );
 
     let candidates = frontier(&covered, &held.edges, &requests);
     outcome.frontier = candidates.len();
@@ -997,7 +1046,7 @@ pub async fn discover_once<N: crate::net::Network>(
         .iter()
         .take(MAX_RESOLVES_PER_PASS - refresh_share)
         .collect();
-    let wanted = wanted_tiers(&held, &covered);
+    let wanted = wanted_tiers(&held, &covered, &kept);
     let (refresh_now, cursor) = refresh_order(
         &wanted,
         &requests,
@@ -1703,8 +1752,31 @@ mod tests {
         // Followed directly, so the engagement crawl keeps them current and their record is
         // not this loop's to thin out — however far the graph happens to place them.
         let (held, _) = holding(&[("mine", &[]), ("far", &[])], DirectoryTier::Full, 400, 0);
-        let wanted = wanted_tiers(&held, &set(&["mine"]));
+        let wanted = wanted_tiers(&held, &set(&["mine"]), &none());
         assert_eq!(wanted["mine"], DirectoryTier::Full);
+    }
+
+    #[test]
+    fn a_member_of_an_own_channel_never_fades() {
+        // Past the cap by did order, with nothing near: a member stays full regardless, since
+        // `get` recognizes their devices by this record.
+        let mut people: Vec<(String, Vec<String>)> = (0..MAX_FULL + 5)
+            .map(|i| (format!("p{i:04}"), Vec::new()))
+            .collect();
+        people.push(("zz-member".into(), Vec::new()));
+        let refs: Vec<(&str, &[String])> = people
+            .iter()
+            .map(|(d, e)| (d.as_str(), e.as_slice()))
+            .collect();
+        let edges: Vec<(&str, &[&str])> = refs.iter().map(|(d, _)| (*d, &[][..])).collect();
+        let (held, _) = holding(&edges, DirectoryTier::Full, 400, 0);
+        let wanted = wanted_tiers(&held, &none(), &set(&["zz-member"]));
+        assert_eq!(wanted["zz-member"], DirectoryTier::Full);
+        assert_ne!(
+            wanted["p0504"],
+            DirectoryTier::Full,
+            "the cap still applies to the rest"
+        );
     }
 
     #[test]

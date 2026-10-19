@@ -4903,6 +4903,56 @@ mod visibility {
         assert!(john.held(&john.did).await.is_none());
     }
 
+    /// A standing member of one of this identity's members-only channels, never read, is
+    /// read by a discovery pass — so `get` can recognize their devices by their reach.
+    #[tokio::test]
+    async fn a_pass_reads_an_unread_member_of_an_own_channel() {
+        let world = World::new();
+        let owner = Identity::new(&world, 1).await;
+        let k = [61u8; 32];
+        let channel_id = pin_crypto::channel_id(&k);
+        owner
+            .set_settings(serde_json::json!({
+                "myChannels": [{
+                    "channelID": channel_id,
+                    "channelKey": pin_crypto::channel_key_to_base64(&k),
+                    "name": "Secret",
+                    "visibility": "secret",
+                }],
+            }))
+            .await;
+        let member = "did:dht:member";
+        world.publish(member, "sia://member-dir", directory("member", &[]));
+        crate::write_record(
+            &owner.doc,
+            owner.author_id,
+            pin_derive::MEMBERS_COLLECTION,
+            &pin_derive::member_rkey(&channel_id, "seat-1"),
+            serde_json::to_vec(&serde_json::json!({
+                "id": "seat-1",
+                "did": member,
+                "encKey": "ZW5j",
+                "leaf": 1,
+                "addedAt": "2026-10-01T00:00:00.000Z",
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        crate::discover_once(
+            &owner.discover_ctx(),
+            &owner.did,
+            "2026-10-19T00:00:00.000Z".to_string(),
+            crate::iso_secs("2026-10-19T00:00:00.000Z").unwrap(),
+            "",
+        )
+        .await
+        .expect("pass");
+
+        assert!(owner.held(member).await.is_some(), "the member was read");
+    }
+
     /// A record too far out to keep current, and old enough to have gone stale, FADES —
     /// and keeps the way back to whoever it names.
     ///
