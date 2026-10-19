@@ -42,11 +42,30 @@ pub trait Network {
 #[derive(Clone)]
 pub struct LiveNetwork {
     sia: std::sync::Arc<pin_sia::Session>,
+    peers: Option<PeerRoute>,
+}
+
+/// Where `resolve` asks a person's own instances first: the endpoint to dial from, and the
+/// doc holding the crawl's record of where each person can be dialed.
+#[derive(Clone)]
+pub struct PeerRoute {
+    pub endpoint: iroh::Endpoint,
+    pub doc: iroh_docs::api::Doc,
+    pub blobs: iroh_blobs::api::Store,
+    pub author_id: iroh_docs::AuthorId,
 }
 
 impl LiveNetwork {
     pub fn new(sia: std::sync::Arc<pin_sia::Session>) -> Self {
-        Self { sia }
+        Self { sia, peers: None }
+    }
+
+    /// Resolve a did by asking its owner's instances first — the ones the crawl last read
+    /// them at — and the DHT otherwise or as well; see `peer::read_packet`. Any other key
+    /// has no such record, so it reads the DHT exactly as before.
+    pub fn with_peers(mut self, route: PeerRoute) -> Self {
+        self.peers = Some(route);
+        self
     }
 
     /// The session underneath, for the paths that still take one directly.
@@ -57,7 +76,18 @@ impl LiveNetwork {
 
 impl Network for LiveNetwork {
     async fn resolve(&self, did: &str) -> Result<Vec<TxtRecord>, String> {
-        pin_pkarr::lookup_records(did).await
+        let Some(route) = &self.peers else {
+            return pin_pkarr::lookup_records(did).await;
+        };
+        let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, did).await;
+        crate::peer::read_packet(
+            Some(&route.endpoint),
+            &addrs,
+            did,
+            pin_pkarr::lookup_records(did),
+        )
+        .await
+        .map(|(records, _)| records)
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

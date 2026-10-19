@@ -429,6 +429,25 @@ pub(crate) fn current_endpoint(state: &CuratorState) -> Option<iroh::Endpoint> {
     endpoint
 }
 
+/// The network the crawl reads people through: their own instances first when this Curator's
+/// endpoint is up, the DHT and Sia otherwise or as well.
+fn crawl_network(
+    curator: &CuratorState,
+    engine: &DocEngine,
+    sia: Arc<pin_sia::Session>,
+) -> pin_curator::net::LiveNetwork {
+    let net = pin_curator::net::LiveNetwork::new(sia);
+    match current_endpoint(curator) {
+        Some(endpoint) => net.with_peers(pin_curator::net::PeerRoute {
+            endpoint,
+            doc: engine.doc.clone(),
+            blobs: (*engine.blobs).clone(),
+            author_id: engine.author_id,
+        }),
+        None => net,
+    }
+}
+
 /// The running engine's namespace id (the doc's public identifier), or `None` if the
 /// engine isn't up — the desktop equivalent of pin-core's `open` return value.
 #[tauri::command]
@@ -1591,7 +1610,7 @@ pub async fn curator_start_engagement(
         .clone()
         .ok_or("curator inbox is not up yet")?;
     let ctx = pin_curator::EngagementContext {
-        net: pin_curator::net::LiveNetwork::new(sia.session()),
+        net: crawl_network(&curator, &engine, sia.session()),
         // Everything held, which is what this means until there is somewhere to review a
         // comment held back.
         comment_policy: Default::default(),
@@ -1783,7 +1802,7 @@ pub async fn curator_start_discover(
         doc: engine.doc.clone(),
         blobs: (*engine.blobs).clone(),
         author_id: engine.author_id,
-        net: pin_curator::net::LiveNetwork::new(sia.session()),
+        net: crawl_network(&curator, &engine, sia.session()),
         app_key,
         asks: engine.asks.clone(),
     };
