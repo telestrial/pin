@@ -243,10 +243,18 @@ async fn repoint(pointer: Pointer, item_url: &str) -> Result<(), String> {
     .await
 }
 
-/// The URL a pointer currently names, or `None` when nothing is published under it.
+/// The URL a pointer currently names, `None` when the network answered that nothing is
+/// published under it, and an error when nobody answered — which says nothing about the
+/// pointer and must not reach a caller as `None`.
 async fn resolve_pointer(pointer: Pointer) -> Result<Option<String>, String> {
     let locator_key = pin_pkarr::public_key_from_seed(&pointer.seed)?;
-    let records = pin_pkarr::resolve(&locator_key).await?;
+    let records = match pin_pkarr::lookup(&locator_key).await? {
+        pin_pkarr::Lookup::Found(records) => records,
+        pin_pkarr::Lookup::Absent => return Ok(None),
+        pin_pkarr::Lookup::Unknown(why) => {
+            return Err(format!("{locator_key}: nobody answered: {why}"))
+        }
+    };
 
     let item_url = pin_pkarr::rejoin_txt(&records, pointer.prefix);
     if item_url.is_empty() {
@@ -282,10 +290,9 @@ pub async fn republish_pointer(channel_key: &[u8; 32], item_url: &str) -> Result
 
 /// Read a channel from K alone — no author handle, no index, nothing but the key.
 ///
-/// `Ok(None)` means the locator resolved to nothing, which is ordinary: the channel may
-/// never have been published, or the record may have aged off the DHT. A failure to
-/// decrypt or to reach Sia is an error, because those mean the pointer exists and
-/// something behind it is wrong.
+/// `Ok(None)` means the network answered that the locator names nothing, which is
+/// ordinary: the channel may never have been published, or the record may have aged off
+/// the DHT. Nobody answering is an error, as is a failure to decrypt or to reach Sia.
 pub async fn resolve(
     sia: &pin_sia::Session,
     channel_key: &[u8; 32],
@@ -510,9 +517,10 @@ pub async fn fetch_band(
 
 /// Read a channel's tallies from K alone.
 ///
-/// `Ok(None)` means nothing is published there, which is ordinary and common: a channel
-/// nobody has endorsed yet has no tallies object at all. A reader shows no counts, which
-/// is the same thing it shows for a count of zero.
+/// `Ok(None)` means the network answered that nothing is published there, which is
+/// ordinary and common: a channel nobody has endorsed yet has no tallies object at all. A
+/// reader shows no counts, which is the same thing it shows for a count of zero. Nobody
+/// answering is an error.
 pub async fn resolve_tallies(
     sia: &pin_sia::Session,
     channel_key: &[u8; 32],
