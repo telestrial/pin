@@ -57,7 +57,11 @@ impl LiveNetwork {
 
 impl Network for LiveNetwork {
     async fn resolve(&self, did: &str) -> Result<Vec<TxtRecord>, String> {
-        pin_pkarr::resolve(did).await
+        match pin_pkarr::lookup(did).await? {
+            pin_pkarr::Lookup::Found(records) => Ok(records),
+            pin_pkarr::Lookup::Absent => Ok(Vec::new()),
+            pin_pkarr::Lookup::Unknown(why) => Err(format!("{did}: nobody answered: {why}")),
+        }
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
