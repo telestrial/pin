@@ -263,6 +263,39 @@ pub fn extract_txt(packet: &SignedPacket) -> Vec<TxtRecord> {
     out
 }
 
+/// The packet this process last published under each key, by z-base32 key.
+///
+/// Held so a peer asking for a key this process publishes can be answered from here rather
+/// than the DHT. In memory, never in the doc: a keep-alive re-signs every key on a cadence,
+/// and writing each fresh packet into the doc would re-mirror the snapshot each time. A
+/// restart empties it, and the keep-alive's first pass fills it again.
+static PUBLISHED: std::sync::Mutex<std::collections::BTreeMap<String, SignedPacket>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Remember a packet just published, unless one newer is already held — two publishes of
+/// one key can finish in either order.
+fn remember_published(packet: &SignedPacket) {
+    let key = packet.public_key().to_z32();
+    let Ok(mut held) = PUBLISHED.lock() else {
+        return;
+    };
+    let newer = held
+        .get(&key)
+        .is_none_or(|h| packet.timestamp() >= h.timestamp());
+    if newer {
+        held.insert(key, packet.clone());
+    }
+}
+
+/// The packet this process last published under a key, in the form a pkarr relay serves —
+/// what a reader verifies with `SignedPacket::from_relay_payload` — or `None` when this
+/// process has published nothing there.
+pub fn published_packet(did_or_key: &str) -> Option<Vec<u8>> {
+    let key = parse_key(did_or_key).ok()?.to_z32();
+    let held = PUBLISHED.lock().ok()?;
+    held.get(&key).map(|p| p.to_relay_payload().to_vec())
+}
+
 /// What a lookup learned about a key.
 ///
 /// Three outcomes, where pkarr's client gives two: its `resolve` returns an `Option`, so a
@@ -415,6 +448,7 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
             }
         }
         if any_ok {
+            remember_published(&packet);
             return Ok(());
         }
     }
@@ -534,7 +568,10 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
             sleep_retry().await;
         }
         match client.publish(&packet, None).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                remember_published(&packet);
+                return Ok(());
+            }
             Err(e) => last_err = format!("publish: {e}"),
         }
     }
@@ -773,6 +810,23 @@ mod tests {
             Lookup::Found(records) => records.iter().map(|r| r.value.clone()).collect(),
             _ => panic!("expected Found, got {lookup:?}"),
         }
+    }
+
+    #[test]
+    fn a_published_packet_is_held_newest_first_and_verifies_from_its_key() {
+        let seed = [42u8; 32];
+        let older = signed(42, "older");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let newer = signed(42, "newer");
+        remember_published(&newer);
+        remember_published(&older);
+
+        let key = public_key_from_seed(&seed).unwrap();
+        let payload = published_packet(&format!("did:dht:{key}")).expect("held");
+        let packet = SignedPacket::from_relay_payload(&parse_key(&key).unwrap(), &payload.into())
+            .expect("verifies against its own key");
+        assert_eq!(values(&Lookup::Found(extract_txt(&packet))), vec!["newer"]);
+        assert!(published_packet(&public_key_from_seed(&[43u8; 32]).unwrap()).is_none());
     }
 
     #[test]
