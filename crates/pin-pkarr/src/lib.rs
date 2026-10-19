@@ -274,7 +274,10 @@ static PUBLISHED: std::sync::Mutex<std::collections::BTreeMap<String, SignedPack
 
 /// Remember a packet just published, unless one newer is already held — two publishes of
 /// one key can finish in either order.
-fn remember_published(packet: &SignedPacket) {
+///
+/// Public so a server's tests can hold a packet exactly as a publish would. It changes
+/// nothing but what this process will hand to a peer that asks.
+pub fn remember_published(packet: &SignedPacket) {
     let key = packet.public_key().to_z32();
     let Ok(mut held) = PUBLISHED.lock() else {
         return;
@@ -294,6 +297,28 @@ pub fn published_packet(did_or_key: &str) -> Option<Vec<u8>> {
     let key = parse_key(did_or_key).ok()?.to_z32();
     let held = PUBLISHED.lock().ok()?;
     held.get(&key).map(|p| p.to_relay_payload().to_vec())
+}
+
+/// The TXT records of the packet this process last published under a key — what a server
+/// compares against the doc to tell whether another of this identity's devices has
+/// published since.
+pub fn published_records(did_or_key: &str) -> Option<Vec<TxtRecord>> {
+    let key = parse_key(did_or_key).ok()?.to_z32();
+    let held = PUBLISHED.lock().ok()?;
+    held.get(&key).map(extract_txt)
+}
+
+/// Open a packet a peer served as the one published under a key: its TXT records and when
+/// it was signed, or an error when it is not a valid packet for that key. What a reader of
+/// a `get` reply checks, and the same check a pkarr relay's answer gets.
+pub fn verify_relay_payload(
+    did_or_key: &str,
+    payload: &[u8],
+) -> Result<(Vec<TxtRecord>, u64), String> {
+    let key = parse_key(did_or_key)?;
+    let packet = SignedPacket::from_relay_payload(&key, &payload.to_vec().into())
+        .map_err(|e| format!("not a packet for {did_or_key}: {e}"))?;
+    Ok((extract_txt(&packet), packet.timestamp().as_u64()))
 }
 
 /// What a lookup learned about a key.
@@ -827,6 +852,18 @@ mod tests {
             .expect("verifies against its own key");
         assert_eq!(values(&Lookup::Found(extract_txt(&packet))), vec!["newer"]);
         assert!(published_packet(&public_key_from_seed(&[43u8; 32]).unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_served_packet_verifies_only_against_its_own_key() {
+        let packet = signed(44, "served");
+        let payload = packet.to_relay_payload().to_vec();
+        let own = public_key_from_seed(&[44u8; 32]).unwrap();
+        let (records, at) = verify_relay_payload(&own, &payload).expect("its own key");
+        assert_eq!(values(&Lookup::Found(records)), vec!["served"]);
+        assert_eq!(at, packet.timestamp().as_u64());
+        let other = public_key_from_seed(&[45u8; 32]).unwrap();
+        assert!(verify_relay_payload(&other, &payload).is_err());
     }
 
     #[test]
