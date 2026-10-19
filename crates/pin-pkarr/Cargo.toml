@@ -44,6 +44,17 @@ gloo-timers = { version = "0.3", features = ["futures"] }
 # multiplies the timeout by three on every publish AND every resolve (measured — it
 # tripled a sync test's wall clock). Already in the tree via pkarr's `relays` feature.
 futures-buffered = "0.2"
+# A lookup asks each relay with a plain GET, because pkarr's relay client drops the HTTP
+# status that tells a relay's "not found" from a relay that never answered. The version
+# pkarr's own `relays` feature already brings in.
+reqwest = { version = "0.12", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["time"] }
+# Draining mainline's lookup stream, with the trait mainline itself uses.
+futures-lite = "2"
+
+[dev-dependencies]
+# A hand-built runtime for the ignored live lookup against Mainline. No `macros`
+# feature, so nothing here needs tokio-macros.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

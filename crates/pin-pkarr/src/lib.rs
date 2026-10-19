@@ -10,7 +10,7 @@ use pkarr::dns::rdata::RData;
 use pkarr::{Client, Keypair, PublicKey, SignedPacket};
 
 /// A TXT name/value pair. The wire shape the frontend already speaks (`PkarrTxt`).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TxtRecord {
     pub name: String,
     pub value: String,
@@ -263,6 +263,89 @@ pub fn extract_txt(packet: &SignedPacket) -> Vec<TxtRecord> {
     out
 }
 
+/// What a lookup learned about a key.
+///
+/// Three outcomes, where pkarr's client gives two: its `resolve` returns an `Option`, so a
+/// key nobody published and a network that never answered arrive as the same `None`, and
+/// a caller acting on that `None` acts on something nobody said.
+#[derive(Debug, Clone)]
+pub enum Lookup {
+    /// A packet is published under the key; these are its TXT records.
+    Found(Vec<TxtRecord>),
+    /// Something answered, and nothing is published under the key.
+    Absent,
+    /// Nothing answered, so whether anything is published is not known. Says why, for a log.
+    Unknown(String),
+}
+
+impl Lookup {
+    /// The records, with an absence and an unknown both read as none — what `resolve`
+    /// has always returned, for callers that have not yet been asked to tell them apart.
+    pub fn into_records(self) -> Vec<TxtRecord> {
+        match self {
+            Lookup::Found(records) => records,
+            Lookup::Absent | Lookup::Unknown(_) => Vec::new(),
+        }
+    }
+}
+
+/// Settle a DHT query: the newest valid packet it returned, and how many nodes answered.
+///
+/// A node that answers a lookup without a value is a node saying it holds nothing, so
+/// nodes answering and none holding a packet is an absence. No node answering is a node
+/// that cannot reach the network, which says nothing about the key.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn settle_dht(newest: Option<&SignedPacket>, responders: usize) -> Lookup {
+    match newest {
+        Some(packet) => Lookup::Found(extract_txt(packet)),
+        None if responders > 0 => Lookup::Absent,
+        None => Lookup::Unknown("no DHT node answered".to_string()),
+    }
+}
+
+/// One relay's answer to a lookup.
+#[cfg(any(target_arch = "wasm32", test))]
+enum RelayAnswer {
+    Packet(SignedPacket),
+    /// A 404: the relay asked Mainline and found nothing.
+    NotFound,
+    /// No usable answer — unreachable, timed out, rate-limited, an error status, a body
+    /// that is not a valid packet for the key.
+    Failed(String),
+}
+
+/// Settle a relay fan-out: the newest packet any relay returned; else an absence if any
+/// relay said it found nothing; else unknown.
+///
+/// One relay's 404 settles it even when another failed, because the 404 is a relay that
+/// asked and was told nothing, where the failure is a relay that said nothing at all.
+#[cfg(any(target_arch = "wasm32", test))]
+fn settle_relays(answers: Vec<RelayAnswer>) -> Lookup {
+    let mut newest: Option<SignedPacket> = None;
+    let mut not_found = false;
+    let mut failures = Vec::new();
+    for answer in answers {
+        match answer {
+            RelayAnswer::Packet(p) => {
+                if newest
+                    .as_ref()
+                    .is_none_or(|n| p.timestamp() > n.timestamp())
+                {
+                    newest = Some(p);
+                }
+            }
+            RelayAnswer::NotFound => not_found = true,
+            RelayAnswer::Failed(why) => failures.push(why),
+        }
+    }
+    match newest {
+        Some(packet) => Lookup::Found(extract_txt(&packet)),
+        None if not_found => Lookup::Absent,
+        None if failures.is_empty() => Lookup::Unknown("no relay configured".to_string()),
+        None => Lookup::Unknown(failures.join("; ")),
+    }
+}
+
 // --- Browser transport: public relays over HTTP -------------------------------
 
 /// One client PER relay, rather than one multi-relay client.
@@ -331,29 +414,62 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
     })
 }
 
-/// Ask every relay and keep the newest packet.
+/// Ask every relay and settle their answers into one [`Lookup`].
 ///
-/// `resolve_most_recent` gathers across the nodes a single client talks to, but a
-/// per-relay client only ever hears from its own relay — so the across-relay
-/// comparison has to happen here. Fresh clients each call also defeat the client-side
-/// resolve cache, which would otherwise pin the first-seen (possibly stale) packet for
-/// the whole session. A miss returns no records rather than erroring: callers treat
-/// "no pointer" as an ordinary outcome.
+/// A plain HTTP GET per relay rather than pkarr's relay client, because that client
+/// returns an `Option` and drops the status: a 404 (the relay asked Mainline and found
+/// nothing) and a timeout or a 429 arrive as the same `None`. The status is the only
+/// place the browser can tell an absence from a relay that never answered. The relays
+/// are asked at once, and newest wins across them — a relay serving a superseded packet
+/// is the ordinary case behind a cache.
 #[cfg(target_arch = "wasm32")]
-pub async fn resolve(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
+pub async fn lookup(did_or_key: &str) -> Result<Lookup, String> {
     let public_key = parse_key(did_or_key)?;
-    let clients = relay_clients(RESOLVE_TIMEOUT_MS)?;
+    let http = reqwest::Client::new();
     // Ask every relay at once — the timeout is a GATHER WINDOW, so asking them in
     // sequence would spend it once per relay instead of once in total.
-    let answers =
-        futures_buffered::join_all(clients.iter().map(|c| c.resolve_most_recent(&public_key)))
-            .await;
-    let newest =
-        answers
-            .into_iter()
-            .flatten()
-            .reduce(|a, b| if b.timestamp() > a.timestamp() { b } else { a });
-    Ok(newest.as_ref().map(extract_txt).unwrap_or_default())
+    let answers = futures_buffered::join_all(
+        relays()
+            .iter()
+            .map(|relay| ask_relay(&http, relay, &public_key)),
+    )
+    .await;
+    Ok(settle_relays(answers))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn ask_relay(http: &reqwest::Client, relay: &str, key: &PublicKey) -> RelayAnswer {
+    let url = format!("{}/{}", relay.trim_end_matches('/'), key.to_z32());
+    let response = match http
+        .get(&url)
+        .timeout(std::time::Duration::from_millis(RESOLVE_TIMEOUT_MS))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return RelayAnswer::Failed(format!("{relay}: {e}")),
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return RelayAnswer::NotFound;
+    }
+    if !status.is_success() {
+        return RelayAnswer::Failed(format!("{relay}: {status}"));
+    }
+    let body = match response.bytes().await {
+        Ok(b) => b,
+        Err(e) => return RelayAnswer::Failed(format!("{relay}: {e}")),
+    };
+    match SignedPacket::from_relay_payload(key, &body) {
+        Ok(packet) => RelayAnswer::Packet(packet),
+        Err(e) => RelayAnswer::Failed(format!("{relay}: invalid packet: {e}")),
+    }
+}
+
+/// The TXT records under a key, with an absence and an unknown both read as none.
+#[cfg(target_arch = "wasm32")]
+pub async fn resolve(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
+    Ok(lookup(did_or_key).await?.into_records())
 }
 
 // --- Native transport: the Mainline DHT directly ------------------------------
@@ -414,25 +530,66 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
     Err(last_err)
 }
 
-/// Resolve from the DHT, retrying because a cold client can miss a record that's there.
+/// Look a key up on the DHT, retrying only when no node answered.
 ///
-/// `resolve_most_recent` rather than `resolve`: plain resolve takes the first node to
-/// answer, and measurement showed that node can keep serving a superseded packet
-/// indefinitely after a republish. Gathering and taking the highest timestamp returns
-/// the fresh value on the first attempt instead.
+/// The whole query is gathered and the newest packet taken: the first node to answer can
+/// go on serving a superseded packet indefinitely after a republish (measured). An
+/// absence is not retried — from the kept node a single attempt found a present record
+/// 70 times in 70, so asking again would spend an attempt on the answer just given.
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn resolve(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
+pub async fn lookup(did_or_key: &str) -> Result<Lookup, String> {
     let public_key = parse_key(did_or_key)?;
     let client = dht_client()?;
+    let dht = client
+        .dht()
+        .ok_or("dht client has no Mainline node")?
+        .as_async();
+    let mut last = Lookup::Unknown("not asked".to_string());
     for attempt in 0..RESOLVE_ATTEMPTS {
         if attempt > 0 {
             sleep_retry().await;
         }
-        if let Some(found) = client.resolve_most_recent(&public_key).await {
-            return Ok(extract_txt(&found));
+        last = lookup_once(&dht, &public_key).await;
+        if !matches!(last, Lookup::Unknown(_)) {
+            break;
         }
     }
-    Ok(Vec::new())
+    Ok(last)
+}
+
+/// One query: the packets it returned, and which nodes answered it.
+///
+/// Both asks name one target, and mainline runs ONE query per target, adding a second
+/// asker to the one in flight — so the nodes reported are the ones that answered the very
+/// lookup the packets came from. The stream is opened first so its ask is sent first, and
+/// it buffers while the node list is awaited; that await ends when the query does.
+#[cfg(not(target_arch = "wasm32"))]
+async fn lookup_once(dht: &pkarr::mainline::async_dht::AsyncDht, key: &PublicKey) -> Lookup {
+    use futures_lite::StreamExt;
+
+    let target = pkarr::mainline::MutableItem::target_from_key(key.as_bytes(), None);
+    let mut items = dht.get_mutable(key.as_bytes(), None, None);
+    let responders = dht.get_closest_nodes(target).await;
+    let mut newest: Option<SignedPacket> = None;
+    while let Some(item) = items.next().await {
+        // Verified here as well as by mainline: a packet that will not verify is no answer.
+        let Ok(packet) = SignedPacket::try_from(&item) else {
+            continue;
+        };
+        if newest
+            .as_ref()
+            .is_none_or(|n| packet.timestamp() > n.timestamp())
+        {
+            newest = Some(packet);
+        }
+    }
+    settle_dht(newest.as_ref(), responders.len())
+}
+
+/// The TXT records under a key, with an absence and an unknown both read as none.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn resolve(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
+    Ok(lookup(did_or_key).await?.into_records())
 }
 
 #[cfg(test)]
@@ -587,5 +744,107 @@ mod tests {
     #[test]
     fn an_absent_convention_rejoins_to_nothing() {
         assert_eq!(rejoin_txt(&[], "_c"), "");
+    }
+
+    fn signed(seed: u8, value: &str) -> SignedPacket {
+        build_packet(
+            &[seed; 32],
+            &[TxtRecord {
+                name: "_v".to_string(),
+                value: value.to_string(),
+            }],
+        )
+        .unwrap()
+    }
+
+    fn values(lookup: &Lookup) -> Vec<String> {
+        match lookup {
+            Lookup::Found(records) => records.iter().map(|r| r.value.clone()).collect(),
+            _ => panic!("expected Found, got {lookup:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dht_query_settles_by_whether_anyone_answered() {
+        let packet = signed(1, "here");
+        assert_eq!(values(&settle_dht(Some(&packet), 0)), vec!["here"]);
+        assert!(matches!(settle_dht(None, 8), Lookup::Absent));
+        assert!(matches!(settle_dht(None, 0), Lookup::Unknown(_)));
+    }
+
+    #[test]
+    fn relays_settle_to_the_newest_packet_any_of_them_returned() {
+        let older = signed(1, "older");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let newer = signed(1, "newer");
+        let got = settle_relays(vec![
+            RelayAnswer::Packet(newer),
+            RelayAnswer::NotFound,
+            RelayAnswer::Packet(older),
+        ]);
+        assert_eq!(values(&got), vec!["newer"]);
+    }
+
+    #[test]
+    fn one_relay_saying_not_found_is_an_absence_even_beside_a_failure() {
+        let got = settle_relays(vec![
+            RelayAnswer::Failed("429".to_string()),
+            RelayAnswer::NotFound,
+        ]);
+        assert!(matches!(got, Lookup::Absent), "{got:?}");
+    }
+
+    #[test]
+    fn relays_that_all_failed_are_unknown_never_absent() {
+        let got = settle_relays(vec![
+            RelayAnswer::Failed("timed out".to_string()),
+            RelayAnswer::Failed("503".to_string()),
+        ]);
+        assert!(
+            matches!(got, Lookup::Unknown(ref why) if why.contains("503")),
+            "{got:?}"
+        );
+        assert!(matches!(settle_relays(vec![]), Lookup::Unknown(_)));
+    }
+
+    /// A seed nobody else uses. Not a constant: a seed of repeated bytes is one somebody's
+    /// test node already publishes under (found the first time this ran).
+    fn random_seed() -> [u8; 32] {
+        use std::hash::{BuildHasher, Hasher};
+        std::array::from_fn(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.finish() as u8
+        })
+    }
+
+    /// Against the real Mainline DHT, so ignored by default:
+    /// `cargo test -p pin-pkarr -- --ignored --nocapture`. A throwaway key is published
+    /// and must come back Found; a fresh key nobody published must come back Absent —
+    /// the outcome this exists to separate from Unknown.
+    #[test]
+    #[ignore]
+    fn live_mainline_tells_found_from_absent() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let seed = random_seed();
+            let records = vec![TxtRecord {
+                name: "_v".to_string(),
+                value: "live".to_string(),
+            }];
+            publish(&seed, &records).await.expect("publish");
+            let key = public_key_from_seed(&seed).unwrap();
+            let found = lookup(&key).await.unwrap();
+            println!("published key: {found:?}");
+            assert_eq!(values(&found), vec!["live"]);
+
+            let nobody = public_key_from_seed(&random_seed()).unwrap();
+            let absent = lookup(&nobody).await.unwrap();
+            println!("unpublished key: {absent:?}");
+            assert!(matches!(absent, Lookup::Absent), "{absent:?}");
+        });
     }
 }
