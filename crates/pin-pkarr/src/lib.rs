@@ -147,11 +147,13 @@ fn relays() -> Vec<String> {
     }
 }
 
-/// How many times to re-attempt a DHT lookup. Cold-client Mainline lookups are
-/// timing-sensitive — a single attempt can miss a record that is genuinely there — so
-/// this spans roughly the same window the browser gives its relay fan-out.
+/// How many times to attempt a DHT lookup. One retry, as a margin: from the kept node a
+/// single attempt found a present record 70 times in 70 (`pin-spikes/dht-warmth-probe`),
+/// where a node built per call missed about one in four and needed six. Each attempt
+/// costs ~2.3s plus the pause, and the record most often looked up and not found is one
+/// nobody published — so every attempt past the useful ones is spent on an absence.
 #[cfg(not(target_arch = "wasm32"))]
-const RESOLVE_ATTEMPTS: usize = 6;
+const RESOLVE_ATTEMPTS: usize = 2;
 
 async fn sleep_retry() {
     #[cfg(target_arch = "wasm32")]
@@ -356,11 +358,33 @@ pub async fn resolve(did_or_key: &str) -> Result<Vec<TxtRecord>, String> {
 
 // --- Native transport: the Mainline DHT directly ------------------------------
 
+/// The one Mainline node this process publishes and resolves through.
+///
+/// One node, kept, because a new node starts from an empty routing table: joining takes
+/// ~3s, and a lookup made from it misses a record that is there. Measured
+/// (`pin-spikes/dht-warmth-probe`, single attempts): a node built per call read a just-
+/// published record back 27 times in 35, a kept node 35 in 35.
+#[cfg(not(target_arch = "wasm32"))]
+static DHT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+
+/// The process's Mainline client, built on first use.
+///
+/// With NO CACHE. pkarr's `resolve_most_recent` returns the newest of its cache and what
+/// the network answered, and `publish` puts the packet in the cache — so a cached client
+/// reads its own publish back as found whether or not it reached a single node, which is
+/// exactly what a read-back check exists to catch. Uncached, every resolve is the network's
+/// answer, as it was with a node per call.
 #[cfg(not(target_arch = "wasm32"))]
 fn dht_client() -> Result<Client, String> {
+    if let Some(client) = DHT.get() {
+        return Ok(client.clone());
+    }
     let mut b = Client::builder();
     b.no_relays();
-    b.build().map_err(|e| format!("dht client: {e}"))
+    b.cache_size(0);
+    let built = b.build().map_err(|e| format!("dht client: {e}"))?;
+    // Two first callers can both build; the loser's node is dropped and shuts down.
+    Ok(DHT.get_or_init(|| built).clone())
 }
 
 /// Publish straight to the Mainline DHT — no relay, so no relay cache to lag behind.
