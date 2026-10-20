@@ -955,7 +955,7 @@ async fn answer_request<N: crate::net::Network>(
 /// Shared by both read phases rather than written twice: the phase that reads what a
 /// re-read revealed does the same job, and the order below — record first, clear the
 /// request after — is exactly the kind of detail two copies drift on.
-async fn read_new<N: crate::net::Network>(
+pub(crate) async fn read_new<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     candidate: &Candidate,
     now_iso: &str,
@@ -1211,16 +1211,26 @@ pub async fn run_discover_loop<N: crate::net::Network>(
     // which is the instance-heartbeat bug of 2026-08-29. A restart resumes from the top and
     // costs one extra look at whoever sorts first.
     let mut cursor = String::new();
-    loop {
-        match discover_once(&ctx, &own_did, now_iso(), now_secs(), &cursor).await {
-            Ok((outcome, next)) => {
-                cursor = next;
-                on_pass(Ok(outcome));
+    let passes = async {
+        loop {
+            match discover_once(&ctx, &own_did, now_iso(), now_secs(), &cursor).await {
+                Ok((outcome, next)) => {
+                    cursor = next;
+                    on_pass(Ok(outcome));
+                }
+                Err(e) => on_pass(Err(e)),
             }
-            Err(e) => on_pass(Err(e)),
+            n0_future::time::sleep(cadence).await;
         }
-        n0_future::time::sleep(cadence).await;
-    }
+    };
+    // Whoever is asked for is read beside the passes, in this task, so an ask never waits
+    // out the cadence above.
+    n0_future::future::race(
+        passes,
+        crate::person_reads::run_person_reads(&ctx, &own_did, &now_iso),
+    )
+    .await;
+    unreachable!("neither the passes nor the reader ever returns")
 }
 
 #[cfg(test)]

@@ -124,6 +124,9 @@ pub async fn invite(
     seal_box(doc, author_id, app_key, channel_key, &seat).await?;
     write_seat(doc, author_id, &channel_id, &seat).await?;
     seated(asks);
+    // `get` tells a member's devices from a stranger's by the reach the crawl holds for
+    // them, so somebody just seated is read now rather than at discovery's next pass.
+    asks.read_person(did);
     Ok(seat)
 }
 
@@ -512,6 +515,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(asks.taken(), (true, true, true), "seated");
+        assert!(asks.people().holds(&did), "and the member read");
         invite(
             &me.doc,
             &me.blobs,

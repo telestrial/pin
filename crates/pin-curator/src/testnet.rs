@@ -4953,6 +4953,77 @@ mod visibility {
         assert!(owner.held(member).await.is_some(), "the member was read");
     }
 
+    /// Somebody seated in an own channel is read as they are seated, beside the discovery
+    /// loop and not by a pass of it.
+    #[tokio::test]
+    async fn a_member_is_read_as_they_are_seated() {
+        let world = World::new();
+        let owner = Identity::new(&world, 1).await;
+        let k = [62u8; 32];
+        let channel_id = pin_crypto::channel_id(&k);
+        owner
+            .set_settings(serde_json::json!({
+                "myChannels": [{
+                    "channelID": channel_id,
+                    "channelKey": pin_crypto::channel_key_to_base64(&k),
+                    "name": "Secret",
+                    "visibility": "secret",
+                }],
+            }))
+            .await;
+        let member = "did:dht:seated";
+        world.publish(member, "sia://seated-dir", directory("seated", &[]));
+        let asks = crate::Asks::default();
+        let ctx = crate::DiscoverContext {
+            asks: asks.clone(),
+            ..owner.discover_ctx()
+        };
+        let passes = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let counter = passes.clone();
+        let spinning = crate::run_discover_loop(
+            ctx,
+            owner.did.clone(),
+            std::time::Duration::from_secs(600),
+            || "2026-10-19T00:00:00.000Z".to_string(),
+            || 0,
+            move |_| *counter.lock().unwrap() += 1,
+        );
+        let drive = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while *passes.lock().unwrap() < 1 {
+                assert!(tokio::time::Instant::now() < deadline, "the first pass ran");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert!(owner.held(member).await.is_none(), "nobody seated yet");
+
+            crate::members::invite(
+                &owner.doc,
+                &owner.blobs,
+                owner.author_id,
+                &owner.app_key,
+                &k,
+                member,
+                &[7u8; 32],
+                "2026-10-19T00:00:00.000Z",
+                &asks,
+            )
+            .await
+            .expect("seat");
+            while owner.held(member).await.is_none() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the member was read"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert_eq!(*passes.lock().unwrap(), 1, "by the reader, not a pass");
+        };
+        tokio::select! {
+            _ = spinning => unreachable!("the loop never returns"),
+            () = drive => {}
+        }
+    }
+
     /// A record too far out to keep current, and old enough to have gone stale, FADES —
     /// and keeps the way back to whoever it names.
     ///

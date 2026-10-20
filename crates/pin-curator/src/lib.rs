@@ -91,6 +91,7 @@ pub mod net;
 mod own_manifest;
 mod peer;
 pub mod people;
+mod person_reads;
 mod reading;
 mod receipts;
 mod rendezvous;
