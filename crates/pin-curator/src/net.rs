@@ -43,6 +43,41 @@ pub trait Network {
 pub struct LiveNetwork {
     sia: std::sync::Arc<pin_sia::Session>,
     peers: Option<PeerRoute>,
+    /// Directory blobs a person's own instance served beside their packet, by the URL the
+    /// packet names, waiting for the download that follows a resolve. Taken on use.
+    served: std::sync::Arc<std::sync::Mutex<ServedBlobs>>,
+}
+
+/// Blobs handed over by their owner, by URL, until something downloads them.
+///
+/// A blob from a person's own instance is theirs: the instance was dialed at a node id
+/// their signed `_iroh` lists, over a connection that proved it. Bounded, so blobs nobody
+/// downloads cannot pile up; past the bound the oldest goes.
+#[derive(Default)]
+pub(crate) struct ServedBlobs {
+    order: std::collections::VecDeque<String>,
+    blobs: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+const MAX_SERVED_BLOBS: usize = 64;
+
+impl ServedBlobs {
+    pub(crate) fn put(&mut self, url: String, bytes: Vec<u8>) {
+        if self.blobs.insert(url.clone(), bytes).is_none() {
+            self.order.push_back(url);
+        }
+        while self.order.len() > MAX_SERVED_BLOBS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.blobs.remove(&oldest);
+            }
+        }
+    }
+
+    pub(crate) fn take(&mut self, url: &str) -> Option<Vec<u8>> {
+        let bytes = self.blobs.remove(url)?;
+        self.order.retain(|u| u != url);
+        Some(bytes)
+    }
 }
 
 /// Where `resolve` asks a person's own instances first: the endpoint to dial from, and the
@@ -57,7 +92,11 @@ pub struct PeerRoute {
 
 impl LiveNetwork {
     pub fn new(sia: std::sync::Arc<pin_sia::Session>) -> Self {
-        Self { sia, peers: None }
+        Self {
+            sia,
+            peers: None,
+            served: Default::default(),
+        }
     }
 
     /// Resolve a did by asking its owner's instances first — the ones the crawl last read
@@ -80,17 +119,51 @@ impl Network for LiveNetwork {
             return pin_pkarr::lookup_records(did).await;
         };
         let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, did).await;
-        crate::peer::read_packet(
+        let (records, object, _) = crate::peer::read_packet(
             Some(&route.endpoint),
             &addrs,
             did,
             pin_pkarr::lookup_records(did),
         )
-        .await
-        .map(|(records, _, _)| records)
+        .await?;
+        let url = pin_pkarr::rejoin_txt(&records, crate::identity::DIR_PREFIX);
+        if let (Some(bytes), false) = (object, url.is_empty()) {
+            if let Ok(mut served) = self.served.lock() {
+                served.put(url, bytes);
+            }
+        }
+        Ok(records)
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.sia.download_item(url).await
+        let served = self.served.lock().ok().and_then(|mut s| s.take(url));
+        match served {
+            Some(bytes) => Ok(bytes),
+            None => self.sia.download_item(url).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_served_blob_answers_one_download_of_its_url_and_the_oldest_go_first() {
+        let mut served = ServedBlobs::default();
+        served.put("sia://a".into(), b"a".to_vec());
+        assert_eq!(served.take("sia://b"), None);
+        assert_eq!(served.take("sia://a").as_deref(), Some(&b"a"[..]));
+        assert_eq!(served.take("sia://a"), None, "taken once");
+
+        for i in 0..=MAX_SERVED_BLOBS {
+            served.put(format!("sia://{i}"), vec![i as u8]);
+        }
+        assert_eq!(
+            served.take("sia://0"),
+            None,
+            "the oldest went past the bound"
+        );
+        assert!(served.take(&format!("sia://{MAX_SERVED_BLOBS}")).is_some());
     }
 }
