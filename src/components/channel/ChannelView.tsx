@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { content_key_collection } from '../../../crates/pin-core/pkg/pin_core.js'
 import { buildSubscribeURL, isMembersOnly } from '../../core/channels'
 import {
@@ -232,11 +232,12 @@ export function ChannelView({
   // — so a watched channel with nothing held is read with the key too, to learn whether it
   // is locked.
   const author = authorDid ?? sub?.didDht ?? ''
+  const browses = !held && !isOwned && (browsing || watching)
   const browsed = useBrowsedChannel(
     channelID,
     channelKey ?? sub?.channelKey,
     author,
-    !held && !isOwned && (browsing || watching),
+    browses,
   )
   // Whether this channel is one of your public follows. Watching is hidden behind it
   // because following already watches.
@@ -320,9 +321,22 @@ export function ChannelView({
   // Backfill the manifest cache on cold-mount (e.g. empty channel that
   // contributed no feed entries to the initial refresh). Updates arrive on
   // manual Refresh (read-on-refresh — no firehose in the did:dht world).
+  // Keyed on the channel, not on `sub`: the read set is rebuilt on doc changes, so `sub`
+  // is a new object each time, and a channel that never answers would be read on every
+  // rebuild. A channel the browse above reads is left to it, since it knows what a
+  // locked channel is, and what it reads is handed to the store as a backfill would.
+  const backfillFrom = useRef(sub)
+  backfillFrom.current = sub
+  const backfills = sub !== undefined && !manifest && !browses
+  // biome-ignore lint/correctness/useExhaustiveDependencies: channelID is the re-read trigger — another channel is another backfill
   useEffect(() => {
-    if (sub && !manifest) refreshChannel(sub)
-  }, [sub, manifest, refreshChannel])
+    if (backfills && backfillFrom.current) refreshChannel(backfillFrom.current)
+  }, [channelID, backfills, refreshChannel])
+  const applyManifest = useFeedStore((s) => s.applyManifest)
+  useEffect(() => {
+    const read = backfillFrom.current
+    if (read && browsed.manifest) applyManifest(read, browsed.manifest)
+  }, [browsed.manifest, applyManifest])
 
   const channelEntries = useMemo(() => {
     // A browsed channel contributes nothing to the feed store, so its rows come from the
