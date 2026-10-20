@@ -1131,14 +1131,26 @@ pub async fn publish_identity_once(
     let fp = fingerprint(&doc);
 
     // Reuse the existing blob when the content hasn't moved; otherwise mint a new one.
+    let did_key = pin_pkarr::public_key_from_seed(&pin_derive::did_dht_seed(&ctx.app_key))?;
     let (item_url, object_id) = match &held {
         Some(h) if h.fp.as_deref() == Some(fp.as_str()) && h.url.is_some() => {
-            (h.url.clone().unwrap(), h.id.clone())
+            let url = h.url.clone().unwrap();
+            // Held for `get` as the bytes at that URL, which a re-serialization is not: the
+            // fingerprint ignores `updatedAt`. So a process that did not upload it reads it
+            // back, once.
+            if crate::serve::held_directory(&did_key, &url).is_none() {
+                match ctx.sia.download_item(&url).await {
+                    Ok(bytes) => crate::serve::remember_directory(&did_key, &url, bytes),
+                    Err(e) => log::warn!("curator identity: directory not held for get: {e}"),
+                }
+            }
+            (url, h.id.clone())
         }
         _ => {
             let bytes = serde_json::to_vec(&doc).map_err(|e| format!("encode directory: {e}"))?;
-            let up = ctx.sia.upload_item(bytes, None, None).await?;
+            let up = ctx.sia.upload_item(bytes.clone(), None, None).await?;
             outcome.uploaded = true;
+            crate::serve::remember_directory(&did_key, &up.item_url, bytes);
             (up.item_url, up.id)
         }
     };

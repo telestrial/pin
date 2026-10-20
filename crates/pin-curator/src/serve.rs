@@ -85,6 +85,31 @@ pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
     }
 }
 
+/// The directory blob this process last published, by its did's key: the URL and the bytes
+/// exactly as uploaded.
+///
+/// Held in memory for the reason packets are, and EXACT: the identity loop reuses a blob
+/// whose fingerprint has not moved, and the fingerprint ignores `updatedAt`, so a blob
+/// re-serialized after a restart would differ from the one its URL names. So the loop
+/// remembers what it uploaded, and after a restart downloads its own once.
+static DIRECTORIES: std::sync::Mutex<std::collections::BTreeMap<String, (String, Vec<u8>)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Remember the directory blob just published, or just read back, under `did_key`.
+pub(crate) fn remember_directory(did_key: &str, url: &str, bytes: Vec<u8>) {
+    if let Ok(mut held) = DIRECTORIES.lock() {
+        held.insert(did_key.to_string(), (url.to_string(), bytes));
+    }
+}
+
+/// The directory blob held for `did_key`, when it is the one at `url`.
+pub(crate) fn held_directory(did_key: &str, url: &str) -> Option<Vec<u8>> {
+    let held = DIRECTORIES.lock().ok()?;
+    held.get(did_key)
+        .filter(|(held_url, _)| held_url == url)
+        .map(|(_, bytes)| bytes.clone())
+}
+
 /// The first eight characters of a key or node id, which is enough to tell them apart in a log.
 fn short(s: &str) -> String {
     s.chars().take(8).collect()
@@ -142,9 +167,13 @@ pub(crate) async fn answer(
     }
 
     let packet = pin_pkarr::published_packet(&key).ok_or("not held")?;
-    let object = pin_channel::published_object(&key)
-        .filter(|held| held.item_url == named)
-        .map(|held| held.blob.into_bytes());
+    let object = if servable.rkey == crate::identity::DIRECTORY_RKEY {
+        held_directory(&key, &named)
+    } else {
+        pin_channel::published_object(&key)
+            .filter(|held| held.item_url == named)
+            .map(|held| held.blob.into_bytes())
+    };
     let with_object = object.is_some();
     let bytes = pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply { packet, object })
         .ok_or("too large")?;
@@ -501,6 +530,28 @@ mod tests {
             pin_rpc::decode_pointer_reply(&answer(&ctx, &key, STRANGER).await.unwrap().bytes)
                 .unwrap();
         assert_eq!(reply.object, None);
+    }
+
+    #[tokio::test]
+    async fn this_identitys_directory_is_served_with_its_blob_when_held_for_that_url() {
+        let (_bob, ctx, _) = owner(22).await;
+        let seed = pin_derive::did_dht_seed(&ctx.app_key);
+        let records = pin_pkarr::chunk_txt(crate::identity::DIR_PREFIX, "sia://dir-2");
+        pin_pkarr::remember_published(&pin_pkarr::build_packet(&seed, &records).unwrap());
+        current(&ctx, crate::identity::DIRECTORY_RKEY, "sia://dir-2").await;
+        let did_key = pin_pkarr::public_key_from_seed(&seed).unwrap();
+
+        remember_directory(&did_key, "sia://dir-1", b"older".to_vec());
+        let served = answer(&ctx, &did_key, STRANGER).await.expect("served");
+        assert!(
+            !served.with_object,
+            "a blob for another URL is not the one named"
+        );
+
+        remember_directory(&did_key, "sia://dir-2", b"{\"version\":3}".to_vec());
+        let served = answer(&ctx, &did_key, STRANGER).await.expect("served");
+        let reply = pin_rpc::decode_pointer_reply(&served.bytes).unwrap();
+        assert_eq!(reply.object.as_deref(), Some(&b"{\"version\":3}"[..]));
     }
 
     #[tokio::test]
