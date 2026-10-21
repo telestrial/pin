@@ -153,7 +153,6 @@ pub async fn visit_channel<N: crate::net::Network>(
         return ChannelVisit::Absent;
     };
 
-    let today = day_of(now_iso);
     let visit = match reading
         .open(&url, served, pin_channel::Kind::Manifest)
         .await
@@ -167,20 +166,18 @@ pub async fn visit_channel<N: crate::net::Network>(
                     reason: "manifest will not parse".into(),
                 };
             };
+            if manifest.version != pin_manifest::CHANNEL_MANIFEST_VERSION {
+                return ChannelVisit::Unreachable {
+                    reason: format!("unsupported channel manifest version {}", manifest.version),
+                };
+            }
             let conversations = reading.conversations().await;
             if !own {
-                let people = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
-                let fresh = ChannelSighting {
-                    channel_key: pin_crypto::channel_key_to_base64(channel_key),
-                    name: manifest.name.clone(),
-                    author: author.to_string(),
-                    visibility: manifest.visibility,
-                    comments: Some(manifest.comments == Some(true)),
-                    people: into_list(people),
-                    looked_on: today.clone(),
-                    days_visited: 1,
+                let seen = Seen::Manifest {
+                    manifest: &manifest,
+                    conversations: conversations.as_ref(),
                 };
-                record_channel(ctx, &channel_id, fresh, conversations.is_none()).await;
+                record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
             }
             ChannelVisit::Read { manifest: value }
         }
@@ -194,23 +191,8 @@ pub async fn visit_channel<N: crate::net::Network>(
                             reason: "profile will not parse".into(),
                         };
                     };
-                    let fresh = ChannelSighting {
-                        channel_key: pin_crypto::channel_key_to_base64(channel_key),
-                        name: profile
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or_default()
-                            .to_string(),
-                        author: author.to_string(),
-                        visibility: profile
-                            .get("visibility")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                        comments: None,
-                        people: into_list(people_named(None, None, author, own_did)),
-                        looked_on: today.clone(),
-                        days_visited: 1,
-                    };
-                    record_channel(ctx, &channel_id, fresh, false).await;
+                    let seen = Seen::Profile(&profile);
+                    record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
                     ChannelVisit::MembersOnly { profile }
                 }
                 Ok(None) => ChannelVisit::NotInvited,
@@ -372,23 +354,61 @@ fn day_of(now_iso: &str) -> String {
     now_iso.chars().take(10).collect()
 }
 
-/// Write a channel's sighting over the one held, counting a new day when the day moved, and
-/// writing nothing when nothing did. `keep_commenters` carries the held record's commenters
-/// over when this visit could not read the conversations, since failing to read them says
-/// nothing about who commented.
-async fn record_channel<N: crate::net::Network>(
-    ctx: &DiscoverContext<N>,
-    channel_id: &str,
-    mut fresh: ChannelSighting,
-    keep_commenters: bool,
-) {
-    let rkey = pin_derive::sighting_channel_rkey(channel_id);
-    let held: Option<ChannelSighting> =
-        read_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &rkey).await;
-    if let Some(held) = &held {
+/// What a visit read of a channel, which its sighting is made from.
+pub enum Seen<'a> {
+    /// Its manifest, and its conversations by subject — `None` when they would not read,
+    /// which says nothing about who commented.
+    Manifest {
+        manifest: &'a ChannelManifest,
+        conversations: Option<&'a BTreeMap<String, Conversation>>,
+    },
+    /// Only its profile: a channel only members may read.
+    Profile(&'a serde_json::Value),
+}
+
+/// The sighting a visit leaves over the one held, or `None` when it would say nothing new.
+///
+/// A new day counts another day. Conversations that would not read carry the held
+/// record's commenters over, since failing to read them says nothing about who commented.
+/// The rule `record_channel` writes by, and the one the integration tier's fake visit
+/// applies.
+pub fn sighting_after(
+    held: Option<&ChannelSighting>,
+    seen: Seen<'_>,
+    channel_key: &[u8; 32],
+    author: &str,
+    own_did: &str,
+    now_iso: &str,
+) -> Option<ChannelSighting> {
+    let (name, visibility, comments, mut people, keep_commenters) = match seen {
+        Seen::Manifest {
+            manifest,
+            conversations,
+        } => (
+            manifest.name.clone(),
+            manifest.visibility,
+            Some(manifest.comments == Some(true)),
+            people_named(Some(manifest), conversations, author, own_did),
+            conversations.is_none(),
+        ),
+        Seen::Profile(profile) => (
+            profile
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            profile
+                .get("visibility")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            None,
+            people_named(None, None, author, own_did),
+            false,
+        ),
+    };
+    let looked_on = day_of(now_iso);
+    let mut days_visited = 1;
+    if let Some(held) = held {
         if keep_commenters {
-            let mut people: BTreeMap<String, BTreeSet<How>> =
-                fresh.people.drain(..).map(|n| (n.did, n.how)).collect();
             for named in &held.people {
                 if named.how.contains(&How::Commented) {
                     people
@@ -397,14 +417,56 @@ async fn record_channel<N: crate::net::Network>(
                         .insert(How::Commented);
                 }
             }
-            fresh.people = into_list(people);
         }
-        fresh.days_visited = held.days_visited + u32::from(held.looked_on != fresh.looked_on);
-        if *held == fresh {
-            return;
-        }
+        days_visited = held.days_visited + u32::from(held.looked_on != looked_on);
     }
-    write_sighting(&ctx.doc, ctx.author_id, &rkey, &fresh).await;
+    let fresh = ChannelSighting {
+        channel_key: pin_crypto::channel_key_to_base64(channel_key),
+        name,
+        author: author.to_string(),
+        visibility,
+        comments,
+        people: into_list(people),
+        looked_on,
+        days_visited,
+    };
+    (held != Some(&fresh)).then_some(fresh)
+}
+
+/// The person sighting a visit leaves over the one held, or `None` when it would say
+/// nothing new: a second look the same day.
+pub fn person_sighting_after(
+    held: Option<&PersonSighting>,
+    now_iso: &str,
+) -> Option<PersonSighting> {
+    let looked_on = day_of(now_iso);
+    let days_visited = match held {
+        Some(held) => held.days_visited + u32::from(held.looked_on != looked_on),
+        None => 1,
+    };
+    let fresh = PersonSighting {
+        looked_on,
+        days_visited,
+    };
+    (held != Some(&fresh)).then_some(fresh)
+}
+
+/// Write the sighting a visit leaves, when it says anything new.
+async fn record_channel<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    channel_key: &[u8; 32],
+    author: &str,
+    own_did: &str,
+    seen: Seen<'_>,
+    now_iso: &str,
+) {
+    let rkey = pin_derive::sighting_channel_rkey(&pin_crypto::channel_id(channel_key));
+    let held: Option<ChannelSighting> =
+        read_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &rkey).await;
+    if let Some(fresh) = sighting_after(held.as_ref(), seen, channel_key, author, own_did, now_iso)
+    {
+        write_sighting(&ctx.doc, ctx.author_id, &rkey, &fresh).await;
+    }
 }
 
 /// Record that a person's profile was looked at today.
@@ -416,17 +478,10 @@ pub(crate) async fn record_person(
     now_iso: &str,
 ) {
     let rkey = pin_derive::sighting_person_rkey(did);
-    let mut fresh = PersonSighting {
-        looked_on: day_of(now_iso),
-        days_visited: 1,
-    };
-    if let Some(held) = read_sighting::<PersonSighting>(doc, blobs, author_id, &rkey).await {
-        fresh.days_visited = held.days_visited + u32::from(held.looked_on != fresh.looked_on);
-        if held == fresh {
-            return;
-        }
+    let held: Option<PersonSighting> = read_sighting(doc, blobs, author_id, &rkey).await;
+    if let Some(fresh) = person_sighting_after(held.as_ref(), now_iso) {
+        write_sighting(doc, author_id, &rkey, &fresh).await;
     }
-    write_sighting(doc, author_id, &rkey, &fresh).await;
 }
 
 async fn read_sighting<T: serde::de::DeserializeOwned>(
