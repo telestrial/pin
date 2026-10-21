@@ -26,6 +26,7 @@ import {
   channel_open_profile,
   channel_seal,
   channel_seal_tallies,
+  channel_sighting_after,
   comment_collection,
   comment_plan,
   comment_withdrawal_plan,
@@ -38,12 +39,17 @@ import {
   endorse_collection,
   gesture_record,
   gesture_rkey,
+  membership_collection,
+  person_sighting_after,
   pkarr_chunk_txt,
   pkarr_public_key,
   pkarr_rejoin_txt,
   publish_state_after,
   published_channel_rkey,
   published_collection,
+  sighting_channel_rkey,
+  sighting_collection,
+  sighting_person_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import type { FakeWorld } from './fakeSia'
@@ -589,9 +595,104 @@ export function fakeVisitModule() {
           new TextEncoder().encode(made),
         )
       }
+      const seen = person_sighting_after(
+        heldSighting(sighting_person_rkey(did)),
+        new Date().toISOString(),
+      )
+      if (seen) await putSighting(sighting_person_rkey(did), seen)
       return { kind: 'read', record }
     },
+
+    // The reading over the fake world, through the fake channel round-trip; what the visit
+    // records is Rust's own rule (`channel_sighting_after`).
+    visitChannel: async (
+      appKeyHex: string,
+      channelKeyB64: string,
+      author: string,
+    ) => {
+      await ensureWasm()
+      const { channelKeyFromBase64 } = await import('../core/crypto')
+      const channelKey = channelKeyFromBase64(channelKeyB64)
+      const own = `did:dht:${pkarr_public_key(
+        derive_did_dht_seed(hexToBytes(appKeyHex)),
+      )}`
+      const channelID = channel_id(channelKey)
+      if (fakeUnansweredKeys.has(locatorKeyFor(channelKey))) {
+        return { kind: 'unreachable', reason: `${channelID}: nobody answered` }
+      }
+      const locator = fakeChannelLocatorNativeModule()
+      const rkey = sighting_channel_rkey(channelID)
+      const now = new Date().toISOString()
+      let manifestJson: string | undefined
+      try {
+        const resolved = await locator.resolveLocator(channelKey, author)
+        if (!resolved) return { kind: 'absent' }
+        manifestJson = resolved.manifestJson
+      } catch (err) {
+        const text = String(err)
+        const keyNotHeld =
+          text.includes('no read key for epoch') ||
+          text.includes('no content key held')
+        if (!keyNotHeld) return { kind: 'unreachable', reason: text }
+      }
+      if (manifestJson === undefined) {
+        if (fakeDocStore.has(`${membership_collection()}/${channelID}`)) {
+          return { kind: 'opening' }
+        }
+        const profile = await locator.resolveProfile(channelKey, author)
+        if (!profile) return { kind: 'notInvited' }
+        const seen = channel_sighting_after(
+          heldSighting(rkey),
+          channelKey,
+          author,
+          own,
+          undefined,
+          undefined,
+          profile,
+          now,
+        )
+        if (seen) await putSighting(rkey, seen)
+        return { kind: 'membersOnly', profile: JSON.parse(profile) }
+      }
+      let conversationsJson: string | undefined
+      try {
+        const url = await locator.resolveConversationsUrl(channelKey)
+        conversationsJson = url
+          ? await locator.fetchConversations(channelKey, author, url)
+          : '{}'
+      } catch {
+        conversationsJson = undefined
+      }
+      if (author !== own) {
+        const seen = channel_sighting_after(
+          heldSighting(rkey),
+          channelKey,
+          author,
+          own,
+          manifestJson,
+          conversationsJson,
+          undefined,
+          now,
+        )
+        if (seen) await putSighting(rkey, seen)
+      }
+      return { kind: 'read', manifest: JSON.parse(manifestJson) }
+    },
   }
+}
+
+/** A sighting the fake doc holds, as JSON. */
+function heldSighting(rkey: string): string | undefined {
+  const held = fakeDocStore.get(`${sighting_collection()}/${rkey}`)
+  return held ? new TextDecoder().decode(held) : undefined
+}
+
+async function putSighting(rkey: string, json: string): Promise<void> {
+  await fakeDocsModule().putRecord(
+    sighting_collection(),
+    rkey,
+    new TextEncoder().encode(json),
+  )
 }
 
 function hexToBytes(hex: string): Uint8Array {

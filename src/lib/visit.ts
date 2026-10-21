@@ -1,4 +1,4 @@
-// A page landing on somebody, on both platforms.
+// A page landing on somebody, or on a channel, on both platforms.
 //
 // The Curator reads them now (`pin_curator::visit_person`), through the crawl's network so
 // their own instances are asked first, records what it read in the crawl's index, and
@@ -6,8 +6,14 @@
 // then ask the crawl to read the same person again. From the tab's own engine in a
 // browser, from the native Curator over IPC on desktop.
 
-import { visit_person } from '../../crates/pin-core/pkg/pin_core.js'
+import {
+  visit_channel,
+  visit_person,
+} from '../../crates/pin-core/pkg/pin_core.js'
+import { channelKeyFromBase64 } from '../core/crypto'
+import type { ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import type { ChannelProfile } from './channelLocator'
 import type { DirectoryRecord } from './directories'
 import { openDocs } from './docs'
 import { inTauri } from './openExternal'
@@ -32,4 +38,40 @@ export async function visitPerson(
   await openDocs(appKeyHex)
   await ensureWasm()
   return JSON.parse(await visit_person(appKeyHex, did)) as Visit
+}
+
+/** What opening a channel found. `membersOnly` is a channel whose posts only its members
+ *  may read, with the profile its page shows; `notInvited` one only members may see at
+ *  all; `opening` one this identity is a member of and holds no key for yet. */
+export type ChannelVisit =
+  | { kind: 'read'; manifest: ChannelManifest }
+  | { kind: 'membersOnly'; profile: ChannelProfile }
+  | { kind: 'notInvited' }
+  | { kind: 'opening' }
+  | { kind: 'absent' }
+  | { kind: 'unreachable'; reason: string }
+
+/** A page landing on a channel: the Curator reads it, records the sighting, and answers
+ *  with what it found. */
+export async function visitChannel(
+  appKeyHex: string,
+  channelKeyB64: string,
+  author: string,
+): Promise<ChannelVisit> {
+  const channelKey = channelKeyFromBase64(channelKeyB64)
+  if (inTauri()) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return JSON.parse(
+      await invoke<string>('curator_visit_channel', {
+        appKeyHex,
+        channelKey: Array.from(channelKey),
+        author,
+      }),
+    ) as ChannelVisit
+  }
+  await openDocs(appKeyHex)
+  await ensureWasm()
+  return JSON.parse(
+    await visit_channel(appKeyHex, channelKey, author),
+  ) as ChannelVisit
 }

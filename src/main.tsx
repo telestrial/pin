@@ -63,6 +63,11 @@ if (import.meta.env.DEV || inTauri()) {
       activity: (hex: string, offset: number, limit: number) => Promise<string>
       markShown: (hex: string, itemsJson: string) => Promise<number>
       visit: (hex: string, did: string) => Promise<string>
+      visitChannel: (
+        hex: string,
+        channelKey: string,
+        author: string,
+      ) => Promise<string>
       freshDid: () => Promise<string>
       moderation: (hex: string) => Promise<string>
       moderate: (
@@ -955,6 +960,15 @@ if (import.meta.env.DEV || inTauri()) {
       visit: async (hex, did) =>
         JSON.stringify(
           await (await import('./lib/visit')).visitPerson(hex, did),
+        ),
+      // A channel visit, through the seam a channel page reads by.
+      visitChannel: async (hex, channelKey, author) =>
+        JSON.stringify(
+          await (await import('./lib/visit')).visitChannel(
+            hex,
+            channelKey,
+            author,
+          ),
         ),
       // A did nobody can have published under: a random seed's key.
       freshDid: async () => {
