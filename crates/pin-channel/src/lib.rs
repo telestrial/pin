@@ -541,6 +541,12 @@ pub fn conversations_locator_key(channel_key: &[u8; 32]) -> Result<String, Strin
     pin_pkarr::public_key_from_seed(&conversations_pointer(channel_key).seed)
 }
 
+/// The records a conversations pointer to `item_url` publishes, as [`manifest_records`] is
+/// for a manifest's.
+pub fn conversations_records(item_url: &str) -> Vec<pin_pkarr::TxtRecord> {
+    pin_pkarr::chunk_txt(CONVERSATIONS_PREFIX, item_url)
+}
+
 /// The conversations' URL in a resolved pointer packet, or `None` when it names none.
 pub fn conversations_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
     let url = pin_pkarr::rejoin_txt(records, CONVERSATIONS_PREFIX);

@@ -99,6 +99,7 @@ mod repack;
 pub mod seen;
 mod serve;
 mod settings;
+pub mod sightings;
 mod snapshot;
 mod testnet;
 pub use channeldoc::{
@@ -146,6 +147,7 @@ pub use repack::{
 };
 pub use serve::{run_serve_loop, ServeContext};
 pub use settings::{settings_value, write_settings};
+pub use sightings::{visit_channel, ChannelVisit};
 pub use snapshot::{run_snapshot_loop, snapshot_once, SnapshotContext, SnapshotOutcome};
 
 /// The collection holding cached manifests of channels the user subscribes to. Keyed

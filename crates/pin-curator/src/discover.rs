@@ -987,7 +987,11 @@ pub async fn visit_person<N: crate::net::Network>(
             reason: "this identity is not read over the network".into(),
         };
     }
-    read_person(ctx, did, now_iso).await
+    let visit = read_person(ctx, did, now_iso).await;
+    if let Visit::Read { .. } = visit {
+        crate::sightings::record_person(&ctx.doc, &ctx.blobs, ctx.author_id, did, now_iso).await;
+    }
+    visit
 }
 
 /// Go and read some of the identities this one knows about and has never looked at.
