@@ -2,6 +2,7 @@ import type { FeedChannel, FeedEntry } from '../core/feed'
 import type { ItemRef } from '../core/types'
 import type { ThreadEntry } from '../lib/channelConversations'
 import { retractChannel } from '../lib/channelWrites'
+import { useChannelVisit } from '../lib/hooks/useChannelVisit'
 import { flushSettingsBestEffort } from '../lib/hooks/useSettingsSync'
 import { opened } from '../lib/openedView'
 import { objectIDsInManifests } from '../lib/scopeRefs'
@@ -108,6 +109,15 @@ export function Home({
   const myDidDht = useAuthStore((s) => s.myDidDht)
   const settingsLoaded = useAuthStore((s) => s.settingsLoaded)
   const addToast = useToastStore((s) => s.addToast)
+  // A post or comment page is a view of its channel; one this identity does not read is
+  // visited, which records it.
+  const pageChannel =
+    view.kind === 'reading'
+      ? view.entry.channel
+      : view.kind === 'reading-comment'
+        ? view.channel
+        : undefined
+  useChannelVisit(pageChannel?.channelID, pageChannel?.authorDidDht)
 
   function gotoCreating() {
     // Creating/publishing writes only to iroh/Sia now — no Bluesky session gate.
