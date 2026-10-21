@@ -635,9 +635,12 @@ mod tests {
         channel.seat(&bob).await;
         channel.seat(&carol).await;
 
-        // Nothing at the pointer's key at all reads as a failed lookup here; an empty answer
-        // is what the DHT gives for a key nobody has published to.
+        // Nobody answering for the pointer's key is a failed lookup; an empty answer is what
+        // the DHT gives for a key nobody has published to.
+        let pointer = pin_channel::members_locator_key(&channel.key).unwrap();
+        world.make_unreachable(&pointer);
         let unreached = climb_with_reasons(&bob).await;
+        world.make_reachable(&pointer);
         assert_eq!(unreached.unreachable, 1);
         assert!(
             unreached.problems[0]

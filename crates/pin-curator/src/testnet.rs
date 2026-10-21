@@ -139,6 +139,11 @@ impl World {
         self.unreachable.lock().unwrap().push(did.to_string());
     }
 
+    /// Put this key back on the air.
+    pub fn make_reachable(self: &Arc<Self>, did: &str) {
+        self.unreachable.lock().unwrap().retain(|d| d != did);
+    }
+
     /// Drop the blob a packet still points at. A pointer outliving its object is a real
     /// state (grace deletion), and it reads as a failed read rather than an empty one.
     pub fn drop_blob(self: &Arc<Self>, url: &str) {
@@ -189,13 +194,16 @@ impl crate::net::Network for FakeNetwork {
         {
             return Err(format!("{did}: unreachable"));
         }
-        self.world
+        // Nothing published is an answer, the way `LiveNetwork` gives it: empty records,
+        // with an error kept for nobody answering at all.
+        Ok(self
+            .world
             .packets
             .lock()
             .unwrap()
             .get(did)
             .cloned()
-            .ok_or_else(|| format!("{did}: no packet"))
+            .unwrap_or_default())
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -2606,7 +2614,9 @@ mod visibility {
         };
         let report = || crate::engagement::see_pointer_through(&ctx, &sink, &channel_id, &k, &[]);
 
+        world.make_unreachable(&key);
         let unreachable = report().await;
+        world.make_reachable(&key);
         assert!(
             unreachable.starts_with(&format!("{channel_id}: signed _m at {key} naming aaaa;")),
             "{unreachable}"
