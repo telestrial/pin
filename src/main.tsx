@@ -819,22 +819,6 @@ if (import.meta.env.DEV || inTauri()) {
     }
     out.push(`covered by the engagement crawl (not read here): ${r0.size}`)
 
-    const { listRecords } = await import('./lib/docs')
-    const { request_collection } = await import(
-      '../crates/pin-core/pkg/pin_core.js'
-    )
-    let requests: string[] = []
-    try {
-      requests = await listRecords(request_collection())
-    } catch {
-      // A listing that will not open is not an absence of requests, so say so rather than
-      // reporting zero.
-      out.push('requests: COULD NOT READ')
-    }
-    out.push(
-      `requests outstanding: ${requests.length}${requests.length ? ` — ${requests.slice(0, 5).join(', ')}` : ''}`,
-    )
-
     // The real ordering function, over the real records.
     const { ensureWasm } = await import('./core/wasm')
     await ensureWasm()
@@ -851,13 +835,11 @@ if (import.meta.env.DEV || inTauri()) {
       did: string
       distance: number
       references: number
-      requested: boolean
+      first: boolean
     }[] = JSON.parse(
-      discovery_frontier(
-        JSON.stringify([...r0]),
-        JSON.stringify(edges),
-        JSON.stringify(requests),
-      ),
+      // Nobody put first: the members a pass reads first come from the roster, which this
+      // view does not walk, so the order here is the graph's alone.
+      discovery_frontier(JSON.stringify([...r0]), JSON.stringify(edges), '[]'),
     )
     const budget = discovery_budget()
     const reserved = discovery_refresh_share()
@@ -871,7 +853,7 @@ if (import.meta.env.DEV || inTauri()) {
       const distance =
         c.distance === 0xffffffff ? 'unreached' : `${c.distance} hop(s)`
       out.push(
-        `  ${i + 1}. ${c.did}${c.requested ? ' [REQUESTED]' : ''} ${distance}, ${c.references} reference(s)`,
+        `  ${i + 1}. ${c.did}${c.first ? ' [FIRST]' : ''} ${distance}, ${c.references} reference(s)`,
       )
     }
     if (candidates.length > howMany) {

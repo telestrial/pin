@@ -39,7 +39,6 @@ import {
   directory_collection,
   person_tally_collection,
   person_tally_rkey,
-  request_collection,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { HandleDirectory } from '../components/HandleDirectory'
 import { channelKeyFromBase64 } from '../core/crypto'
@@ -545,7 +544,7 @@ describe('integration: your own directory comes from local state', () => {
     )
   })
 
-  it('reads somebody the index could not render, and files no request for them', async () => {
+  it('reads somebody the index could not render', async () => {
     // A faded record dropped its profile and channels to make room, so rendering from one
     // would show a person with no name and no work. The visit reads and records them in
     // one go, so nothing is left for the crawl to read again on its next pass.
@@ -559,7 +558,6 @@ describe('integration: your own directory comes from local state', () => {
       expect(screen.getByText('from-the-network')).toBeInTheDocument(),
     )
     expect(visitPerson).toHaveBeenCalledWith(expect.any(String), THEM)
-    expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(false)
   })
 
   it('counts people and channels as one Following', async () => {

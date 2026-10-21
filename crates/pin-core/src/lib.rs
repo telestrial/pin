@@ -1164,7 +1164,7 @@ pub async fn start_discover_loop(
                         "held": o.held,
                         "frontier": o.frontier,
                         "revealed": o.revealed,
-                        "requested": o.requested,
+                        "first": o.first,
                         "resolved": o.resolved,
                         "refreshed": o.refreshed,
                         "unchanged": o.unchanged,
@@ -2497,13 +2497,6 @@ pub fn directory_collection() -> String {
     pin_derive::DIRECTORY_COLLECTION.to_string()
 }
 
-/// The collection naming identities a screen reached for and could not answer from what
-/// is held.
-#[wasm_bindgen]
-pub fn request_collection() -> String {
-    pin_derive::REQUEST_COLLECTION.to_string()
-}
-
 /// Who the crawl should read next, in order.
 ///
 /// Exported so the decision can be exercised over whole synthetic graphs rather than only
@@ -2515,21 +2508,21 @@ pub fn request_collection() -> String {
 ///
 /// `held` is `{did: [dids they point at]}` — the edges alone, since that is all the order
 /// depends on. `r0` is this identity's own graph, excluded from the result because the
-/// engagement crawl reads exactly that set already.
+/// engagement crawl reads exactly that set already. `first_json` is who is read ahead of it.
 #[wasm_bindgen]
 pub fn discovery_frontier(
     r0_json: &str,
     held_json: &str,
-    requests_json: &str,
+    first_json: &str,
 ) -> Result<String, JsValue> {
     let r0: std::collections::BTreeSet<String> =
         serde_json::from_str(r0_json).map_err(|e| JsValue::from_str(&format!("r0: {e}")))?;
     let held: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(held_json).map_err(|e| JsValue::from_str(&format!("held: {e}")))?;
-    let requests: std::collections::BTreeSet<String> = serde_json::from_str(requests_json)
-        .map_err(|e| JsValue::from_str(&format!("requests: {e}")))?;
+    let first: std::collections::BTreeSet<String> =
+        serde_json::from_str(first_json).map_err(|e| JsValue::from_str(&format!("first: {e}")))?;
 
-    let candidates = pin_curator::frontier(&r0, &held, &requests);
+    let candidates = pin_curator::frontier(&r0, &held, &first);
     serde_json::to_string(&candidates).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

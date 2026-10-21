@@ -104,7 +104,7 @@ pub(crate) async fn run_person_reads<N: crate::net::Network>(
                     did: did.clone(),
                     distance: 0,
                     references: 0,
-                    requested: false,
+                    first: false,
                 };
                 let read = read_new(ctx, &candidate, &now).await.is_some();
                 (did, read)

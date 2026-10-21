@@ -350,8 +350,10 @@ pub struct Candidate {
     /// equals — somebody four of your follows point at is a better guess than somebody
     /// one does.
     pub references: usize,
-    /// Whether a screen asked for them and had to fall back to the network to answer.
-    pub requested: bool,
+    /// Whether they are read ahead of the graph's guesses: a standing member of one of this
+    /// identity's own channels, never read, whose devices `get` cannot tell from a
+    /// stranger's until they are.
+    pub first: bool,
 }
 
 /// Unreachable from the seeds. Held records reached some other way — a portal, a knock —
@@ -399,14 +401,14 @@ pub(crate) fn distances(
 /// that set on its own cadence: two loops resolving one key on different schedules would
 /// race to write the same record and spend the DHT lookup twice.
 ///
-/// The ordering is provenance, not a score. Requests first — somebody asked for them
-/// out loud — then nearest, then best-corroborated, then by did so two instances of one
-/// identity agree. Nothing here ranks people by anything they did; it decides which of the
+/// The ordering is provenance, not a score. `first` first — standing members of this
+/// identity's own channels nobody has read — then nearest, then best-corroborated, then by
+/// did so two instances of one identity agree. Nothing here ranks people by anything they did; it decides which of the
 /// unread to read next, and everything unread is eventually read.
 pub fn frontier(
     r0: &BTreeSet<String>,
     held: &BTreeMap<String, Vec<String>>,
-    requests: &BTreeSet<String>,
+    first: &BTreeSet<String>,
 ) -> Vec<Candidate> {
     let dist = distances(r0, held);
     let mut found: BTreeMap<String, (u32, usize)> = BTreeMap::new();
@@ -428,10 +430,9 @@ pub fn frontier(
         }
     }
 
-    // A request for somebody nothing points at is still a candidate: a screen reached
-    // for them, which is the strongest signal there is that they are worth reading, and it
-    // is the one signal that does not come from the graph.
-    for did in requests {
+    // Somebody put first whom nothing points at is still a candidate: a member is in this
+    // identity's roster, not its graph.
+    for did in first {
         if held.contains_key(did) || r0.contains(did) {
             continue;
         }
@@ -441,7 +442,7 @@ pub fn frontier(
     let mut out: Vec<Candidate> = found
         .into_iter()
         .map(|(did, (distance, references))| Candidate {
-            requested: requests.contains(&did),
+            first: first.contains(&did),
             did,
             distance,
             references,
@@ -449,8 +450,8 @@ pub fn frontier(
         .collect();
 
     out.sort_by(|a, b| {
-        b.requested
-            .cmp(&a.requested)
+        b.first
+            .cmp(&a.first)
             .then(a.distance.cmp(&b.distance))
             .then(b.references.cmp(&a.references))
             .then(a.did.cmp(&b.did))
@@ -544,11 +545,10 @@ pub struct DiscoverOutcome {
     /// Tried and couldn't be read. They stay on the frontier and come round again — an
     /// unreachable identity is somebody asleep, not somebody gone.
     pub unreachable: usize,
-    /// Outstanding requests from a screen: people looked at whose name could not be
-    /// answered from what is held. They sort ahead of everything the graph suggests, so a
-    /// number that stays high means the crawl is not keeping up with what is being asked
-    /// of it.
-    pub requested: usize,
+    /// Standing members of this identity's own channels with no record, read ahead of
+    /// everything the graph suggests. A number that stays high means members are not being
+    /// reached, and their devices go on looking like strangers' to `get`.
+    pub first: usize,
     /// Held identities re-read whose pointer had moved, so the blob was downloaded again.
     pub refreshed: usize,
     /// Held identities re-read whose pointer had NOT moved. The number this loop most wants
@@ -760,7 +760,7 @@ fn wanted_tiers(
 ///
 /// And never over a reading this pass has already superseded. `reread` is who was gone back
 /// to since `held` was taken, so for them it describes a record that no longer exists —
-/// which would have a requested identity read back in full and faded again before the pass
+/// which would have an identity read back in full and faded again before the pass
 /// ended, spending the read to leave nothing behind. Deciding from a superseded reading is
 /// the same mistake as deciding from an unreadable one, one pass narrower.
 fn decay_plan(
@@ -850,13 +850,12 @@ fn confirmed_by_pointer(record: &DirectoryRecord, url: &str) -> bool {
 /// spend the budget that keeps the near set true.
 fn refresh_rotation(
     wanted: &BTreeMap<String, DirectoryTier>,
-    already: &BTreeSet<String>,
     after: &str,
     budget: usize,
 ) -> Vec<String> {
     let full: Vec<&String> = wanted
         .iter()
-        .filter(|(did, tier)| **tier == DirectoryTier::Full && !already.contains(*did))
+        .filter(|(_, tier)| **tier == DirectoryTier::Full)
         .map(|(did, _)| did)
         .collect();
     full.iter()
@@ -869,78 +868,21 @@ fn refresh_rotation(
 
 /// Which held records this pass re-reads, and where the rotation stopped.
 ///
-/// Two sources, and the order between them is the whole point. The rotation is a guess
-/// about who has probably gone stale; a request is a screen that actually needed somebody
-/// and could not answer from what is held. So requests go first — the same precedence the
-/// frontier gives them among the unread, for the same reason.
-///
-/// It is also the ONLY thing that reads a faded record again. The rotation covers the full
-/// tier, and a faded record is by definition outside it: out there a record is kept because
-/// losing somebody is worse than holding a stale address, not because it is being
-/// maintained. Somebody asking by name is the one signal that changes that answer, and it
-/// is answered once — the request is cleared, and the horizon takes the record back on a
-/// later pass unless somebody asks again.
-///
-/// The cursor comes from the rotation alone. Requests arrive in did order like everything
-/// else here, so letting one advance the cursor would step the rotation past whoever sat
-/// between, and a record skipped that way is not read again until the cursor comes round.
+/// The full tier only, in rotation. A faded record is outside it by definition — out there a
+/// record is kept because losing somebody is worse than holding a stale address, not
+/// because it is being maintained — so what brings one back is a screen visiting them,
+/// which reads and records them directly (`visit_person`).
 fn refresh_order(
     wanted: &BTreeMap<String, DirectoryTier>,
-    requests: &BTreeSet<String>,
     after: &str,
     budget: usize,
 ) -> (Vec<String>, String) {
-    let asked: BTreeSet<String> = requests
-        .iter()
-        .filter(|did| wanted.contains_key(*did))
-        .take(budget)
-        .cloned()
-        .collect();
-    let rotation = refresh_rotation(wanted, &asked, after, budget - asked.len());
+    let rotation = refresh_rotation(wanted, after, budget);
     let cursor = rotation
         .last()
         .cloned()
         .unwrap_or_else(|| after.to_string());
-    (asked.into_iter().chain(rotation).collect(), cursor)
-}
-
-/// Identities a screen asked for and could not answer from what is held.
-///
-/// A failed read yields none rather than failing the pass: a request is a hint about
-/// ORDER, so losing one costs a few passes of priority and nothing else.
-async fn read_requests<N: crate::net::Network>(ctx: &DiscoverContext<N>) -> BTreeSet<String> {
-    crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::REQUEST_COLLECTION)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-}
-
-/// Drop a request that has been answered.
-///
-/// Only ever after the record it asked for is written, so a failure between the two leaves
-/// the request standing and the next pass tries again. The other way round loses the
-/// request on any failure, which is the one outcome that matters here — the person who
-/// asked is still looking at a name we could not resolve.
-async fn clear_request<N: crate::net::Network>(ctx: &DiscoverContext<N>, did: &str) {
-    let _ =
-        crate::delete_record(&ctx.doc, ctx.author_id, pin_derive::REQUEST_COLLECTION, did).await;
-}
-
-/// Clear a request if there was one, after the record it asked for was written.
-///
-/// Guarded rather than unconditional: a delete of a key that was never there is still a
-/// write, and every write to this doc is announced to every syncing instance and a reason
-/// to mirror the whole doc to Sia. The rotation re-reads a few identities every pass and
-/// almost none of them were asked for.
-async fn answer_request<N: crate::net::Network>(
-    ctx: &DiscoverContext<N>,
-    requests: &BTreeSet<String>,
-    did: &str,
-) {
-    if requests.contains(did) {
-        clear_request(ctx, did).await;
-    }
+    (rotation, cursor)
 }
 
 /// Read one identity nobody here has looked at yet, and record what came back.
@@ -952,23 +894,17 @@ async fn answer_request<N: crate::net::Network>(
 /// Returns what it recorded so the caller can see the edges it revealed, which is what
 /// keeps somebody read this pass off the frontier it recomputes later in the same pass.
 ///
-/// Shared by both read phases rather than written twice: the phase that reads what a
-/// re-read revealed does the same job, and the order below — record first, clear the
-/// request after — is exactly the kind of detail two copies drift on.
+/// Shared by both read phases and by the person queue, so all of them record through one
+/// read.
 pub(crate) async fn read_new<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     candidate: &Candidate,
     now_iso: &str,
 ) -> Option<DirectoryRecord> {
-    let Visit::Read { record } = read_person(ctx, &candidate.did, now_iso).await else {
-        return None;
-    };
-    // After the record, never before: a request cleared on a pass that then failed to
-    // write is a person left unresolved with nothing left saying they were asked for.
-    if candidate.requested {
-        clear_request(ctx, &candidate.did).await;
+    match read_person(ctx, &candidate.did, now_iso).await {
+        Visit::Read { record } => Some(record),
+        _ => None,
     }
-    Some(record)
 }
 
 /// The record a packet and the directory blob it names make, or `None` when the packet
@@ -1083,19 +1019,17 @@ pub async fn discover_once<N: crate::net::Network>(
     outcome.held = held.edges.len();
     outcome.unread = held.unread;
 
-    let mut requests = read_requests(ctx).await;
-    outcome.requested = requests.len();
-    // A member with no record is read as a request is, at the front. One already held is
-    // NOT a request — requests are re-read every pass — and is kept current by the rotation
-    // instead, since `keep` holds it in the full tier.
+    // A member with no record is read at the front. One already held is kept current by
+    // the rotation instead, since `keep` holds it in the full tier.
     let kept = kept_members(ctx, &settings, &covered).await;
-    requests.extend(
-        kept.iter()
-            .filter(|did| !held.edges.contains_key(*did))
-            .cloned(),
-    );
+    let first: BTreeSet<String> = kept
+        .iter()
+        .filter(|did| !held.edges.contains_key(*did))
+        .cloned()
+        .collect();
+    outcome.first = first.len();
 
-    let candidates = frontier(&covered, &held.edges, &requests);
+    let candidates = frontier(&covered, &held.edges, &first);
     outcome.frontier = candidates.len();
 
     // Two jobs out of one budget, with a reservation rather than a ranking. Reading
@@ -1111,7 +1045,6 @@ pub async fn discover_once<N: crate::net::Network>(
     let wanted = wanted_tiers(&held, &covered, &kept);
     let (refresh_now, cursor) = refresh_order(
         &wanted,
-        &requests,
         resume_after,
         MAX_RESOLVES_PER_PASS - read_now.len(),
     );
@@ -1165,7 +1098,6 @@ pub async fn discover_once<N: crate::net::Network>(
             )
             .await;
             reread.insert(did.clone());
-            answer_request(ctx, &requests, did).await;
             outcome.unchanged += 1;
             continue;
         }
@@ -1194,7 +1126,6 @@ pub async fn discover_once<N: crate::net::Network>(
         held.edges.insert(did.clone(), edges);
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh).await;
         reread.insert(did.clone());
-        answer_request(ctx, &requests, did).await;
         outcome.refreshed += 1;
     }
 
@@ -1217,7 +1148,7 @@ pub async fn discover_once<N: crate::net::Network>(
     // one of its terms.
     if widened {
         let already: BTreeSet<&str> = candidates.iter().map(|c| c.did.as_str()).collect();
-        let widened_frontier = frontier(&covered, &held.edges, &requests);
+        let widened_frontier = frontier(&covered, &held.edges, &first);
         outcome.revealed = widened_frontier
             .iter()
             .filter(|c| !already.contains(c.did.as_str()))
@@ -1654,25 +1585,25 @@ mod tests {
     }
 
     #[test]
-    fn somebody_asked_for_is_read_first() {
-        // The one signal that does not come from the graph: a screen reached for them and
-        // had to go to the network to answer. That outranks every graph-derived reason.
+    fn somebody_put_first_is_read_first() {
+        // A standing member nobody has read: until they are, `get` cannot tell their
+        // devices from a stranger's. That outranks every graph-derived reason.
         let f = frontier(
             &set(&["alice"]),
             &graph(&[("alice", &["popular", "wanted"]), ("other", &["popular"])]),
             &set(&["wanted"]),
         );
         assert_eq!(dids(&f)[0], "wanted");
-        assert!(f[0].requested);
+        assert!(f[0].first);
     }
 
     #[test]
-    fn somebody_asked_for_that_nobody_points_at_is_still_a_candidate() {
-        // A pasted link, or a knock from outside the graph. Nothing in the graph names
-        // them, and the request is the whole reason they are worth reading.
+    fn somebody_put_first_that_nobody_points_at_is_still_a_candidate() {
+        // A member is in this identity's roster, not its graph, so nothing in the graph
+        // need name them.
         let f = frontier(&set(&["alice"]), &graph(&[]), &set(&["stranger"]));
         assert_eq!(dids(&f), ["stranger"]);
-        assert!(f[0].requested);
+        assert!(f[0].first);
         assert_eq!(f[0].references, 0);
     }
 
@@ -1861,7 +1792,7 @@ mod tests {
             ("near", DirectoryTier::Full),
             ("far", DirectoryTier::Minimal),
         ]);
-        assert_eq!(refresh_rotation(&wanted, &none(), "", 8), ["near"]);
+        assert_eq!(refresh_rotation(&wanted, "", 8), ["near"]);
     }
 
     #[test]
@@ -1876,10 +1807,10 @@ mod tests {
             ("d", DirectoryTier::Full),
         ]);
 
-        assert_eq!(refresh_rotation(&wanted, &none(), "", 2), ["a", "b"]);
-        assert_eq!(refresh_rotation(&wanted, &none(), "b", 2), ["c", "d"]);
+        assert_eq!(refresh_rotation(&wanted, "", 2), ["a", "b"]);
+        assert_eq!(refresh_rotation(&wanted, "b", 2), ["c", "d"]);
         // And wraps, so the last of them is followed by the first rather than by nothing.
-        assert_eq!(refresh_rotation(&wanted, &none(), "d", 2), ["a", "b"]);
+        assert_eq!(refresh_rotation(&wanted, "d", 2), ["a", "b"]);
     }
 
     #[test]
@@ -1888,88 +1819,17 @@ mod tests {
         // list to itself hands the pass the same did more than once and spends the budget
         // re-reading one person.
         let wanted = want(&[("a", DirectoryTier::Full), ("b", DirectoryTier::Full)]);
-        let rotation = refresh_rotation(&wanted, &none(), "", 8);
+        let rotation = refresh_rotation(&wanted, "", 8);
         assert_eq!(rotation.len(), 2);
         assert_eq!(rotation.iter().collect::<BTreeSet<_>>().len(), 2);
     }
 
     #[test]
-    fn somebody_asked_for_is_re_read_before_the_rotation() {
-        // The same precedence the frontier gives a request among the unread, for the same
-        // reason: the rotation is a guess about who has gone stale, and a request is a
-        // screen that actually needed somebody and could not answer.
-        let wanted = want(&[
-            ("a", DirectoryTier::Full),
-            ("b", DirectoryTier::Full),
-            ("c", DirectoryTier::Full),
-        ]);
-        let (order, _) = refresh_order(&wanted, &set(&["c"]), "", 2);
-        assert_eq!(order, ["c", "a"]);
-    }
-
-    #[test]
-    fn somebody_asked_for_is_re_read_however_far_they_have_faded() {
-        // The only thing that reads a faded record again. The rotation covers the full
-        // tier and a faded record is outside it by definition — out there a record is kept
-        // because losing somebody is worse than holding a stale address, not because it is
-        // being maintained. Somebody asking by name is what changes that answer.
-        let wanted = want(&[
-            ("near", DirectoryTier::Full),
-            ("gone", DirectoryTier::Minimal),
-        ]);
-        let (order, _) = refresh_order(&wanted, &set(&["gone"]), "", 8);
-        assert_eq!(order, ["gone", "near"]);
-    }
-
-    #[test]
-    fn a_request_for_somebody_unheld_is_left_to_the_frontier() {
-        // Requests are read by both halves of the pass. This one names nobody held, so it
-        // is the frontier's to answer by going and reading them — spending a refresh on a
-        // did with no record would resolve somebody and then take the branch that reads
-        // what is held, which is nothing.
-        let wanted = want(&[("a", DirectoryTier::Full)]);
-        let (order, _) = refresh_order(&wanted, &set(&["stranger"]), "", 8);
-        assert_eq!(order, ["a"]);
-    }
-
-    #[test]
-    fn a_request_does_not_step_the_rotation_past_anybody() {
-        // The cursor comes from the rotation alone. Requests arrive in did order like
-        // everything else, so letting one advance it would skip whoever sat between — and
-        // a record skipped that way is not read again until the cursor comes round.
-        let wanted = want(&[
-            ("a", DirectoryTier::Full),
-            ("b", DirectoryTier::Full),
-            ("c", DirectoryTier::Full),
-        ]);
-        // A pass whose whole share went to requests moves the cursor nowhere, which is
-        // where the two spellings of "last" part company: with a rotation behind them the
-        // requests are in front and invisible to it either way.
-        let (order, cursor) = refresh_order(&wanted, &set(&["c"]), "", 1);
-        assert_eq!(order, ["c"]);
-        assert_eq!(cursor, "");
-
-        // So the rotation resumes at "a" rather than at "c", which would have jumped both
-        // of the two identities nobody asked about.
-        let (next, _) = refresh_order(&wanted, &none(), &cursor, 1);
-        assert_eq!(next, ["a"]);
-    }
-
-    #[test]
-    fn somebody_asked_for_is_offered_once_however_the_rotation_falls() {
-        // A requested identity in the full tier is in both pools. Handing the pass the
-        // same did twice spends two of its eight resolves on one person.
-        let wanted = want(&[("a", DirectoryTier::Full), ("b", DirectoryTier::Full)]);
-        let (order, _) = refresh_order(&wanted, &set(&["a"]), "", 8);
-        assert_eq!(order, ["a", "b"]);
-    }
-
-    #[test]
     fn a_record_re_read_this_pass_does_not_fade_on_it() {
         // `held` was taken before the pass spent its budget, so for anybody gone back to
-        // since it describes a record that no longer exists. Without this a requested
-        // identity is read back in full and faded again before the pass ends — the read
-        // spent to leave nothing behind, and the request cleared saying it was answered.
+        // since it describes a record that no longer exists. Without this an identity is
+        // read back in full and faded again before the pass ends — the read spent to leave
+        // nothing behind.
         let (held, now) = holding(&[("far", &[])], DirectoryTier::Full, 30, 0);
         let wanted = want(&[("far", DirectoryTier::Reduced)]);
 

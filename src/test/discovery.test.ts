@@ -48,19 +48,19 @@ type Candidate = {
   did: string
   distance: number
   references: number
-  requested: boolean
+  first: boolean
 }
 
 function nextToRead(
   r0: string[],
   held: Map<string, string[]>,
-  requests: string[] = [],
+  first: string[] = [],
 ): Candidate[] {
   return JSON.parse(
     discovery_frontier(
       JSON.stringify(r0),
       JSON.stringify(Object.fromEntries(held)),
-      JSON.stringify(requests),
+      JSON.stringify(first),
     ),
   ) as Candidate[]
 }
@@ -192,10 +192,10 @@ describe('the discovery crawl over synthetic graphs', () => {
     expect(first.order).toEqual(again.order)
   })
 
-  it('reads somebody asked for before the graph', () => {
-    // A request is written when a screen reached for someone and had to go to the
-    // network to answer. It is the only input that does not come from the graph, and it
-    // outranks everything that does.
+  it('reads somebody put first before the graph', () => {
+    // A standing member of one of this identity's own channels, never read. The one input
+    // to the order that comes from the roster rather than the graph, and it outranks
+    // everything the graph suggests.
     const viewer = 'did:test:alice'
     const r0 = r0Of(STANDARD_GRAPH, viewer)
     const held = new Map<string, string[]>()
@@ -205,9 +205,9 @@ describe('the discovery crawl over synthetic graphs', () => {
     expect(plain.length).toBeGreaterThan(0)
     const last = plain[plain.length - 1].did
 
-    const requested = nextToRead(r0, held, [last])
-    expect(requested[0].did).toBe(last)
-    expect(requested[0].requested).toBe(true)
+    const put = nextToRead(r0, held, [last])
+    expect(put[0].did).toBe(last)
+    expect(put[0].first).toBe(true)
   })
 
   // SCALES is declared further down; the describe body finishes before any test callback
