@@ -207,6 +207,15 @@ export function channel_seal(app_key_hex: string, channel_key: Uint8Array, kind:
 export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Array, payload_json: string, followers?: number | null): string;
 
 /**
+ * The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
+ * would say nothing new. `manifest_json` when the visit read the channel, with
+ * `conversations_json` when its conversations read too; `profile_json` when only its
+ * profile could be. For the integration tier's fake visit, which does the reading and
+ * leaves the rule to Rust.
+ */
+export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, conversations_json: string | null | undefined, profile_json: string | null | undefined, now_iso: string): string | undefined;
+
+/**
  * The collection holding the comments this identity has written.
  */
 export function comment_collection(): string;
@@ -720,6 +729,12 @@ export function open(app_key_hex: string): Promise<string>;
 export function open_channel_doc(ns_seed_hex: string): Promise<string>;
 
 /**
+ * The person sighting a profile visit leaves over the one held, as JSON, or `undefined`
+ * when it would say nothing new. For the integration tier's fake visit.
+ */
+export function person_sighting_after(held_json: string | null | undefined, now_iso: string): string | undefined;
+
+/**
  * Where this identity's own person-follow tally lives in its main doc. From Rust because
  * the engagement loop writes it and a profile page reads it.
  */
@@ -932,6 +947,21 @@ export function sia_validate_recovery_phrase(phrase: string): void;
  * effects twice); the second call sees an already-approved request and returns.
  */
 export function sia_wait_for_approval(): Promise<void>;
+
+/**
+ * A channel's sighting rkey, from Rust so the frontend reads where the Curator writes.
+ */
+export function sighting_channel_rkey(channel_id: string): string;
+
+/**
+ * The collection holding what this identity has looked at.
+ */
+export function sighting_collection(): string;
+
+/**
+ * A person's sighting rkey.
+ */
+export function sighting_person_rkey(did: string): string;
 
 export function start(): void;
 
@@ -1153,6 +1183,14 @@ export function thread_collection(): string;
 export function thread_rkey(channel_id: string, subject: string): string;
 
 /**
+ * A page landing on a channel: read it now through the crawl's network, record the
+ * sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
+ * `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
+ * Needs the engine, not the discovery loop.
+ */
+export function visit_channel(app_key_hex: string, channel_key: Uint8Array, author: string): Promise<string>;
+
+/**
  * A page landing on somebody: read them now through the crawl's network, record them, and
  * answer with what was found — `{"kind":"read","record":…}`, `{"kind":"absent"}` or
  * `{"kind":"unreachable","reason":…}`. Needs the engine, not the discovery loop.
@@ -1199,6 +1237,7 @@ export interface InitOutput {
     readonly channel_resolve_tallies_url: (a: number, b: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
     readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];
@@ -1276,6 +1315,7 @@ export interface InitOutput {
     readonly moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly open: (a: number, b: number) => any;
     readonly open_channel_doc: (a: number, b: number) => any;
+    readonly person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly person_tally_collection: () => [number, number];
     readonly person_tally_rkey: () => [number, number];
     readonly pinned_collection: () => [number, number];
@@ -1317,6 +1357,9 @@ export interface InitOutput {
     readonly sia_upload_items_packed: (a: any, b: number) => any;
     readonly sia_validate_recovery_phrase: (a: number, b: number) => [number, number];
     readonly sia_wait_for_approval: () => any;
+    readonly sighting_channel_rkey: (a: number, b: number) => [number, number];
+    readonly sighting_collection: () => [number, number];
+    readonly sighting_person_rkey: (a: number, b: number) => [number, number];
     readonly start_channel_doc_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_channel_sync_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_deliver_loop: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
@@ -1336,6 +1379,7 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly visit_person: (a: number, b: number, c: number, d: number) => any;
     readonly withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
