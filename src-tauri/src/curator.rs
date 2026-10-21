@@ -1815,6 +1815,40 @@ pub async fn curator_visit_person(
     .await
 }
 
+/// A page landing on a channel: read it now through the crawl's network, record the
+/// sighting, and answer with what was found, as JSON — the desktop half of pin-core's
+/// `visit_channel`. Needs the engine, not the discovery loop.
+#[tauri::command]
+pub async fn curator_visit_channel(
+    curator: tauri::State<'_, CuratorState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
+    app_key_hex: String,
+    channel_key: Vec<u8>,
+    author: String,
+) -> Result<String, String> {
+    let engine = current_engine(&curator)?;
+    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
+    let key: [u8; 32] = channel_key
+        .as_slice()
+        .try_into()
+        .map_err(|_| "channel key must be 32 bytes")?;
+    let own_did = crate::identity::did_dht(&crate::identity::derive_identity(&app_key)?);
+    let ctx = pin_curator::DiscoverContext {
+        doc: engine.doc.clone(),
+        blobs: (*engine.blobs).clone(),
+        author_id: engine.author_id,
+        net: crawl_network(&curator, &engine, sia.session()),
+        app_key,
+        asks: engine.asks.clone(),
+    };
+    let now = now_iso();
+    sia.run(move |_| async move {
+        let visit = pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await;
+        serde_json::to_string(&visit).map_err(|e| format!("encode: {e}"))
+    })
+    .await
+}
+
 /// Start the discovery loop — read some of the identities this one knows about and has
 /// never looked at, and record what they publish.
 ///

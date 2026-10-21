@@ -1113,6 +1113,43 @@ pub async fn visit_person(app_key_hex: String, did: String) -> Result<String, Js
     serde_json::to_string(&visit).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 
+/// A page landing on a channel: read it now through the crawl's network, record the
+/// sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
+/// `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
+/// Needs the engine, not the discovery loop.
+#[wasm_bindgen]
+pub async fn visit_channel(
+    app_key_hex: String,
+    channel_key: &[u8],
+    author: String,
+) -> Result<String, JsValue> {
+    let key = key32(channel_key)?;
+    let eng = engine()?;
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let own_did = format!(
+        "did:dht:{}",
+        pin_pkarr::public_key_from_seed(&pin_derive::did_dht_seed(&app_key))
+            .map_err(|e| JsValue::from_str(&e))?
+    );
+    let ctx = pin_curator::DiscoverContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
+            readers: eng.readers.clone(),
+            doc: eng.doc.clone(),
+            blobs: (*eng.blobs).clone(),
+            author_id: eng.author_id,
+        }),
+        app_key,
+        asks: eng.asks.clone(),
+    };
+    let now: String = js_sys::Date::new_0().to_iso_string().into();
+    let visit = pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await;
+    serde_json::to_string(&visit).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
 /// Start the discovery loop in this tab — go and read some of the identities this one
 /// knows about and has never looked at.
 ///
@@ -2457,6 +2494,88 @@ pub fn directory_record_from(
         .map(|record| serde_json::to_string(&record))
         .transpose()
         .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
+/// The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
+/// would say nothing new. `manifest_json` when the visit read the channel, with
+/// `conversations_json` when its conversations read too; `profile_json` when only its
+/// profile could be. For the integration tier's fake visit, which does the reading and
+/// leaves the rule to Rust.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn channel_sighting_after(
+    held_json: Option<String>,
+    channel_key: &[u8],
+    author: &str,
+    own_did: &str,
+    manifest_json: Option<String>,
+    conversations_json: Option<String>,
+    profile_json: Option<String>,
+    now_iso: &str,
+) -> Result<Option<String>, JsValue> {
+    let key = key32(channel_key)?;
+    let decode =
+        |what: &str, e: serde_json::Error| JsValue::from_str(&format!("decode {what}: {e}"));
+    let held: Option<pin_curator::sightings::ChannelSighting> = held_json
+        .map(|j| serde_json::from_str(&j).map_err(|e| decode("held", e)))
+        .transpose()?;
+    let manifest: Option<pin_manifest::ChannelManifest> = manifest_json
+        .map(|j| serde_json::from_str(&j).map_err(|e| decode("manifest", e)))
+        .transpose()?;
+    let conversations: Option<std::collections::BTreeMap<String, pin_engagement::Conversation>> =
+        conversations_json
+            .map(|j| serde_json::from_str(&j).map_err(|e| decode("conversations", e)))
+            .transpose()?;
+    let profile: Option<serde_json::Value> = profile_json
+        .map(|j| serde_json::from_str(&j).map_err(|e| decode("profile", e)))
+        .transpose()?;
+    let seen = match (&manifest, &profile) {
+        (Some(manifest), _) => pin_curator::sightings::Seen::Manifest {
+            manifest,
+            conversations: conversations.as_ref(),
+        },
+        (None, Some(profile)) => pin_curator::sightings::Seen::Profile(profile),
+        (None, None) => return Err(JsValue::from_str("a manifest or a profile is needed")),
+    };
+    pin_curator::sightings::sighting_after(held.as_ref(), seen, &key, author, own_did, now_iso)
+        .map(|s| serde_json::to_string(&s))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
+/// The person sighting a profile visit leaves over the one held, as JSON, or `undefined`
+/// when it would say nothing new. For the integration tier's fake visit.
+#[wasm_bindgen]
+pub fn person_sighting_after(
+    held_json: Option<String>,
+    now_iso: &str,
+) -> Result<Option<String>, JsValue> {
+    let held: Option<pin_curator::sightings::PersonSighting> = held_json
+        .map(|j| serde_json::from_str(&j))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("decode held: {e}")))?;
+    pin_curator::sightings::person_sighting_after(held.as_ref(), now_iso)
+        .map(|s| serde_json::to_string(&s))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
+/// The collection holding what this identity has looked at.
+#[wasm_bindgen]
+pub fn sighting_collection() -> String {
+    pin_derive::SIGHTING_COLLECTION.to_string()
+}
+
+/// A channel's sighting rkey, from Rust so the frontend reads where the Curator writes.
+#[wasm_bindgen]
+pub fn sighting_channel_rkey(channel_id: &str) -> String {
+    pin_derive::sighting_channel_rkey(channel_id)
+}
+
+/// A person's sighting rkey.
+#[wasm_bindgen]
+pub fn sighting_person_rkey(did: &str) -> String {
+    pin_derive::sighting_person_rkey(did)
 }
 
 /// The collection this identity's own endorsements live in.
