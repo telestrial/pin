@@ -374,6 +374,13 @@ export function derive_snapshot_key(app_key: Uint8Array): Uint8Array;
 export function directory_collection(): string;
 
 /**
+ * The record a visit makes of somebody from their packet and the directory blob it names,
+ * as JSON, or `undefined` when the packet names no directory. For the integration tier's
+ * fake visit, which does the reading and leaves the rule to Rust.
+ */
+export function directory_record_from(records_json: string, blob_json: string, now_iso: string): string | undefined;
+
+/**
  * How many identities one discovery pass will read. Exported so a simulation reports
  * against the value that actually ships rather than one written down beside it.
  */
@@ -391,9 +398,9 @@ export function discovery_budget(): number;
  *
  * `held` is `{did: [dids they point at]}` — the edges alone, since that is all the order
  * depends on. `r0` is this identity's own graph, excluded from the result because the
- * engagement crawl reads exactly that set already.
+ * engagement crawl reads exactly that set already. `first_json` is who is read ahead of it.
  */
-export function discovery_frontier(r0_json: string, held_json: string, requests_json: string): string;
+export function discovery_frontier(r0_json: string, held_json: string, first_json: string): string;
 
 /**
  * How many identities are kept in full, and so are in the refresh rotation.
@@ -811,12 +818,6 @@ export function put_record(collection: string, rkey: string, value: Uint8Array):
 export function reading_channels(settings_json: string, held_json: string): string;
 
 /**
- * The collection naming identities a screen reached for and could not answer from what
- * is held.
- */
-export function request_collection(): string;
-
-/**
  * Write this identity's settings, sealed under its settings key, and ask the directory and
  * the engagement pass to run now.
  */
@@ -1152,6 +1153,13 @@ export function thread_collection(): string;
 export function thread_rkey(channel_id: string, subject: string): string;
 
 /**
+ * A page landing on somebody: read them now through the crawl's network, record them, and
+ * answer with what was found — `{"kind":"read","record":…}`, `{"kind":"absent"}` or
+ * `{"kind":"unreachable","reason":…}`. Needs the engine, not the discovery loop.
+ */
+export function visit_person(app_key_hex: string, did: string): Promise<string>;
+
+/**
  * Take a comment back, and ask delivery and the directory to run now.
  */
 export function withdraw_comment_command(app_key_hex: string, item_json: string, comment_id: string): Promise<void>;
@@ -1218,6 +1226,7 @@ export interface InitOutput {
     readonly derive_settings_locator_seed: (a: number, b: number) => [number, number];
     readonly derive_snapshot_key: (a: number, b: number) => [number, number];
     readonly directory_collection: () => [number, number];
+    readonly directory_record_from: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly discovery_budget: () => number;
     readonly discovery_frontier: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly discovery_full_cap: () => number;
@@ -1283,7 +1292,6 @@ export interface InitOutput {
     readonly put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly request_collection: () => [number, number];
     readonly settings_command: (a: number, b: number, c: number, d: number) => any;
     readonly settings_pad_size: () => number;
     readonly settings_pointer_prefix: () => [number, number];
@@ -1328,6 +1336,7 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly visit_person: (a: number, b: number, c: number, d: number) => any;
     readonly withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly start: () => void;
