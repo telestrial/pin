@@ -21,6 +21,9 @@ vi.mock('../lib/pkarr', async () =>
 vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
+vi.mock('../lib/visit', async () =>
+  (await import('./fakeModules')).fakeVisitModule(),
+)
 
 import { HomeFeed } from '../components/HomeFeed'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'

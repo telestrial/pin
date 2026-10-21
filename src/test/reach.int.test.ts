@@ -19,11 +19,11 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/visit', async () =>
+  (await import('./fakeModules')).fakeVisitModule(),
+)
 
-import {
-  directory_collection,
-  request_collection,
-} from '../../crates/pin-core/pkg/pin_core.js'
+import { directory_collection } from '../../crates/pin-core/pkg/pin_core.js'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'
 import { makeReach } from '../lib/reach'
 import {
@@ -41,6 +41,16 @@ import {
 const THEM = 'did:dht:them'
 const HELD_FOLLOW = 'did:dht:heldfollow'
 const NETWORK_FOLLOW = 'did:dht:networkfollow'
+
+/** The crawl's record of somebody, as the doc holds it. */
+function heldRecord(didDht: string): {
+  tier: string
+  profile?: { username?: string } | null
+  follows: { didDht: string }[]
+} | null {
+  const bytes = docStore.get(`${directory_collection()}/${didDht}`)
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
+}
 
 /** What the crawl recorded about them, at the tier it still holds them. */
 function hold(
@@ -137,17 +147,18 @@ describe('the reach ladder', () => {
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
   })
 
-  it('asks the crawl to read anyone it had to resolve', async () => {
-    // The one input to the crawl's order that does not come from the graph. A walk that
-    // went to the network is a walk that will go again next session unless something
-    // records that this person was wanted.
+  it('records anyone it had to read', async () => {
+    // A walk that went to the network would go again next session unless what it read
+    // was kept, so the read is recorded as it is made.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
     const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
     await fetch(THEM)
 
     await waitFor(() =>
-      expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(true),
+      expect(heldRecord(THEM)?.follows.map((f) => f.didDht)).toEqual([
+        NETWORK_FOLLOW,
+      ]),
     )
   })
 
@@ -175,11 +186,11 @@ describe('the reach ladder', () => {
     expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
   })
 
-  it('asks for nobody whose record the crawl faded on purpose', async () => {
+  it('records nobody whose record the crawl faded on purpose', async () => {
     // A record fades because the crawl decided this person is past the horizon. A
-    // transitive hop in a walk is not somebody looking at them, so asking would read them
-    // back in full only to fade them again, on every walk, forever. A screen that actually
-    // renders them still asks.
+    // transitive hop in a walk is not somebody looking at them, so recording them would
+    // put them back in full only to fade them again, on every walk, forever. A screen that
+    // actually renders them records them.
     hold(THEM, '', [], 'minimal')
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
@@ -187,39 +198,38 @@ describe('the reach ladder', () => {
     await fetch(THEM)
     await new Promise((r) => setTimeout(r, 10))
 
-    expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(false)
+    expect(heldRecord(THEM)?.tier).toBe('minimal')
   })
 
-  it('asks for nobody it could answer from what is held', async () => {
-    // A request is for somebody who could not be answered. Nominating a held identity
-    // would have the crawl spend its budget re-reading what it already has.
+  it('reads nobody it could answer from what is held', async () => {
+    // A read spends a lookup, and a held identity already answered the walk.
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
+    await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
     const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
     await fetch(THEM)
+    await new Promise((r) => setTimeout(r, 10))
 
-    expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(false)
+    expect(heldRecord(THEM)?.profile?.username).toBe('from-the-index')
   })
 
-  it('asks once however many times the same person is looked at', async () => {
+  it('writes once however many times the same person is looked at', async () => {
     // Every write to this doc is announced to every syncing instance AND a reason to
-    // mirror the whole doc to Sia. A feed re-rendering the same unresolved person must not
-    // cost a write per render — that is the shape of the churn bug of 2026-08-29, which
+    // mirror the whole doc to Sia. A feed re-rendering the same person must not cost a
+    // write per render — that is the shape of the churn bug of 2026-08-29, which
     // re-uploaded an idle account's entire doc every seventeen seconds.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
     const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
     await fetch(THEM)
-    await waitFor(() =>
-      expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(true),
-    )
-    const first = docStore.get(`${request_collection()}/${THEM}`)
+    await waitFor(() => expect(heldRecord(THEM)).not.toBeNull())
+    const first = docStore.get(`${directory_collection()}/${THEM}`)
 
     // A fresh build, so the per-build memo does not answer instead of the doc.
     await makeReach(me.client, FAKE_APP_KEY_HEX).fetch(THEM)
     await new Promise((r) => setTimeout(r, 10))
 
-    expect(docStore.get(`${request_collection()}/${THEM}`)).toBe(first)
+    expect(docStore.get(`${directory_collection()}/${THEM}`)).toBe(first)
   })
 
   it('walks on from an identity it can reach on neither rung', async () => {

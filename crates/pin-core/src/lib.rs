@@ -1082,6 +1082,37 @@ pub async fn start_engagement_loop(
     Ok(())
 }
 
+/// A page landing on somebody: read them now through the crawl's network, record them, and
+/// answer with what was found — `{"kind":"read","record":…}`, `{"kind":"absent"}` or
+/// `{"kind":"unreachable","reason":…}`. Needs the engine, not the discovery loop.
+#[wasm_bindgen]
+pub async fn visit_person(app_key_hex: String, did: String) -> Result<String, JsValue> {
+    let eng = engine()?;
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let own_did = format!(
+        "did:dht:{}",
+        pin_pkarr::public_key_from_seed(&pin_derive::did_dht_seed(&app_key))
+            .map_err(|e| JsValue::from_str(&e))?
+    );
+    let ctx = pin_curator::DiscoverContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
+            endpoint: eng.readers.anyone.clone(),
+            doc: eng.doc.clone(),
+            blobs: (*eng.blobs).clone(),
+            author_id: eng.author_id,
+        }),
+        app_key,
+        asks: eng.asks.clone(),
+    };
+    let now: String = js_sys::Date::new_0().to_iso_string().into();
+    let visit = pin_curator::visit_person(&ctx, &own_did, &did, &now).await;
+    serde_json::to_string(&visit).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+}
+
 /// Start the discovery loop in this tab — go and read some of the identities this one
 /// knows about and has never looked at.
 ///
@@ -2407,6 +2438,25 @@ pub fn pkarr_rejoin_txt(records_json: &str, prefix: &str) -> Result<String, JsVa
     let records: Vec<pin_pkarr::TxtRecord> = serde_json::from_str(records_json)
         .map_err(|e| JsValue::from_str(&format!("decode records: {e}")))?;
     Ok(pin_pkarr::rejoin_txt(&records, prefix))
+}
+
+/// The record a visit makes of somebody from their packet and the directory blob it names,
+/// as JSON, or `undefined` when the packet names no directory. For the integration tier's
+/// fake visit, which does the reading and leaves the rule to Rust.
+#[wasm_bindgen]
+pub fn directory_record_from(
+    records_json: &str,
+    blob_json: &str,
+    now_iso: &str,
+) -> Result<Option<String>, JsValue> {
+    let records: Vec<pin_pkarr::TxtRecord> = serde_json::from_str(records_json)
+        .map_err(|e| JsValue::from_str(&format!("decode records: {e}")))?;
+    let blob: serde_json::Value = serde_json::from_str(blob_json)
+        .map_err(|e| JsValue::from_str(&format!("decode directory: {e}")))?;
+    pin_curator::directory_record(&records, &blob, now_iso)
+        .map(|record| serde_json::to_string(&record))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 
 /// The collection this identity's own endorsements live in.

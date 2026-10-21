@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
-import { readDirectory, request } from '../directories'
-import { resolveIdentityDoc } from '../identityDoc'
+import { readDirectory } from '../directories'
+import { visitPerson } from '../visit'
 
 // What a did:dht's identity-doc says about them, as anything rendering a person needs it.
 // A subset of the profile record rather than the record itself, so a caller can't come to
@@ -65,8 +65,7 @@ async function fromIndex(
 // crawl's copy can lag a rename by a crawl cadence, which is the ladder's ordinary trade —
 // it wrote what it read from the same place this fallback reads.
 function resolve(
-  client: unknown,
-  appKeyHex: string | null,
+  appKeyHex: string,
   didDht: string,
 ): Promise<IdentityProfile | null> {
   const cached = cache.get(didDht)
@@ -74,21 +73,16 @@ function resolve(
   const existing = inFlight.get(didDht)
   if (existing) return existing
   const p = (async () => {
-    if (appKeyHex) {
-      const held = await fromIndex(appKeyHex, didDht).catch(() => undefined)
-      if (held !== undefined) return held
-    }
-    // Nothing held that can name them, so this row is paying a DHT lookup and a download
-    // to put a name on somebody. Asking for them is what makes the next session a doc
-    // read — and for a faded record it is the only thing that ever brings the profile
-    // back, since the crawl reads a held identity again only when somebody asks.
-    if (appKeyHex) void request(appKeyHex, didDht)
-    const doc = await resolveIdentityDoc(
-      // biome-ignore lint/suspicious/noExplicitAny: client typed loosely to keep the hook off the SDK import
-      client as any,
-      didDht,
-    )
-    return doc?.profile ? displayable(doc.profile) : null
+    const held = await fromIndex(appKeyHex, didDht).catch(() => undefined)
+    if (held !== undefined) return held
+    // Nothing held that can name them, so the Curator reads them — and records them, which
+    // makes the next session a doc read, and is the only thing that ever brings a faded
+    // record's profile back.
+    const visit = await visitPerson(appKeyHex, didDht)
+    if (visit.kind === 'unreachable') throw new Error(visit.reason)
+    return visit.kind === 'read' && visit.record.profile
+      ? displayable(visit.record.profile)
+      : null
   })()
     .then((profile) => {
       cache.set(didDht, profile)
@@ -107,8 +101,8 @@ function resolve(
 export function identityProfile(
   didDht: string,
 ): Promise<IdentityProfile | null> {
-  const { client, storedKeyHex } = useAuthStore.getState()
-  return resolve(client, storedKeyHex, didDht)
+  const { storedKeyHex } = useAuthStore.getState()
+  return storedKeyHex ? resolve(storedKeyHex, didDht) : Promise.resolve(null)
 }
 
 /** Everything a row needs to render a person, or null until it resolves.
@@ -126,14 +120,14 @@ export function useIdentityProfile(didDht: string): IdentityProfile | null {
   )
 
   useEffect(() => {
-    if (!didDht || !client || isSelf) return
+    if (!didDht || !client || !storedKeyHex || isSelf) return
     const cached = cache.get(didDht)
     if (cached !== undefined) {
       setProfile(cached)
       return
     }
     let cancelled = false
-    resolve(client, storedKeyHex, didDht).then((p) => {
+    resolve(storedKeyHex, didDht).then((p) => {
       if (!cancelled) setProfile(p)
     })
     return () => {
@@ -168,14 +162,14 @@ export function useIdentityName(didDht: string): string {
   )
 
   useEffect(() => {
-    if (!didDht || !client || isSelf) return
+    if (!didDht || !client || !storedKeyHex || isSelf) return
     const cached = cache.get(didDht)
     if (cached !== undefined) {
       setUsername(cached?.username ?? null)
       return
     }
     let cancelled = false
-    resolve(client, storedKeyHex, didDht).then((p) => {
+    resolve(storedKeyHex, didDht).then((p) => {
       if (!cancelled) setUsername(p?.username ?? null)
     })
     return () => {

@@ -32,6 +32,8 @@ import {
   decrypt_for_channel,
   derive_did_dht_seed,
   derive_published_key,
+  directory_collection,
+  directory_record_from,
   encrypt_for_channel,
   endorse_collection,
   gesture_record,
@@ -527,6 +529,73 @@ export function fakePkarrModule() {
       return { did: `did:dht:${publicKey}`, publicKey }
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// lib/visit replacement
+// ---------------------------------------------------------------------------
+
+// A page landing on somebody. The reading is faked — the fake world's packets and objects
+// stand in for the DHT and Sia — and the rule is Rust's: `directory_record_from` makes the
+// record exactly as `pin_curator::visit_person` does. What is mirrored here is only the
+// glue around it, as `visit_person` has it: this identity is never read, nobody answering
+// is unreachable, a packet naming no directory is absent, a blob that will not download is
+// unreachable, and an unchanged record is not written again.
+export function fakeVisitModule() {
+  return {
+    visitPerson: async (appKeyHex: string, did: string) => {
+      await ensureWasm()
+      const own = `did:dht:${pkarr_public_key(
+        derive_did_dht_seed(hexToBytes(appKeyHex)),
+      )}`
+      if (did === own) {
+        return {
+          kind: 'unreachable',
+          reason: 'this identity is not read over the network',
+        }
+      }
+      const key = keyOf(did)
+      if (fakeUnansweredKeys.has(key)) {
+        return { kind: 'unreachable', reason: `${did}: nobody answered` }
+      }
+      const world = getCurrentWorld()
+      const txt = JSON.stringify(world.pkarr.get(key) ?? [])
+      const url = pkarr_rejoin_txt(txt, '_dir')
+      if (!url) return { kind: 'absent' }
+      const id = fakeObjectID(url)
+      const object = id ? world.objects.get(id) : undefined
+      if (!object) {
+        return { kind: 'unreachable', reason: `${did}: directory: not found` }
+      }
+      const made = directory_record_from(
+        txt,
+        new TextDecoder().decode(object.bytes),
+        new Date().toISOString(),
+      )
+      if (!made) return { kind: 'absent' }
+      const record = JSON.parse(made)
+      const rkey = `${directory_collection()}/${did}`
+      const held = fakeDocStore.get(rkey)
+      const substance = (r: Record<string, unknown>) =>
+        JSON.stringify({ ...r, seenAt: '' })
+      if (
+        !held ||
+        substance(JSON.parse(new TextDecoder().decode(held))) !==
+          substance(record)
+      ) {
+        await fakeDocsModule().putRecord(
+          directory_collection(),
+          did,
+          new TextEncoder().encode(made),
+        )
+      }
+      return { kind: 'read', record }
+    },
+  }
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  return new Uint8Array((hex.match(/../g) ?? []).map((b) => parseInt(b, 16)))
 }
 
 // ---------------------------------------------------------------------------

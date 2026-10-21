@@ -62,6 +62,8 @@ if (import.meta.env.DEV || inTauri()) {
       get: (collection: string, rkey: string) => Promise<string | null>
       activity: (hex: string, offset: number, limit: number) => Promise<string>
       markShown: (hex: string, itemsJson: string) => Promise<number>
+      visit: (hex: string, did: string) => Promise<string>
+      freshDid: () => Promise<string>
       moderation: (hex: string) => Promise<string>
       moderate: (
         hex: string,
@@ -967,6 +969,19 @@ if (import.meta.env.DEV || inTauri()) {
           hex,
           JSON.parse(itemsJson),
         ),
+      // A profile visit, through the seam the page reads somebody by.
+      visit: async (hex, did) =>
+        JSON.stringify(
+          await (await import('./lib/visit')).visitPerson(hex, did),
+        ),
+      // A did nobody can have published under: a random seed's key.
+      freshDid: async () => {
+        const seed = crypto.getRandomValues(new Uint8Array(32))
+        const { publicKey } = await (
+          await import('./lib/pkarr')
+        ).identityFromSeed(seed)
+        return `did:dht:${publicKey}`
+      },
       // Mutes and blocks, through the seam the app uses.
       moderation: async (hex) =>
         JSON.stringify(

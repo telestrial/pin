@@ -28,9 +28,11 @@ vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
 
-const resolveIdentityDoc = vi.fn()
-vi.mock('../lib/identityDoc', () => ({
-  resolveIdentityDoc: (...args: unknown[]) => resolveIdentityDoc(...args),
+// The Curator's read of somebody a page lands on, which records them too (that half is
+// pinned in Rust, `a_visit_reads_and_records_and_tells_absent_from_unreachable`).
+const visitPerson = vi.fn()
+vi.mock('../lib/visit', () => ({
+  visitPerson: (...args: unknown[]) => visitPerson(...args),
 }))
 
 import {
@@ -197,6 +199,13 @@ function hold(
  *  Deliberately missing `handleFollows`: the resolve casts raw JSON from somebody else's
  *  blob, so a field they do not carry arrives undefined. A fixture that filled in every
  *  field would hide exactly that. */
+/** A visit that read somebody's directory. */
+function read(record: unknown) {
+  return { kind: 'read', record }
+}
+
+const ABSENT = { kind: 'absent' }
+
 function published(displayName: string) {
   return {
     profile: { username: displayName, displayName },
@@ -261,8 +270,8 @@ describe('integration: your own directory comes from local state', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    resolveIdentityDoc.mockReset()
-    resolveIdentityDoc.mockResolvedValue(null)
+    visitPerson.mockReset()
+    visitPerson.mockResolvedValue(ABSENT)
   })
 
   it('renders your channels without resolving anything', async () => {
@@ -277,7 +286,7 @@ describe('integration: your own directory comes from local state', () => {
     // The description proves it came out of the MANIFEST rather than off the settings
     // entry, which carries a name and nothing else.
     expect(screen.getByText('from the doc')).toBeInTheDocument()
-    expect(resolveIdentityDoc).not.toHaveBeenCalled()
+    expect(visitPerson).not.toHaveBeenCalled()
   })
 
   it('shows only what the directory would advertise', async () => {
@@ -461,8 +470,8 @@ describe('integration: your own directory comes from local state', () => {
     // makes the assertion about ORDER rather than about the eventual answer.
     signedInWith([owned()])
     hold(THEM, 'from-the-index')
-    let answer: (doc: unknown) => void = () => {}
-    resolveIdentityDoc.mockReturnValue(
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve
       }),
@@ -473,7 +482,7 @@ describe('integration: your own directory comes from local state', () => {
     await waitFor(() =>
       expect(screen.getByText('from-the-index')).toBeInTheDocument(),
     )
-    answer(published('from-the-network'))
+    answer(read(published('from-the-network')))
   })
 
   it('goes out and looks even when the index answered', async () => {
@@ -481,14 +490,14 @@ describe('integration: your own directory comes from local state', () => {
     // rename or a new channel reaches this page only if it asks.
     signedInWith([owned()])
     hold(THEM, 'from-the-index')
-    resolveIdentityDoc.mockResolvedValue(published('from-the-network'))
+    visitPerson.mockResolvedValue(read(published('from-the-network')))
 
     render(directory(THEM))
 
     await waitFor(() =>
       expect(screen.getByText('from-the-network')).toBeInTheDocument(),
     )
-    expect(resolveIdentityDoc).toHaveBeenCalled()
+    expect(visitPerson).toHaveBeenCalled()
   })
 
   it('keeps a rendered page when the revalidation cannot answer', async () => {
@@ -497,11 +506,11 @@ describe('integration: your own directory comes from local state', () => {
     // converted into a decision — the shape this codebase has paid for three times.
     signedInWith([owned()])
     hold(THEM, 'from-the-index')
-    resolveIdentityDoc.mockResolvedValue(null)
+    visitPerson.mockResolvedValue(ABSENT)
 
     render(directory(THEM))
 
-    await waitFor(() => expect(resolveIdentityDoc).toHaveBeenCalled())
+    await waitFor(() => expect(visitPerson).toHaveBeenCalled())
     expect(screen.getByText('from-the-index')).toBeInTheDocument()
     expect(screen.queryByText(/doesn't resolve/)).toBeNull()
   })
@@ -511,11 +520,14 @@ describe('integration: your own directory comes from local state', () => {
     // null: a page the index rendered is not replaced by an error.
     signedInWith([owned()])
     hold(THEM, 'from-the-index')
-    resolveIdentityDoc.mockRejectedValue(new Error('nobody answered'))
+    visitPerson.mockResolvedValue({
+      kind: 'unreachable',
+      reason: 'nobody answered',
+    })
 
     render(directory(THEM))
 
-    await waitFor(() => expect(resolveIdentityDoc).toHaveBeenCalled())
+    await waitFor(() => expect(visitPerson).toHaveBeenCalled())
     expect(screen.getByText('from-the-index')).toBeInTheDocument()
     expect(screen.queryByText(/Failed to load/)).toBeNull()
   })
@@ -524,7 +536,7 @@ describe('integration: your own directory comes from local state', () => {
     // The other direction, and the reason the one above is a guard rather than a blanket
     // refusal to ever say not-found: with nothing rendered there is no page to protect.
     signedInWith([owned()])
-    resolveIdentityDoc.mockResolvedValue(null)
+    visitPerson.mockResolvedValue(ABSENT)
 
     render(directory(THEM))
 
@@ -533,34 +545,20 @@ describe('integration: your own directory comes from local state', () => {
     )
   })
 
-  it('asks the crawl for somebody the index could not render', async () => {
+  it('reads somebody the index could not render, and files no request for them', async () => {
     // A faded record dropped its profile and channels to make room, so rendering from one
-    // would show a person with no name and no work. That is a miss, and a miss is what a
-    // request is for.
+    // would show a person with no name and no work. The visit reads and records them in
+    // one go, so nothing is left for the crawl to read again on its next pass.
     signedInWith([owned()])
     hold(THEM, '', 'reduced')
-    resolveIdentityDoc.mockResolvedValue(published('from-the-network'))
-
-    render(directory(THEM))
-
-    await waitFor(() =>
-      expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(true),
-    )
-  })
-
-  it('asks for nobody it could render from the index', async () => {
-    // A page that rendered from a full record is holding the fresh answer already, and
-    // the crawl keeps a full record current on its own rotation. Asking on every landing
-    // would spend the refresh budget on people whose answer is already on screen.
-    signedInWith([owned()])
-    hold(THEM, 'from-the-index')
-    resolveIdentityDoc.mockResolvedValue(published('from-the-network'))
+    visitPerson.mockResolvedValue(read(published('from-the-network')))
 
     render(directory(THEM))
 
     await waitFor(() =>
       expect(screen.getByText('from-the-network')).toBeInTheDocument(),
     )
+    expect(visitPerson).toHaveBeenCalledWith(expect.any(String), THEM)
     expect(docStore.has(`${request_collection()}/${THEM}`)).toBe(false)
   })
 
@@ -570,12 +568,14 @@ describe('integration: your own directory comes from local state', () => {
     // report only half of what somebody follows — which is what it did, since the people
     // half was published from the day it shipped and displayed nowhere.
     signedInWith([owned()])
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [],
-      follows: [{ didDht: 'did:dht:x', channelID: 'c1', name: 'A channel' }],
-      handleFollows: ['did:dht:y', 'did:dht:z'],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [],
+        follows: [{ didDht: 'did:dht:x', channelID: 'c1', name: 'A channel' }],
+        handleFollows: ['did:dht:y', 'did:dht:z'],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -585,14 +585,16 @@ describe('integration: your own directory comes from local state', () => {
   })
 
   it('renders a profile whose blob carries no follow fields at all', async () => {
-    // `resolveIdentityDoc` casts raw JSON, so every list field is whatever the blob holds.
-    // Somebody who follows nobody is the ordinary case, and mapping over undefined would
+    // The page casts what the Curator answers, so a list field the record lacks is
+    // undefined here. Somebody who follows nobody is the ordinary case, and mapping over undefined would
     // take the whole page down rather than showing a person with no follows.
     signedInWith([owned()])
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -618,11 +620,13 @@ describe('integration: your own directory comes from local state', () => {
     // The other half. The strip renders for a stranger only when they have channels, so a
     // profile with neither is a header and nothing under it.
     signedInWith([owned()])
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -637,7 +641,7 @@ describe('integration: your own directory comes from local state', () => {
     render(directory('did:dht:someoneelse'))
 
     await waitFor(() => {
-      expect(resolveIdentityDoc).toHaveBeenCalled()
+      expect(visitPerson).toHaveBeenCalled()
     })
     // And it does not quietly show them YOUR channels.
     expect(screen.queryByText('A channel')).toBeNull()
@@ -648,8 +652,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    resolveIdentityDoc.mockReset()
-    resolveIdentityDoc.mockResolvedValue(null)
+    visitPerson.mockReset()
+    visitPerson.mockResolvedValue(ABSENT)
   })
 
   it('resolves a channel it holds nothing cached for', async () => {
@@ -662,11 +666,13 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Resolved channel')),
     )
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [{ channelID: 'theirs', key: KEY, name: 'Resolved channel' }],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Resolved channel' }],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -684,8 +690,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     hold(THEM, 'them', 'full', [
       { channelID: 'theirs', key: KEY, name: 'Their channel' },
     ])
-    let answer: (doc: unknown) => void = () => {}
-    resolveIdentityDoc.mockReturnValue(
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve
       }),
@@ -713,8 +719,8 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Only from the network')),
     )
-    let answer: (doc: unknown) => void = () => {}
-    resolveIdentityDoc.mockReturnValue(
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve
       }),
@@ -725,11 +731,13 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     await waitFor(() => expect(screen.getByText('them')).toBeInTheDocument())
     expect(screen.queryByText('Only from the network')).toBeNull()
 
-    answer({
-      profile: { username: 'them', displayName: 'them' },
-      channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
-      follows: [],
-    })
+    answer(
+      read({
+        profile: { username: 'them', displayName: 'them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
+        follows: [],
+      }),
+    )
     await waitFor(() =>
       expect(screen.getByText('Only from the network')).toBeInTheDocument(),
     )
@@ -748,11 +756,13 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Current name')),
     )
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -773,11 +783,13 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // into a decision.
     signedInWith([owned()])
     await inTheCache('theirs', 'From the cache')
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Their channel' }],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -788,7 +800,7 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // nothing else — so this could not have come from the channel list alone.
     expect(screen.getByText('from the doc')).toBeInTheDocument()
     // Held PAST the re-read rather than only up to it.
-    await waitFor(() => expect(resolveIdentityDoc).toHaveBeenCalled())
+    await waitFor(() => expect(visitPerson).toHaveBeenCalled())
     expect(screen.getByText('From the cache')).toBeInTheDocument()
   })
 
@@ -803,11 +815,13 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
       channelKeyFromBase64(KEY),
       JSON.stringify(manifest('Resolved channel')),
     )
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [{ channelID: 'theirs', key: KEY, name: 'Resolved channel' }],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Resolved channel' }],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -822,8 +836,8 @@ describe('integration: a profile is a feed of what its channels published', () =
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    resolveIdentityDoc.mockReset()
-    resolveIdentityDoc.mockResolvedValue(null)
+    visitPerson.mockReset()
+    visitPerson.mockResolvedValue(ABSENT)
   })
 
   it('merges your own included channels into one list', async () => {
@@ -906,19 +920,21 @@ describe('integration: a profile is a feed of what its channels published', () =
         ]),
       ),
     )
-    resolveIdentityDoc.mockResolvedValue({
-      profile: { username: 'them', displayName: 'Them' },
-      channels: [
-        { channelID: 'shown', key: KEY, name: 'Shown' },
-        {
-          channelID: 'hidden',
-          key: KEY2,
-          name: 'Hidden',
-          showOnProfile: false,
-        },
-      ],
-      follows: [],
-    })
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [
+          { channelID: 'shown', key: KEY, name: 'Shown' },
+          {
+            channelID: 'hidden',
+            key: KEY2,
+            name: 'Hidden',
+            showOnProfile: false,
+          },
+        ],
+        follows: [],
+      }),
+    )
 
     render(directory(THEM))
 
@@ -940,8 +956,8 @@ describe('integration: a profile is a feed of what its channels published', () =
     hold(THEM, 'them', 'full', [
       { channelID: 'hidden', key: KEY, name: 'Hidden', showOnProfile: false },
     ])
-    let answer: (doc: unknown) => void = () => {}
-    resolveIdentityDoc.mockReturnValue(
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve
       }),

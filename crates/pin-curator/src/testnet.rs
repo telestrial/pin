@@ -4963,6 +4963,51 @@ mod visibility {
         assert!(owner.held(member).await.is_some(), "the member was read");
     }
 
+    /// A visit reads a person now and records them, and tells a directory that is not
+    /// there from one nobody could be asked for — recording only what it read.
+    #[tokio::test]
+    async fn a_visit_reads_and_records_and_tells_absent_from_unreachable() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let ctx = me.discover_ctx();
+        let at = "2026-10-21T00:00:00.000Z";
+
+        world.publish("did:dht:there", "sia://there-dir", directory("there", &[]));
+        let visit = crate::visit_person(&ctx, &me.did, "did:dht:there", at).await;
+        let crate::Visit::Read { record } = visit else {
+            panic!("read: {visit:?}");
+        };
+        assert_eq!(record.profile.unwrap()["username"], "there");
+        assert!(me.held("did:dht:there").await.is_some(), "and recorded");
+
+        // Nobody published under this key, and the network said so.
+        assert_eq!(
+            crate::visit_person(&ctx, &me.did, "did:dht:empty", at).await,
+            crate::Visit::Absent
+        );
+
+        world.publish(
+            "did:dht:asleep",
+            "sia://asleep-dir",
+            directory("asleep", &[]),
+        );
+        world.make_unreachable("did:dht:asleep");
+        assert!(matches!(
+            crate::visit_person(&ctx, &me.did, "did:dht:asleep", at).await,
+            crate::Visit::Unreachable { .. }
+        ));
+        assert!(me.held("did:dht:empty").await.is_none());
+        assert!(me.held("did:dht:asleep").await.is_none());
+
+        // Published, so only the guard stands between this identity and its own record.
+        world.publish(&me.did, "sia://me-dir", directory("me", &[]));
+        assert!(matches!(
+            crate::visit_person(&ctx, &me.did, &me.did, at).await,
+            crate::Visit::Unreachable { .. }
+        ));
+        assert!(me.held(&me.did).await.is_none(), "never recorded");
+    }
+
     /// Somebody seated in an own channel is read as they are seated, beside the discovery
     /// loop and not by a pass of it.
     #[tokio::test]

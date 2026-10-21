@@ -22,12 +22,12 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/visit', async () =>
+  (await import('./fakeModules')).fakeVisitModule(),
+)
 
 import { cleanup } from '@testing-library/react'
-import {
-  directory_collection,
-  request_collection,
-} from '../../crates/pin-core/pkg/pin_core.js'
+import { directory_collection } from '../../crates/pin-core/pkg/pin_core.js'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'
 import {
   identityProfile,
@@ -53,6 +53,14 @@ function Person({ didDht }: { didDht: string }) {
       <span data-testid="avatar">{profile?.avatarURL ?? 'none'}</span>
     </div>
   )
+}
+
+/** The crawl's record of somebody, as the doc holds it. */
+function heldRecord(
+  didDht: string,
+): { tier: string; profile?: { username?: string } | null } | null {
+  const bytes = docStore.get(`${directory_collection()}/${didDht}`)
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
 }
 
 function hold(
@@ -146,33 +154,34 @@ describe('rendering a person', () => {
     )
   })
 
-  it('asks the crawl to read a faded record again', async () => {
-    // The other half, and the one that outlives the session: a request is the only thing
-    // that brings a faded profile back, since the refresh rotation re-reads the full tier
-    // and a faded record is by definition outside it.
+  it('records a faded person back in full once read', async () => {
+    // The other half, and the one that outlives the session: reading them is the only
+    // thing that brings a faded profile back, since the refresh rotation re-reads the full
+    // tier and a faded record is by definition outside it.
     const them = 'did:dht:fadedandwanted'
     hold(them, '', '', 'minimal')
     await publish(them, 'from-the-network', 'sia://network-avatar')
 
     render(<Person didDht={them} />)
 
-    await waitFor(() =>
-      expect(docStore.has(`${request_collection()}/${them}`)).toBe(true),
-    )
+    await waitFor(() => expect(heldRecord(them)?.tier).toBe('full'))
+    expect(heldRecord(them)?.profile?.username).toBe('from-the-network')
   })
 
-  it('asks for nobody it could name from a full record', async () => {
-    // A request spends the crawl's budget. A record that still carries its profile
-    // answered the question, so asking again would re-read what is already held.
+  it('reads nobody it could name from a full record', async () => {
+    // A read spends a lookup. A record that still carries its profile answered the
+    // question, so reading again would fetch what is already held.
     const them = 'did:dht:heldandquiet'
     hold(them, 'from-the-index', 'sia://held-avatar')
+    await publish(them, 'from-the-network', 'sia://network-avatar')
 
     render(<Person didDht={them} />)
 
     await waitFor(() =>
       expect(screen.getByTestId('name')).toHaveTextContent('from-the-index'),
     )
-    expect(docStore.has(`${request_collection()}/${them}`)).toBe(false)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(heldRecord(them)?.profile?.username).toBe('from-the-index')
   })
 
   it('renders your own name from local state, never from either rung', async () => {

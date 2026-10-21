@@ -1,8 +1,9 @@
 import type { DirectoryDoc } from '../core/identityDoc'
 import type { ReachFetcher } from '../core/network'
 import type { SiaClient } from '../core/siaClient'
-import { readDirectory, request } from './directories'
+import { readDirectory } from './directories'
 import { resolveIdentityDoc } from './identityDoc'
+import { visitPerson } from './visit'
 
 // The two fields a reach walk reads out of somebody's directory: who they point at. Narrow
 // on purpose, because it is the shape BOTH backings have to produce — a record the crawl holds and a document resolved over the
@@ -32,7 +33,9 @@ export function makeReach(
 } {
   const memo = new Map<string, Promise<ReachView | null>>()
 
-  const fromDoc = (d: DirectoryDoc): ReachView => ({
+  const fromDoc = (
+    d: Pick<DirectoryDoc, 'follows' | 'handleFollows'>,
+  ): ReachView => ({
     follows: d.follows,
     handleFollows: d.handleFollows,
   })
@@ -53,13 +56,20 @@ export function makeReach(
               handleFollows: held.handleFollows,
             }
           }
-          // Nothing asked for a faded one. A record fades because the crawl decided this
-          // person is past the horizon, and a transitive hop in a walk is not somebody
-          // looking at them — asking would read them back in full only to fade them again,
-          // for every walk, forever. A screen that actually renders them still asks.
-          if (!held) void request(appKeyHex, didDht)
+          if (!held) {
+            // Never read, so the Curator reads them and records what it read: the walk
+            // pays the lookup once, and every later walk is a doc read.
+            const visit = await visitPerson(appKeyHex, didDht).catch(() => null)
+            return visit?.kind === 'read' ? fromDoc(visit.record) : null
+          }
+          // A faded one is read without being recorded. A record fades because the crawl
+          // decided this person is past the horizon, and a transitive hop in a walk is not
+          // somebody looking at them — recording them in full would only fade them again,
+          // for every walk, forever. A screen that actually renders them records them.
         }
-        // The index could not answer, so this walk is paying a DHT lookup and a download.
+        // Read over the network directly, recording nothing: a faded hop, or anyone at
+        // all without an AppKey — there is no Curator to read with then, which is the
+        // socialGraph harness.
         const resolved = await resolveIdentityDoc(client, didDht).catch(
           () => null,
         )

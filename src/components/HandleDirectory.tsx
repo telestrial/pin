@@ -18,14 +18,14 @@ import {
   resolveChannelProfile,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
-import { readDirectory, request } from '../lib/directories'
+import { readDirectory } from '../lib/directories'
 import { formatBytes } from '../lib/format'
 import {
   usePersonFollowerCount,
   usePersonFollowers,
 } from '../lib/hooks/useFollowers'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
-import { resolveIdentityDoc } from '../lib/identityDoc'
+import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 import { ChannelHeroCard } from './channel/ChannelHeroCard'
@@ -318,8 +318,8 @@ export function HandleDirectory({
         if (!cancelled) setState({ kind: 'not-found' })
         return
       }
-      const client = useAuthStore.getState().client
-      if (!client) {
+      const { storedKeyHex } = useAuthStore.getState()
+      if (!storedKeyHex) {
         if (!cancelled) setState({ kind: 'not-found' })
         return
       }
@@ -348,10 +348,7 @@ export function HandleDirectory({
       // Only a FULL record. A faded one dropped its profile to make room, so rendering
       // from one would show a person with no name — the pair `tier` is recorded to tell
       // apart, since the empty fields cannot.
-      const { storedKeyHex } = useAuthStore.getState()
-      const held = storedKeyHex
-        ? await readDirectory(storedKeyHex, handle)
-        : null
+      const held = await readDirectory(storedKeyHex, handle)
       const indexed = held?.tier === 'full' ? held : null
       if (indexed && !cancelled) {
         // The profile and the follow edges, which the record carries whole — and the cards
@@ -378,24 +375,25 @@ export function HandleDirectory({
           handleFollows: indexed.handleFollows ?? [],
           followersTally: indexed.followers ?? null,
         })
-      } else if (storedKeyHex) {
-        // The index could not answer, so this landing is paying the lookup. Asking is what
-        // makes the next one a doc read — and it is asked only here, because a page that
-        // DID render from the index is holding the fresh answer already, and the crawl
-        // keeps a full record current on its own rotation.
-        void request(storedKeyHex, handle)
       }
 
       // Rung two, and it runs even when the index answered — this is what landing means.
       // The index is only ever as fresh as the crawl's last pass, so a rename, a new
       // channel or a channel withdrawn shows up on this page only if it goes and looks.
-      const doc = await resolveIdentityDoc(client, handle).catch((err) => {
+      // The Curator reads and records in one go, so the next landing is a doc read.
+      const visit = await visitPerson(storedKeyHex, handle).catch(
+        (err): Visit => ({
+          kind: 'unreachable',
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      if (visit.kind === 'unreachable') {
         // A re-read that reached nobody leaves a page the index rendered standing, for
         // the reason an absence below does.
-        if (indexed) return undefined
-        throw err
-      })
-      if (doc === undefined) return
+        if (indexed) return
+        throw new Error(visit.reason)
+      }
+      const doc = visit.kind === 'read' ? visit.record : null
       if (!doc) {
         // Never over a page that already rendered. A resolve that did not answer says
         // nothing about whether this identity exists, and turning that into "not found"
@@ -412,10 +410,8 @@ export function HandleDirectory({
           did: handle,
           profile: doc.profile,
           ownChannels: cached,
-          // Defaulted because `resolveIdentityDoc` casts raw JSON: this is somebody
-          // ELSE's document, and a blob without these fields is a real answer — an
-          // identity that follows nobody, or one published before the field existed.
-          // The Rust parse is tolerant field by field for the same reason.
+          // Defaulted for an identity that follows nobody, or one published before the
+          // field existed; the Rust parse is tolerant field by field for the same reason.
           follows: doc.follows ?? [],
           handleFollows: doc.handleFollows ?? [],
           followersTally: doc.followers ?? null,
@@ -429,10 +425,8 @@ export function HandleDirectory({
           did: handle,
           profile: doc.profile,
           ownChannels,
-          // Defaulted because `resolveIdentityDoc` casts raw JSON: this is somebody
-          // ELSE's document, and a blob without these fields is a real answer — an
-          // identity that follows nobody, or one published before the field existed.
-          // The Rust parse is tolerant field by field for the same reason.
+          // Defaulted for an identity that follows nobody, or one published before the
+          // field existed; the Rust parse is tolerant field by field for the same reason.
           follows: doc.follows ?? [],
           handleFollows: doc.handleFollows ?? [],
           followersTally: doc.followers ?? null,

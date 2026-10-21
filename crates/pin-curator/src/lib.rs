@@ -107,9 +107,9 @@ pub use channeldoc::{
 pub use channelsync::{run_channel_sync_loop, ChannelSyncContext, ChannelSyncOutcome};
 pub use deliver::{deliver_once, run_deliver_loop, DeliverContext, DeliverOutcome};
 pub use discover::{
-    discover_once, edges_of, frontier, run_discover_loop, Candidate, DirectoryRecord,
-    DirectoryTier, DiscoverContext, DiscoverOutcome, MAX_FULL, MAX_RESOLVES_PER_PASS,
-    REFRESH_PER_PASS,
+    directory_record, discover_once, edges_of, frontier, run_discover_loop, visit_person,
+    Candidate, DirectoryRecord, DirectoryTier, DiscoverContext, DiscoverOutcome, Visit, MAX_FULL,
+    MAX_RESOLVES_PER_PASS, REFRESH_PER_PASS,
 };
 pub use engagement::{
     engagement_once, run_engagement_loop, take_knocks, EngagementContext, EngagementOutcome,

@@ -181,6 +181,7 @@ pub fn run() {
             channel::channel_audit_followers,
             curator::curator_activity_page,
             curator::curator_mention_candidates,
+            curator::curator_visit_person,
             curator::curator_activity_mark_shown,
             curator::curator_moderation_read,
             curator::curator_moderation_set,

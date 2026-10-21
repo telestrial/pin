@@ -960,11 +960,63 @@ pub(crate) async fn read_new<N: crate::net::Network>(
     candidate: &Candidate,
     now_iso: &str,
 ) -> Option<DirectoryRecord> {
-    let resolved = resolve_directory(&ctx.net, &candidate.did).await.ok()?;
-    let blob = download_directory_blob(&ctx.net, &candidate.did, &resolved.url)
-        .await
-        .ok()?;
-    let fresh = parse_directory(&blob, &resolved.txt, &resolved.url, now_iso);
+    let Visit::Read { record } = read_person(ctx, &candidate.did, now_iso).await else {
+        return None;
+    };
+    // After the record, never before: a request cleared on a pass that then failed to
+    // write is a person left unresolved with nothing left saying they were asked for.
+    if candidate.requested {
+        clear_request(ctx, &candidate.did).await;
+    }
+    Some(record)
+}
+
+/// The record a packet and the directory blob it names make, or `None` when the packet
+/// names no directory. The rule a visit applies to what it read, exported so the
+/// integration tier's fake visit applies it too rather than a copy of it.
+pub fn directory_record(
+    txt: &[pin_pkarr::TxtRecord],
+    blob: &serde_json::Value,
+    now_iso: &str,
+) -> Option<DirectoryRecord> {
+    let url = pin_pkarr::rejoin_txt(txt, crate::identity::DIR_PREFIX);
+    (!url.is_empty()).then(|| parse_directory(blob, txt, &url, now_iso))
+}
+
+/// What reading one person found.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Visit {
+    /// Their directory, as recorded.
+    Read { record: DirectoryRecord },
+    /// Somebody answered and they publish no directory.
+    Absent,
+    /// Nobody answered, or their directory would not download. Says nothing about them.
+    Unreachable { reason: String },
+}
+
+/// Read one person and record what came back: the crawl's read, shared by its passes and by
+/// a visit, so `directory/<did>` has one writer however the read was asked for.
+async fn read_person<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    did: &str,
+    now_iso: &str,
+) -> Visit {
+    let txt = match ctx.net.resolve(did).await {
+        Ok(txt) => txt,
+        Err(reason) => return Visit::Unreachable { reason },
+    };
+    let url = pin_pkarr::rejoin_txt(&txt, crate::identity::DIR_PREFIX);
+    if url.is_empty() {
+        return Visit::Absent;
+    }
+    let blob = match download_directory_blob(&ctx.net, did, &url).await {
+        Ok(blob) => blob,
+        Err(reason) => return Visit::Unreachable { reason },
+    };
+    let Some(fresh) = directory_record(&txt, &blob, now_iso) else {
+        return Visit::Absent;
+    };
     // An invitation to us among this identity's boxes is recorded as we pass: a stranger
     // who invited us is read here or not at all, unless their knock landed.
     crate::membership::take_from_directory(
@@ -976,20 +1028,30 @@ pub(crate) async fn read_new<N: crate::net::Network>(
         &ctx.asks,
     )
     .await;
-    record_directory(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        &candidate.did,
-        fresh.clone(),
-    )
-    .await;
-    // After the record, never before: a request cleared on a pass that then failed to
-    // write is a person left unresolved with nothing left saying they were asked for.
-    if candidate.requested {
-        clear_request(ctx, &candidate.did).await;
+    record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
+    Visit::Read { record: fresh }
+}
+
+/// A screen landing on somebody: read them now, record what was read, and answer with it.
+///
+/// Read directly rather than through the person queue or a discovery pass, because the page
+/// waits on it — and so it works with curation off, which promises reads still resolve on
+/// demand. Through the crawl's network, so their own instances are asked first.
+///
+/// This identity is answered from nothing: local state holds it, and the crawl never
+/// records it.
+pub async fn visit_person<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    did: &str,
+    now_iso: &str,
+) -> Visit {
+    if did == own_did {
+        return Visit::Unreachable {
+            reason: "this identity is not read over the network".into(),
+        };
     }
-    Some(fresh)
+    read_person(ctx, did, now_iso).await
 }
 
 /// Go and read some of the identities this one knows about and has never looked at.
