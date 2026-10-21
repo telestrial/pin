@@ -65,12 +65,12 @@ pub async fn channel_resolve(
     let key = key32(&channel_key)?;
     let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
     let engine = crate::curator::current_engine(&curator).ok();
-    let endpoint = crate::curator::current_endpoint(&curator);
+    let readers = crate::curator::current_readers(&curator);
     state
         .run(move |s| async move {
             let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
             let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
-            pin_curator::resolve_channel(&s, &holdings, endpoint.as_ref(), &key, &author).await
+            pin_curator::resolve_channel(&s, &holdings, readers.as_ref(), &key, &author).await
         })
         .await
 }
@@ -86,12 +86,12 @@ pub async fn channel_resolve_profile(
 ) -> Result<Option<String>, String> {
     let key = key32(&channel_key)?;
     let engine = crate::curator::current_engine(&curator).ok();
-    let endpoint = crate::curator::current_endpoint(&curator);
+    let readers = crate::curator::current_readers(&curator);
     state
         .run(move |s| async move {
             let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
             let holdings = holdings(engine.as_deref(), blobs.as_ref(), None);
-            pin_curator::resolve_channel_profile(&s, &holdings, endpoint.as_ref(), &key, &author)
+            pin_curator::resolve_channel_profile(&s, &holdings, readers.as_ref(), &key, &author)
                 .await
         })
         .await

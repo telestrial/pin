@@ -40,6 +40,49 @@ pub(crate) struct Served {
     pub(crate) object: Option<Vec<u8>>,
 }
 
+/// The two keys a read can dial an author's instances with.
+///
+/// `anyone` is unpublished: no `_iroh` names it, so the instance it reaches learns that
+/// somebody read and not who. A stand-in for reading anonymously, and only against the app:
+/// a direct connection still shows the reader's address, which anyone can match against an
+/// identity's published instances. `named` is this identity's published endpoint, for what
+/// is served only to a member or to this identity's own instances.
+#[derive(Clone)]
+pub struct ReadEndpoints {
+    pub anyone: Endpoint,
+    pub named: Endpoint,
+}
+
+impl ReadEndpoints {
+    /// The key a read of `channel_id` goes out under: the named one when this identity reads
+    /// it as a member or as its author, the unpublished one otherwise. A wrong guess toward
+    /// `anyone` costs a refusal and a read from the DHT, never an identity shown.
+    pub(crate) async fn for_channel(
+        &self,
+        holdings: &crate::Holdings<'_>,
+        channel_id: &str,
+        author: &str,
+    ) -> &Endpoint {
+        if holdings.app_key.map(crate::own_did).as_deref() == Some(author) {
+            return &self.named;
+        }
+        if let Some((doc, blobs, author_id)) = holdings.doc {
+            if let Ok(Some(_)) = crate::read_record(
+                doc,
+                blobs,
+                author_id,
+                pin_derive::MEMBERSHIP_COLLECTION,
+                channel_id,
+            )
+            .await
+            {
+                return &self.named;
+            }
+        }
+        &self.anyone
+    }
+}
+
 /// Ask each address in turn for `key`, and return the first verified answer.
 pub(crate) async fn ask(endpoint: &Endpoint, at: &[EndpointAddr], key: &str) -> Option<Served> {
     for addr in at {
@@ -534,5 +577,52 @@ mod tests {
         gone.close().await;
         let key = pin_pkarr::public_key_from_seed(&[32u8; 32]).unwrap();
         assert_eq!(ask(&client, &[addr], &key).await, None);
+    }
+
+    /// A read goes out unnamed unless this identity reads the channel as its author or as a
+    /// member, which are the two cases an instance serves only to somebody it recognizes.
+    #[tokio::test]
+    async fn a_read_is_named_only_as_author_or_member() {
+        let world = crate::testnet::World::new();
+        let me = crate::testnet::Identity::new(&world, 33).await;
+        let readers = ReadEndpoints {
+            anyone: Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap(),
+            named: Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .unwrap(),
+        };
+        let holdings = crate::Holdings {
+            doc: Some((&me.doc, &me.blobs, me.author_id)),
+            app_key: Some(&me.app_key),
+        };
+        let pick = |channel: &'static str, author: String| {
+            let readers = readers.clone();
+            let holdings = crate::Holdings { ..holdings };
+            async move { readers.for_channel(&holdings, channel, &author).await.id() }
+        };
+        let stranger = "did:dht:someone-else".to_string();
+        assert_eq!(pick("chan-a", stranger.clone()).await, readers.anyone.id());
+        assert_eq!(
+            pick("chan-a", crate::own_did(&me.app_key)).await,
+            readers.named.id(),
+            "as its author"
+        );
+        crate::write_record(
+            &me.doc,
+            me.author_id,
+            pin_derive::MEMBERSHIP_COLLECTION,
+            "chan-b",
+            b"{}".to_vec(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            pick("chan-b", stranger.clone()).await,
+            readers.named.id(),
+            "as a member"
+        );
+        assert_eq!(pick("chan-a", stranger).await, readers.anyone.id());
     }
 }

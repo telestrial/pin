@@ -46,7 +46,9 @@ type DocSlot = Arc<Mutex<Option<Arc<DocEngine>>>>;
 /// only read and write records. Populated when the endpoint binds and cleared on stop, the
 /// same way `doc_slot` is — the endpoint is a local in the Curator's own task, and a
 /// command-started loop has no other way to reach it.
-type EndpointSlot = Arc<Mutex<Option<Endpoint>>>;
+/// The running endpoints: this identity's published one (`named`) and the unpublished one
+/// reads that need no identity go out under (`anyone`).
+type EndpointSlot = Arc<Mutex<Option<pin_curator::ReadEndpoints>>>;
 
 /// Shared handle to the running Curator's /hey inbox, so the engagement loop can drain
 /// what has been knocked through. Same slot pattern as the endpoint: the inbox is a local
@@ -421,12 +423,12 @@ pub(crate) fn current_engine(state: &CuratorState) -> Result<Arc<DocEngine>, Str
     engine.ok_or_else(|| "Curator is not running".to_string())
 }
 
-/// The running Curator's iroh endpoint, or `None` before it is up — what a read dials a
-/// peer from.
-pub(crate) fn current_endpoint(state: &CuratorState) -> Option<iroh::Endpoint> {
+/// The running Curator's endpoints, or `None` before they are up — what a read dials a peer
+/// from, picking between them by what it reads.
+pub(crate) fn current_readers(state: &CuratorState) -> Option<pin_curator::ReadEndpoints> {
     let slot = state.0.lock().unwrap().endpoint_slot.clone();
-    let endpoint = slot.lock().unwrap().clone();
-    endpoint
+    let readers = slot.lock().unwrap().clone();
+    readers
 }
 
 /// The network the crawl reads people through: their own instances first when this Curator's
@@ -437,9 +439,10 @@ fn crawl_network(
     sia: Arc<pin_sia::Session>,
 ) -> pin_curator::net::LiveNetwork {
     let net = pin_curator::net::LiveNetwork::new(sia);
-    match current_endpoint(curator) {
-        Some(endpoint) => net.with_peers(pin_curator::net::PeerRoute {
-            endpoint,
+    // A directory is public, so the crawl reads people without saying who is reading.
+    match current_readers(curator) {
+        Some(readers) => net.with_peers(pin_curator::net::PeerRoute {
+            endpoint: readers.anyone,
             doc: engine.doc.clone(),
             blobs: (*engine.blobs).clone(),
             author_id: engine.author_id,
@@ -1111,7 +1114,7 @@ pub async fn curator_start_pull(
         app_key,
         asks: engine.asks.clone(),
         // Set beside the doc slot with no await between, so it is up whenever the engine is.
-        endpoint: current_endpoint(&curator),
+        readers: current_readers(&curator),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_pull_loop(ctx, PULL_CADENCE, |result| match result {
@@ -1909,6 +1912,7 @@ pub async fn curator_start_deliver(
         .lock()
         .unwrap()
         .clone()
+        .map(|r| r.named)
         .ok_or("curator endpoint is not up yet")?;
     let ctx = pin_curator::DeliverContext {
         doc: engine.doc.clone(),
@@ -2028,6 +2032,7 @@ pub async fn curator_deliver_probe(
         .lock()
         .unwrap()
         .clone()
+        .map(|r| r.named)
         .ok_or("curator endpoint is not up yet")?;
     let ctx = pin_curator::DeliverContext {
         doc: engine.doc.clone(),
@@ -2292,6 +2297,19 @@ async fn curator_loop(
         }
     };
 
+    // Unpublished and minted fresh each start, so nothing maps it to this identity and a
+    // restart is a new reader. Dial-only: no router accepts on it.
+    let reader = match Endpoint::bind(&relays).await {
+        Ok(ep) => ep,
+        Err(e) => {
+            log::error!("curator reader endpoint bind failed: {e}");
+            let mut d = diag.lock().unwrap();
+            d.phase = "error";
+            d.last_error = Some(format!("{e}"));
+            return;
+        }
+    };
+    log::info!("curator reading as {} (unpublished)", reader.id());
     let node_id = endpoint.id().to_string();
     log::info!("curator online as {node_id}");
     {
@@ -2342,7 +2360,10 @@ async fn curator_loop(
         d.docs_reopened = engine.reopened;
     }
     *doc_slot.lock().unwrap() = doc_engine.clone();
-    *endpoint_slot.lock().unwrap() = Some(endpoint.clone());
+    *endpoint_slot.lock().unwrap() = Some(pin_curator::ReadEndpoints {
+        anyone: reader.clone(),
+        named: endpoint.clone(),
+    });
 
     // Serve the /hey inbox over iroh, plus the iroh-docs / blobs / gossip protocols
     // when the docs engine is up — one ALPN-multiplexed Router. The atrium repo and
@@ -2500,6 +2521,7 @@ async fn curator_loop(
         r.shutdown().await.ok();
     }
     endpoint.close().await;
+    reader.close().await;
     log::info!("curator stopped");
     {
         let mut d = diag.lock().unwrap();

@@ -132,6 +132,7 @@ pub use keepalive::{
     keep_alive_once, run_keep_alive_loop, KeepAliveContext, KeepAliveOutcome, SettingsLocator,
 };
 pub use own_manifest::{after_publish_json, commit_own_manifest, OwnManifestContext};
+pub use peer::ReadEndpoints;
 #[cfg(test)]
 use reading::reading;
 pub use reading::{reading_json, ReadChannel, Reading};
@@ -172,9 +173,9 @@ pub struct PullContext {
     pub app_key: [u8; 32],
     /// What asks this loop for a pass now: a membership taken, whose key is a climb away.
     pub asks: Asks,
-    /// Where a channel's pointer is asked of its author's instances first, when they can
-    /// be dialed — see `peer::read_pointer`. `None` reads the DHT and Sia only.
-    pub endpoint: Option<iroh::Endpoint>,
+    /// What a channel's pointer is asked of its author's instances with, when they can be
+    /// dialed — see `peer::read_pointer`. `None` reads the DHT and Sia only.
+    pub readers: Option<peer::ReadEndpoints>,
 }
 
 /// What one pass did. Reported rather than logged so a caller can surface it (or, in a
@@ -880,11 +881,11 @@ pub async fn fetch_channel_object(
 pub async fn resolve_channel(
     sia: &pin_sia::Session,
     holdings: &Holdings<'_>,
-    endpoint: Option<&iroh::Endpoint>,
+    readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<pin_channel::Resolved>, String> {
-    let (found, from) = manifest_pointer(holdings, endpoint, channel_key, author).await?;
+    let (found, from) = manifest_pointer(holdings, readers, channel_key, author).await?;
     log_read(channel_key, "manifest", from);
     let Some((item_url, served)) = found else {
         return Ok(None);
@@ -941,11 +942,11 @@ async fn open_served_or_fetch(
 pub async fn resolve_channel_profile(
     sia: &pin_sia::Session,
     holdings: &Holdings<'_>,
-    endpoint: Option<&iroh::Endpoint>,
+    readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<String>, String> {
-    let (found, from) = manifest_pointer(holdings, endpoint, channel_key, author).await?;
+    let (found, from) = manifest_pointer(holdings, readers, channel_key, author).await?;
     log_read(channel_key, "profile", from);
     let Some((item_url, served)) = found else {
         return Ok(None);
@@ -977,10 +978,17 @@ fn log_read(channel_key: &[u8; 32], what: &str, from: peer::Source) {
 /// author's instances when they answer, from the DHT otherwise.
 async fn manifest_pointer(
     holdings: &Holdings<'_>,
-    endpoint: Option<&iroh::Endpoint>,
+    readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<peer::PointerRead, String> {
+    let endpoint = match readers {
+        Some(r) => Some(
+            r.for_channel(holdings, &pin_crypto::channel_id(channel_key), author)
+                .await,
+        ),
+        None => None,
+    };
     let addrs = match (endpoint, holdings.doc) {
         (Some(_), Some((doc, blobs, author_id))) => {
             peer::addrs_of(doc, blobs, author_id, author).await
@@ -1465,8 +1473,7 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         // have counts that have, so neither half's skip may stand in for the other's.
         pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
 
-        let pointer =
-            manifest_pointer(&pull_holdings(ctx), ctx.endpoint.as_ref(), &k, author).await;
+        let pointer = manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
         let (item_url, served) = match pointer {
             Ok((Some(found), from)) => {
                 if from == peer::Source::Peer {

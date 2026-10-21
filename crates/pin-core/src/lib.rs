@@ -63,6 +63,9 @@ struct Engine {
     blobs: MemStore,
     author_id: AuthorId,
     endpoint: Endpoint,
+    /// What reads go out under: `endpoint` as `named`, and an unpublished endpoint as
+    /// `anyone` — minted fresh each `open` and dial-only, so nothing maps it to this identity.
+    readers: pin_curator::ReadEndpoints,
     /// Inbound /hey knocks, parked until a reconcile loop drains them. Held so
     /// `status()` can report the depth — the same field the native Curator reports.
     hey_inbox: HeyInbox,
@@ -196,6 +199,11 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
     let author_seed = hkdf32(&app_key, AUTHOR_INFO);
 
     let endpoint = Endpoint::bind(&relays).await.map_err(je)?;
+    let reader = Endpoint::bind(&relays).await.map_err(je)?;
+    let readers = pin_curator::ReadEndpoints {
+        anyone: reader,
+        named: endpoint.clone(),
+    };
     let blobs = MemStore::default();
     let gossip = Gossip::builder().spawn(endpoint.clone());
     let docs = Docs::memory()
@@ -237,6 +245,7 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         blobs,
         author_id,
         endpoint,
+        readers,
         hey_inbox,
         changes_subscribed: Cell::new(false),
         pull_running: Cell::new(false),
@@ -574,7 +583,7 @@ pub async fn start_pull_loop(
         sia: sia(),
         app_key,
         asks: eng.asks.clone(),
-        endpoint: Some(eng.endpoint.clone()),
+        readers: Some(eng.readers.clone()),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_pull_loop(
@@ -1000,7 +1009,7 @@ pub async fn start_engagement_loop(
     );
     let ctx = pin_curator::EngagementContext {
         net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
-            endpoint: eng.endpoint.clone(),
+            endpoint: eng.readers.anyone.clone(),
             doc: eng.doc.clone(),
             blobs: (*eng.blobs).clone(),
             author_id: eng.author_id,
@@ -1102,7 +1111,7 @@ pub async fn start_discover_loop(
         blobs: (*eng.blobs).clone(),
         author_id: eng.author_id,
         net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
-            endpoint: eng.endpoint.clone(),
+            endpoint: eng.readers.anyone.clone(),
             doc: eng.doc.clone(),
             blobs: (*eng.blobs).clone(),
             author_id: eng.author_id,
@@ -1807,8 +1816,8 @@ pub async fn channel_resolve(
     let eng = engine().ok();
     let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
     let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    let endpoint = eng.as_ref().map(|e| &e.endpoint);
-    match pin_curator::resolve_channel(&sia(), &holdings, endpoint, &key, &author)
+    let readers = eng.as_ref().map(|e| &e.readers);
+    match pin_curator::resolve_channel(&sia(), &holdings, readers, &key, &author)
         .await
         .map_err(je)?
     {
@@ -1831,8 +1840,8 @@ pub async fn channel_resolve_profile(
     let eng = engine().ok();
     let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
     let holdings = holdings(eng.as_deref(), blobs.as_ref(), None);
-    let endpoint = eng.as_ref().map(|e| &e.endpoint);
-    pin_curator::resolve_channel_profile(&sia(), &holdings, endpoint, &key, &author)
+    let readers = eng.as_ref().map(|e| &e.readers);
+    pin_curator::resolve_channel_profile(&sia(), &holdings, readers, &key, &author)
         .await
         .map_err(je)
 }
