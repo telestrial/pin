@@ -19,9 +19,12 @@ vi.mock('../lib/gestures', async () =>
 import {
   comment_collection,
   comment_files_collection,
+  comment_seal_collection,
   comment_subject,
   endorsement_verify,
   engagement_subject,
+  sighting_channel_rkey,
+  sighting_collection,
   tally_rkey,
   thread_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -65,6 +68,26 @@ function manifestSays(comments: boolean | undefined) {
       } as ChannelManifest,
     },
   })
+}
+
+/** What the Curator recorded when a page landed on this channel, which nothing reads: the
+ *  feed store holds no manifest for it. */
+function sighted(comments: boolean | undefined, visibility = 'public') {
+  docStore.set(
+    `${sighting_collection()}/${sighting_channel_rkey(CHANNEL_ID)}`,
+    new TextEncoder().encode(
+      JSON.stringify({
+        channelKey: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+        name: 'A channel',
+        author: 'did:dht:author',
+        visibility,
+        comments,
+        people: [{ did: 'did:dht:author', how: ['author'] }],
+        lookedOn: '2026-10-21',
+        daysVisited: 1,
+      }),
+    ),
+  )
 }
 
 /** A file on a published comment, as the commenter's record carries it. */
@@ -786,5 +809,92 @@ describe('integration: a post’s conversation', () => {
       screen.getByText('worth saying'),
       'what others said is still there to read',
     ).toBeInTheDocument()
+  })
+
+  describe('on a channel this identity only looked at', () => {
+    it('offers the composer once the visit records that it takes comments', async () => {
+      render(<CommentThread item={ITEM} />)
+      expect(screen.queryByPlaceholderText('Say something')).toBeNull()
+
+      // The visit lands while the page is open, as it does when a post page opens.
+      const { putRecord } = await import('../lib/docs')
+      sighted(true)
+      await putRecord(
+        sighting_collection(),
+        sighting_channel_rkey(CHANNEL_ID),
+        docStore.get(
+          `${sighting_collection()}/${sighting_channel_rkey(CHANNEL_ID)}`,
+        ) as Uint8Array,
+      )
+      expect(
+        await screen.findByPlaceholderText('Say something'),
+      ).toBeInTheDocument()
+    })
+
+    it('offers nothing where the channel takes no comments, or only its profile was read', async () => {
+      sighted(undefined, 'private')
+      render(<CommentThread item={ITEM} />)
+      await new Promise((r) => setTimeout(r, 100))
+      expect(screen.queryByPlaceholderText('Say something')).toBeNull()
+    })
+
+    it('writes a comment on a public post in the clear, naming the post it is on', async () => {
+      sighted(true)
+      render(<CommentThread item={ITEM} />)
+
+      const box = await screen.findByPlaceholderText('Say something')
+      await userEvent.type(box, 'from a stranger')
+      await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
+      await drainComments()
+
+      await waitFor(async () => {
+        expect(await listRecords(comment_collection())).toHaveLength(1)
+      })
+      const [rkey] = await listRecords(comment_collection())
+      const record = JSON.parse(
+        new TextDecoder().decode(
+          docStore.get(`${comment_collection()}/${rkey}`) as Uint8Array,
+        ),
+      )
+      expect(record.post).toEqual({
+        didDht: 'did:dht:author',
+        channelID: CHANNEL_ID,
+        publishedAt: PUBLISHED_AT,
+      })
+      expect(await listRecords(comment_seal_collection())).toEqual([])
+    })
+
+    it('names the author in a gesture’s reference only when the channel is public', async () => {
+      const { referenceAuthorFor } = await import('../lib/engagement')
+      expect(await referenceAuthorFor(CHANNEL_ID)).toBeNull()
+      sighted(true)
+      expect(await referenceAuthorFor(CHANNEL_ID)).toBe('did:dht:author')
+      sighted(true, 'private')
+      expect(await referenceAuthorFor(CHANNEL_ID)).toBeNull()
+    })
+
+    it('lets a public channel’s comments mention anybody', async () => {
+      const { renderHook } = await import('@testing-library/react')
+      const { useMentionAudience } = await import(
+        '../lib/hooks/useMentionAudience'
+      )
+      const unknown = renderHook(() =>
+        useMentionAudience({
+          channelID: CHANNEL_ID,
+          publishedAt: PUBLISHED_AT,
+        }),
+      )
+      await waitFor(() => expect(unknown.result.current).not.toBeNull())
+      unknown.unmount()
+
+      sighted(true)
+      const open = renderHook(() =>
+        useMentionAudience({
+          channelID: CHANNEL_ID,
+          publishedAt: PUBLISHED_AT,
+        }),
+      )
+      await waitFor(() => expect(open.result.current).toBeNull())
+    })
   })
 })

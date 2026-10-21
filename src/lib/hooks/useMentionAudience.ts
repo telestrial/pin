@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { isMembersOnly } from '../../core/channels'
 import { channelKeyFromBase64 } from '../../core/crypto'
 import { useAuthStore } from '../../stores/auth'
-import { useFeedStore } from '../../stores/feed'
 import { readChannels } from '../../stores/reading'
 import { readConversation } from '../channelConversations'
 import { auditFollowers } from '../channelLocatorNative'
 import { readRoster, standingMembers } from '../members'
+import { useKnownChannel } from '../sightings'
 
 // Who may be mentioned in what is being written, on a channel that is not public.
 //
@@ -36,12 +36,10 @@ export function useMentionAudience(target?: MentionTarget): Set<string> | null {
   const own = useAuthStore((s) =>
     s.myChannels.find((c) => c.channelID === channelID),
   )
-  const manifest = useFeedStore((s) =>
-    channelID ? s.manifests[channelID] : undefined,
-  )
-  const visibility = own ? own.visibility : manifest?.visibility
+  const channel = useKnownChannel(channelID)
+  const visibility = own ? own.visibility : channel?.visibility
   const open = !channelID || visibility === 'public'
-  const author = manifest?.authorDidDht
+  const author = channel?.author
   const [audience, setAudience] = useState<Set<string> | null>(null)
 
   useEffect(() => {
@@ -119,9 +117,7 @@ async function threadPeople(
 export function useMentionContext(target?: MentionTarget): string[] {
   const channelID = target?.channelID
   const publishedAt = target?.publishedAt
-  const author = useFeedStore((s) =>
-    channelID ? s.manifests[channelID]?.authorDidDht : undefined,
-  )
+  const author = useKnownChannel(channelID)?.author
   const [context, setContext] = useState<string[]>([])
 
   useEffect(() => {

@@ -74,7 +74,8 @@ export type ReferenceAuthor = string | null
 
 /** Who to name in an endorsement's reference for a given channel.
  *
- *  Read from the manifest this identity already holds. A did:dht only for a PUBLIC
+ *  Read from what this identity knows of the channel — its manifest, or the sighting of one it
+ *  only looked at (`knownChannel`). A did:dht only for a PUBLIC
  *  channel: naming the author makes the record navigable, which is right for a channel
  *  already advertised and would give away both an unlisted one and its existence
  *  otherwise. Absent — an endorsement made before the channel loaded — resolves to null,
@@ -88,10 +89,10 @@ export type ReferenceAuthor = string | null
 export async function referenceAuthorFor(
   channelID: string,
 ): Promise<ReferenceAuthor> {
-  const { useFeedStore } = await import('../stores/feed')
-  const manifest = useFeedStore.getState().manifests[channelID]
-  return manifest?.visibility === 'public' && manifest.authorDidDht
-    ? manifest.authorDidDht
+  const { knownChannel } = await import('./sightings')
+  const channel = await knownChannel(channelID)
+  return channel?.visibility === 'public' && channel.author
+    ? channel.author
     : null
 }
 

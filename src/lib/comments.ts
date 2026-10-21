@@ -200,17 +200,18 @@ export async function uploadComment(
 export async function sealChannelFor(
   channelID: string,
 ): Promise<string | null> {
-  const { useFeedStore } = await import('../stores/feed')
-  const manifest = useFeedStore.getState().manifests[channelID]
-  return manifest?.visibility === 'public' ? null : channelID
+  const { knownChannel } = await import('./sightings')
+  const channel = await knownChannel(channelID)
+  return channel?.visibility === 'public' ? null : channelID
 }
 
-/** Whose channel a post is on, from the manifest this identity holds — at any visibility,
- *  unlike `referenceAuthorFor`. Undefined when the manifest has not loaded, which leaves
- *  the comment naming no post: it still says what it says, and only its way back is lost. */
+/** Whose channel a post is on, from the manifest this identity holds or the sighting it
+ *  recorded — at any visibility, unlike `referenceAuthorFor`. Undefined when neither is
+ *  held, which leaves the comment naming no post: it still says what it says, and only its
+ *  way back is lost. */
 async function postAuthorFor(channelID: string): Promise<string | undefined> {
-  const { useFeedStore } = await import('../stores/feed')
-  return useFeedStore.getState().manifests[channelID]?.authorDidDht || undefined
+  const { knownChannel } = await import('./sightings')
+  return (await knownChannel(channelID))?.author
 }
 
 /** Sign and store one comment, answering with its id.

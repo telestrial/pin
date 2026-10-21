@@ -18,9 +18,9 @@ import {
   useIdentityProfile,
 } from '../../lib/hooks/useIdentityName'
 import { useModeration } from '../../lib/hooks/useModeration'
+import { useKnownChannel } from '../../lib/sightings'
 import { useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
-import { useFeedStore } from '../../stores/feed'
 import {
   type AttachmentDraft,
   Composer,
@@ -188,12 +188,12 @@ export function CommentThread({
   const myDidDht = useAuthStore((s) => s.myDidDht)
   const myProfile = useIdentityProfile(myDidDht ?? '')
   const myName = useIdentityName(myDidDht ?? '')
-  const takesComments =
-    useFeedStore((s) => s.manifests[item.channelID])?.comments === true
+  // From the manifest when this identity reads the channel, else from what it recorded
+  // when it looked at it — so a post on a channel you only opened takes comments too.
+  const channel = useKnownChannel(item.channelID)
+  const takesComments = channel?.comments === true
   // Who a reply here answers: the comment at the head of this thread, or the post's author.
-  const postAuthor = useFeedStore(
-    (s) => s.manifests[item.channelID]?.authorDidDht,
-  )
+  const postAuthor = channel?.author
   const answers = item.comment?.actor ?? postAuthor
   const blocked = useModeration()?.blocked
   const conversation = useConversation(item)
