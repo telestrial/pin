@@ -442,7 +442,7 @@ fn crawl_network(
     // A directory is public, so the crawl reads people without saying who is reading.
     match current_readers(curator) {
         Some(readers) => net.with_peers(pin_curator::net::PeerRoute {
-            endpoint: readers.anyone,
+            readers,
             doc: engine.doc.clone(),
             blobs: (*engine.blobs).clone(),
             author_id: engine.author_id,

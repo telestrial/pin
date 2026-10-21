@@ -1009,7 +1009,7 @@ pub async fn start_engagement_loop(
     );
     let ctx = pin_curator::EngagementContext {
         net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
-            endpoint: eng.readers.anyone.clone(),
+            readers: eng.readers.clone(),
             doc: eng.doc.clone(),
             blobs: (*eng.blobs).clone(),
             author_id: eng.author_id,
@@ -1100,7 +1100,7 @@ pub async fn visit_person(app_key_hex: String, did: String) -> Result<String, Js
         blobs: (*eng.blobs).clone(),
         author_id: eng.author_id,
         net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
-            endpoint: eng.readers.anyone.clone(),
+            readers: eng.readers.clone(),
             doc: eng.doc.clone(),
             blobs: (*eng.blobs).clone(),
             author_id: eng.author_id,
@@ -1142,7 +1142,7 @@ pub async fn start_discover_loop(
         blobs: (*eng.blobs).clone(),
         author_id: eng.author_id,
         net: pin_curator::net::LiveNetwork::new(sia()).with_peers(pin_curator::net::PeerRoute {
-            endpoint: eng.readers.anyone.clone(),
+            readers: eng.readers.clone(),
             doc: eng.doc.clone(),
             blobs: (*eng.blobs).clone(),
             author_id: eng.author_id,

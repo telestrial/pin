@@ -33,6 +33,21 @@ pub trait Network {
 
     /// The bytes behind a share URL.
     fn download(&self, url: &str) -> impl std::future::Future<Output = Result<Vec<u8>, String>>;
+
+    /// A pointer `owner` publishes under `key`, and the object it names when one of the
+    /// owner's own instances served it beside the packet. `named` asks as this identity
+    /// rather than under the unpublished key, for what is served only to a member.
+    ///
+    /// The DHT alone unless an implementation knows where the owner can be dialed.
+    fn read_owned(
+        &self,
+        key: &str,
+        owner: &str,
+        named: bool,
+    ) -> impl std::future::Future<Output = Result<(Vec<TxtRecord>, Option<Vec<u8>>), String>> {
+        let _ = (owner, named);
+        async move { self.resolve(key).await.map(|records| (records, None)) }
+    }
 }
 
 /// The real one: Mainline (or the pkarr relays, by target) and a Sia session.
@@ -80,11 +95,12 @@ impl ServedBlobs {
     }
 }
 
-/// Where `resolve` asks a person's own instances first: the endpoint to dial from, and the
-/// doc holding the crawl's record of where each person can be dialed.
+/// Where `resolve` asks a person's own instances first: the endpoints to dial from, and the
+/// doc holding the crawl's record of where each person can be dialed. The crawl reads under
+/// the unpublished one; only `read_owned` for a member uses the named one.
 #[derive(Clone)]
 pub struct PeerRoute {
-    pub endpoint: iroh::Endpoint,
+    pub readers: crate::ReadEndpoints,
     pub doc: iroh_docs::api::Doc,
     pub blobs: iroh_blobs::api::Store,
     pub author_id: iroh_docs::AuthorId,
@@ -120,7 +136,7 @@ impl Network for LiveNetwork {
         };
         let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, did).await;
         let (records, object, _) = crate::peer::read_packet(
-            Some(&route.endpoint),
+            Some(&route.readers.anyone),
             &addrs,
             did,
             pin_pkarr::lookup_records(did),
@@ -141,6 +157,27 @@ impl Network for LiveNetwork {
             Some(bytes) => Ok(bytes),
             None => self.sia.download_item(url).await,
         }
+    }
+
+    async fn read_owned(
+        &self,
+        key: &str,
+        owner: &str,
+        named: bool,
+    ) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String> {
+        let Some(route) = &self.peers else {
+            return pin_pkarr::lookup_records(key).await.map(|r| (r, None));
+        };
+        let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, owner).await;
+        let endpoint = if named {
+            &route.readers.named
+        } else {
+            &route.readers.anyone
+        };
+        let (records, object, _) =
+            crate::peer::read_packet(Some(endpoint), &addrs, key, pin_pkarr::lookup_records(key))
+                .await?;
+        Ok((records, object))
     }
 }
 
