@@ -729,6 +729,24 @@ pub const PULL_COLLECTION: &str = "pull";
 /// record of the author instead.
 pub const DOC_CAP_COLLECTION: &str = "doc-cap";
 
+/// The collection holding what this identity has looked at: a channel it opened or a person
+/// whose profile it landed on, with the people each names. Private to this identity's own
+/// Curator — never published, counted or knocked — and an input to whom it reads next.
+///
+/// One collection for both, the kind at the head of the rkey; see [`sighting_channel_rkey`]
+/// and [`sighting_person_rkey`].
+pub const SIGHTING_COLLECTION: &str = "sighting";
+
+/// A channel's sighting rkey: `channel:<channelID>`.
+pub fn sighting_channel_rkey(channel_id: &str) -> String {
+    format!("channel:{channel_id}")
+}
+
+/// A person's sighting rkey: `person:<did>`.
+pub fn sighting_person_rkey(did: &str) -> String {
+    format!("person:{did}")
+}
+
 /// The collection recording which of this identity's endorsements have been delivered to
 /// the identity they are about, keyed by the endorsement's own rkey.
 ///
@@ -1239,6 +1257,7 @@ mod tests {
             add(FOLLOW_SEAL_COLLECTION, endorse_rkey("follow", ch));
             add(MENTION_SCAN_COLLECTION, ch.clone());
             add(DOC_CAP_COLLECTION, ch.clone());
+            add(SIGHTING_COLLECTION, sighting_channel_rkey(ch));
             for h in &hashes {
                 for author in &dids {
                     let held = mention_rkey(ch, h, author);
@@ -1264,6 +1283,7 @@ mod tests {
             add(SEEN_COLLECTION, id);
         }
         for did in &dids {
+            add(SIGHTING_COLLECTION, sighting_person_rkey(did));
             add(BLOCK_COLLECTION, did.clone());
             add(MUTE_PERSON_COLLECTION, did.clone());
         }
