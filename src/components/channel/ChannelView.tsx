@@ -9,12 +9,7 @@ import {
   portalKey,
 } from '../../core/feed'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
-import {
-  type ChannelProfile,
-  isKeyNotHeld,
-  resolveChannelProfile,
-  resolveChannelViaLocator,
-} from '../../lib/channelLocator'
+import type { ChannelProfile } from '../../lib/channelLocator'
 import { subscribeDocChanges } from '../../lib/docs'
 import { useChannelClaim } from '../../lib/hooks/useChannelClaim'
 import {
@@ -27,7 +22,7 @@ import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
 import { renderMarkdown } from '../../lib/markdown'
-import { readMemberships } from '../../lib/members'
+import { visitChannel } from '../../lib/visit'
 import { useAuthStore } from '../../stores/auth'
 import { renderable, useFeedStore } from '../../stores/feed'
 import { useReadChannels } from '../../stores/reading'
@@ -79,8 +74,10 @@ type Locked = 'not-invited' | 'opening' | 'members-only'
  *  meant arriving at an empty page, which is why the page only ever offered to un-watch —
  *  there was no way to be on it without already holding it.
  *
- *  Nothing is written back. Browsing is a read, and what to do about the channel is a
- *  decision the buttons on the page carry. */
+ *  Read by the Curator (`visitChannel`), which records what it read as a sighting — what
+ *  this identity looked at and who the channel names, private to its own Curator. Nothing
+ *  else is written: what to do about the channel is a decision the buttons on the page
+ *  carry. */
 function useBrowsedChannel(
   channelID: string,
   channelKey: string | undefined,
@@ -96,6 +93,7 @@ function useBrowsedChannel(
   const [unreachable, setUnreachable] = useState(false)
   // Bumped when a key for this channel is climbed to, which is what reads it again.
   const [attempt, setAttempt] = useState(0)
+  const appKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt is a re-read trigger — bumping it resolves again
   useEffect(() => {
@@ -104,38 +102,37 @@ function useBrowsedChannel(
     setLocked(null)
     setProfile(null)
     setUnreachable(false)
-    if (!enabled || !channelKey) return
+    if (!enabled || !channelKey || !appKeyHex) return
     setLoading(true)
-    resolveChannelViaLocator(channelKey, author)
-      .then((m) => {
-        if (!cancelled) setManifest(m)
-      })
-      .catch(async (err) => {
-        // A locator that will not resolve is a read failure, never an empty channel. The
-        // page says it could not be read rather than that it holds nothing — unless the
-        // object said it is members-only and no key is held for it, which is an answer.
-        if (!isKeyNotHeld(err)) {
-          if (!cancelled) setUnreachable(true)
-          return
-        }
-        const memberships = await readMemberships().catch(() => null)
-        if (cancelled || !memberships) return
-        if (memberships.some((m) => m.channelID === channelID)) {
-          setLocked('opening')
-          return
-        }
-        // Not a member. A private channel still shows its page; a secret one shows
-        // nothing. A profile read that reached nobody is neither, and is said as such.
-        const shown = await resolveChannelProfile(channelKey, author).catch(
-          () => undefined,
-        )
+    // The Curator reads it and records the sighting; the page shows what it found. A read
+    // that reached nobody says nothing about the channel, so the page says it could not
+    // look rather than showing an empty channel or a closed door.
+    visitChannel(appKeyHex, channelKey, author)
+      .then((visit) => {
         if (cancelled) return
-        if (shown === undefined) {
-          setUnreachable(true)
-          return
+        switch (visit.kind) {
+          case 'read':
+            setManifest(visit.manifest)
+            break
+          case 'membersOnly':
+            setProfile(visit.profile)
+            setLocked('members-only')
+            break
+          case 'notInvited':
+            setLocked('not-invited')
+            break
+          case 'opening':
+            setLocked('opening')
+            break
+          case 'unreachable':
+            setUnreachable(true)
+            break
+          case 'absent':
+            break
         }
-        setProfile(shown)
-        setLocked(shown ? 'members-only' : 'not-invited')
+      })
+      .catch(() => {
+        if (!cancelled) setUnreachable(true)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -143,7 +140,7 @@ function useBrowsedChannel(
     return () => {
       cancelled = true
     }
-  }, [channelID, channelKey, author, enabled, attempt])
+  }, [channelID, channelKey, author, enabled, attempt, appKeyHex])
 
   // Invited and waiting on the climb: the Curator writes the key on its next pull, and
   // that write is the moment there is something new to read.

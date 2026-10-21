@@ -836,6 +836,57 @@ mod tests {
         assert!(held(&john, &OPEN).await.is_none());
     }
 
+    /// A SECRET CHANNEL SHOWS A NON-MEMBER NOTHING, AND A MEMBER WAITING ON ITS KEY IS TOLD SO.
+    ///
+    /// Neither leaves a sighting: a non-member of a secret channel learns nothing about it,
+    /// and a member's channel is recorded once its key opens it.
+    #[tokio::test]
+    async fn a_secret_channel_is_not_invited_or_opening_and_neither_is_recorded() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &CLOSED,
+            true,
+            "sia://m3",
+            &manifest("secret", true, MENTIONED),
+            None,
+        );
+
+        let visit = super::visit_channel(
+            &ctx,
+            &john.did,
+            &CLOSED,
+            &author,
+            "2026-10-21T10:00:00.000Z",
+        )
+        .await;
+        assert_eq!(visit, ChannelVisit::NotInvited);
+        assert!(held(&john, &CLOSED).await.is_none());
+
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::MEMBERSHIP_COLLECTION,
+            &pin_crypto::channel_id(&CLOSED),
+            b"{}".to_vec(),
+        )
+        .await
+        .unwrap();
+        let visit = super::visit_channel(
+            &ctx,
+            &john.did,
+            &CLOSED,
+            &author,
+            "2026-10-21T10:00:00.000Z",
+        )
+        .await;
+        assert_eq!(visit, ChannelVisit::Opening);
+        assert!(held(&john, &CLOSED).await.is_none());
+    }
+
     /// A profile landed on is recorded as looked at, once a day.
     #[tokio::test]
     async fn a_profile_landed_on_is_recorded_once_a_day() {

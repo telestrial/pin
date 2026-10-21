@@ -15,6 +15,9 @@ vi.mock('../lib/pkarr', async () =>
 vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
+vi.mock('../lib/visit', async () =>
+  (await import('./fakeModules')).fakeVisitModule(),
+)
 
 import { ChannelView } from '../components/channel/ChannelView'
 import type { SiaClient } from '../core/siaClient'

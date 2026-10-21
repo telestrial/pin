@@ -24,16 +24,17 @@ vi.mock('../lib/pkarr', async () =>
   (await import('./fakeModules')).fakePkarrModule(),
 )
 
-const resolveChannelViaLocator = vi.fn(
-  async (_key: string, _author: string): Promise<unknown> => null,
+// What the Curator answers a visit with. Which answer a read comes to is Rust's
+// (`visit_channel`); this file is about what the page shows for each.
+const visitChannel = vi.fn(
+  async (_hex: string, _key: string, _author: string): Promise<unknown> => ({
+    kind: 'absent',
+  }),
 )
-// A secret channel shows no page to a non-member.
-const resolveChannelProfile = vi.fn(async (): Promise<unknown> => null)
-vi.mock('../lib/channelLocator', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/channelLocator')>()),
-  resolveChannelViaLocator: (key: string, author: string) =>
-    resolveChannelViaLocator(key, author),
-  resolveChannelProfile: () => resolveChannelProfile(),
+vi.mock('../lib/visit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/visit')>()),
+  visitChannel: (hex: string, key: string, author: string) =>
+    visitChannel(hex, key, author),
 }))
 
 import {
@@ -82,9 +83,7 @@ describe('integration: a Secret link opened without an invitation', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    resolveChannelViaLocator.mockReset()
-    resolveChannelProfile.mockReset()
-    resolveChannelProfile.mockResolvedValue(null)
+    visitChannel.mockReset()
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
     )
@@ -92,7 +91,7 @@ describe('integration: a Secret link opened without an invitation', () => {
   afterEach(cleanup)
 
   it('says only that you are not invited', async () => {
-    resolveChannelViaLocator.mockRejectedValue('no read key for epoch 2')
+    visitChannel.mockResolvedValue({ kind: 'notInvited' })
     view()
 
     expect(await screen.findByText('You’re not invited.')).toBeInTheDocument()
@@ -104,9 +103,10 @@ describe('integration: a Secret link opened without an invitation', () => {
   })
 
   it('says it could not reach a channel that did not answer, and reads again', async () => {
-    resolveChannelViaLocator.mockRejectedValue(
-      'locator: nobody answered: no relay answered',
-    )
+    visitChannel.mockResolvedValue({
+      kind: 'unreachable',
+      reason: 'locator: nobody answered: no relay answered',
+    })
     view()
 
     expect(
@@ -115,16 +115,15 @@ describe('integration: a Secret link opened without an invitation', () => {
     expect(screen.queryByText('No items yet.')).toBeNull()
     expect(screen.queryByText('You’re not invited.')).toBeNull()
 
-    resolveChannelViaLocator.mockResolvedValue(MANIFEST)
+    visitChannel.mockResolvedValue({ kind: 'read', manifest: MANIFEST })
     screen.getByRole('button', { name: 'Try again' }).click()
     expect(
       await screen.findByRole('heading', { name: 'The back room' }),
     ).toBeInTheDocument()
   })
 
-  it('does not say "not invited" when the profile read did not answer', async () => {
-    resolveChannelViaLocator.mockRejectedValue('no read key for epoch 2')
-    resolveChannelProfile.mockRejectedValue('profile: nobody answered')
+  it('says it could not reach a channel the visit itself failed on', async () => {
+    visitChannel.mockRejectedValue(new Error('Curator not running'))
     view()
 
     expect(
@@ -146,16 +145,14 @@ describe('integration: a Secret link opened without an invitation', () => {
         }),
       ),
     )
-    resolveChannelViaLocator.mockRejectedValue(
-      'no content key held for epoch 2',
-    )
+    visitChannel.mockResolvedValue({ kind: 'opening' })
     view()
 
     await screen.findByText(/will open here once its key/)
     expect(screen.queryByText('You’re not invited.')).toBeNull()
 
     // The Curator climbs and writes the key; the page reads again on that write.
-    resolveChannelViaLocator.mockResolvedValue(MANIFEST)
+    visitChannel.mockResolvedValue({ kind: 'read', manifest: MANIFEST })
     await putRecord(
       content_key_collection(),
       `${CHANNEL}:2;`,
