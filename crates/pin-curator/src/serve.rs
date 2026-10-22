@@ -33,11 +33,23 @@
 //! key costs a requester who is not a member — which a prober already holding that
 //! channel's pointer key could time.
 //!
+//! PACKETS FOR THE PEOPLE IT NAMES. A peer may also ask for the signed packets this identity
+//! holds for some identities — what its crawl last read of them, kept on their directory
+//! records — as a way to reach them without a DHT lookup. Answered only for the people this
+//! identity's own published objects already name: whom it follows, and whom its public,
+//! advertised channels name (mentions and reposts in its posts, commenters and who their
+//! comments mention). Anybody else is simply left out of the reply. So what it hands on is
+//! what it published, and a held packet never says who it crawled or looked at. Each packet
+//! is its owner's signature, so passing it on vouches for nothing; the asker checks it, uses
+//! it only to dial, and records the person only from their own answer.
+//!
 //! NEVER A SUPERSEDED COPY. Each instance holds only what it published, so a device that last
 //! published a channel's v4 still holds v4 after another published v5. The doc's publish
 //! state syncs across this identity's devices and names the current object, so a held packet
 //! naming anything else is refused — and so is one with no publish state to compare against,
 //! since unknown is not current.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
@@ -62,13 +74,33 @@ pub struct ServeContext {
 /// Every answer is logged, a refusal with why. The reason is for this log only: on the wire
 /// every refusal is one reset, and a requester learns nothing from it.
 pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
+    // Who this identity's published objects name, worked out at most once a minute: a
+    // settings read, a manifest per owned channel and every cached conversation, which a
+    // burst of asks would otherwise pay each time.
+    let mut named: Option<(n0_future::time::Instant, BTreeSet<String>)> = None;
     while let Some(request) = requests.next().await {
         let node = short(&request.requester.to_string());
-        let pin_rpc::Ask::Pointer(pointer) = &request.ask else {
-            log::info!("curator get: refused packets to {node}: not served yet");
-            request.answer(None);
-            continue;
+        let pointer = match &request.ask {
+            pin_rpc::Ask::Pointer(pointer) => pointer.clone(),
+            pin_rpc::Ask::Packets(dids) => {
+                let stale = named
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() > NAMED_FOR);
+                if stale {
+                    named = Some((n0_future::time::Instant::now(), named_people(&ctx).await));
+                }
+                let people = named.as_ref().map(|(_, n)| n).cloned().unwrap_or_default();
+                let packets = answer_packets(&ctx, &people, dids).await;
+                log::info!(
+                    "curator get: served {} of {} packets to {node}",
+                    packets.len(),
+                    dids.len()
+                );
+                request.answer(pin_rpc::encode_packets_reply(&packets));
+                continue;
+            }
         };
+        let pointer = &pointer;
         let key = short(pointer);
         match answer(&ctx, pointer, &request.requester.to_string()).await {
             Ok(served) => {
@@ -88,6 +120,109 @@ pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
             }
         }
     }
+}
+
+/// How long a worked-out set of the people this identity names is used before it is worked
+/// out again.
+const NAMED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Everybody this identity's published objects name: whom it follows, and everybody its
+/// public, advertised channels name — mentions and reposts in its posts, commenters on them
+/// and who those comments mention. Never this identity.
+///
+/// Members-only and unadvertised channels are left out: who they name is not published.
+/// A settings record that will not read names nobody, the direction that hands on nothing.
+pub(crate) async fn named_people(ctx: &ServeContext) -> BTreeSet<String> {
+    let own = crate::own_did(&ctx.app_key);
+    let Ok(settings) = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await
+    else {
+        return BTreeSet::new();
+    };
+    let mut out: BTreeSet<String> = settings
+        .follows
+        .iter()
+        .filter_map(|f| f.get("didDht").and_then(|d| d.as_str()))
+        .map(str::to_string)
+        .chain(settings.handle_follows.iter().cloned())
+        .collect();
+    let threads = crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::THREAD_COLLECTION)
+        .await
+        .unwrap_or_default();
+    for owned in &settings.my_channels {
+        let listed =
+            owned.visibility.as_deref() == Some("public") && owned.advertised != Some(false);
+        if !listed {
+            continue;
+        }
+        let manifest = own_manifest(ctx, &owned.channel_id, &owned.channel_key).await;
+        let prefix = format!("{}:", owned.channel_id);
+        let mut conversations: BTreeMap<String, pin_engagement::Conversation> = BTreeMap::new();
+        for rkey in threads.iter().filter(|r| r.starts_with(&prefix)) {
+            let Ok(Some(bytes)) = crate::read_record(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                pin_derive::THREAD_COLLECTION,
+                rkey,
+            )
+            .await
+            else {
+                continue;
+            };
+            if let Ok(conversation) = serde_json::from_slice(&bytes) {
+                conversations.insert(rkey.clone(), conversation);
+            }
+        }
+        out.extend(
+            crate::sightings::people_named(manifest.as_ref(), Some(&conversations), &own, &own)
+                .into_keys(),
+        );
+    }
+    out.remove(&own);
+    out
+}
+
+/// One of this identity's own manifests, opened as its author.
+async fn own_manifest(
+    ctx: &ServeContext,
+    channel_id: &str,
+    channel_key: &str,
+) -> Option<pin_manifest::ChannelManifest> {
+    let k = pin_crypto::channel_key_from_base64(channel_key)?;
+    let sealed = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
+        channel_id,
+    )
+    .await
+    .ok()??;
+    let blob = String::from_utf8(sealed).ok()?;
+    let (json, _) =
+        pin_channel::open_as_author(&ctx.app_key, &k, &blob, pin_channel::Kind::Manifest).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// The packets held for the asked identities that `named` includes, under the names asked.
+/// Anybody else, and anybody named whose record carries no packet, is left out.
+pub(crate) async fn answer_packets(
+    ctx: &ServeContext,
+    named: &BTreeSet<String>,
+    dids: &[String],
+) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for did in dids.iter().filter(|d| named.contains(*d)) {
+        let Some(record) =
+            crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did).await
+        else {
+            continue;
+        };
+        if let Some(packet) = record.packet.as_deref().and_then(pin_crypto::b64_decode) {
+            out.push((did.clone(), packet));
+        }
+    }
+    out
 }
 
 /// The directory blob this process last published, by its did's key: the URL and the bytes
@@ -575,5 +710,179 @@ mod tests {
         let reply = pin_rpc::decode_pointer_reply(&reply.bytes).unwrap();
         assert_eq!(reply.object, None);
         assert!(!reply.packet.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+
+    fn mention(did: &str) -> serde_json::Value {
+        serde_json::json!([{
+            "index": { "byteStart": 0, "byteEnd": 4 },
+            "features": [{ "$type": "pin.mention", "did": did }],
+        }])
+    }
+
+    fn conversation(commenter: &str, naming: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "comments": [{
+                "kind": "comment",
+                "actor": commenter,
+                "subject": "subject-1",
+                "version": "v",
+                "createdAt": "2026-10-01T00:00:03.000Z",
+                "sig": "sig",
+                "body": "@them hi",
+                "facets": mention(naming),
+            }],
+            "updatedAt": "2026-10-01T00:00:04.000Z",
+            "withheld": [],
+        }))
+        .unwrap()
+    }
+
+    /// ONLY THE PEOPLE ITS PUBLISHED OBJECTS NAME ARE HANDED ON.
+    ///
+    /// Bob follows carol and dave. His public channel's post mentions erin and reposts
+    /// frank; a comment on it is gina's and mentions hank. His secret channel has ivan's
+    /// comment, which nothing public names. He holds packets for all of them, for judy whom
+    /// nothing names, and for himself — whom his own channel's self-follow names. Asked for
+    /// everyone, he answers for the six his published objects name and nobody else.
+    #[tokio::test]
+    async fn packets_are_handed_on_only_for_the_people_published_objects_name() {
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 41).await;
+        let public = [41u8; 32];
+        let secret = [42u8; 32];
+        let entry = |k: &[u8; 32], visibility: &str| {
+            serde_json::json!({
+                "channelID": pin_crypto::channel_id(k),
+                "channelKey": pin_crypto::channel_key_to_base64(k),
+                "name": "A channel",
+                "visibility": visibility,
+            })
+        };
+        bob.set_settings(serde_json::json!({
+            // His own public channel's self-follow names him, as creating it writes.
+            "follows": [
+                { "didDht": "did:dht:carol", "channelID": "theirs" },
+                { "didDht": bob.did, "channelID": pin_crypto::channel_id(&public) },
+            ],
+            "handleFollows": ["did:dht:dave"],
+            "myChannels": [entry(&public, "public"), entry(&secret, "secret")],
+        }))
+        .await;
+        let manifest = serde_json::json!({
+            "version": 1,
+            "name": "A channel",
+            "description": "",
+            "authorPubkey": "",
+            "publishedAt": "2026-10-01T00:00:00.000Z",
+            "visibility": "public",
+            "items": [{
+                "id": "obj-1",
+                "itemURL": "sia://post-1",
+                "type": "text",
+                "title": "",
+                "summary": "@you look",
+                "publishedAt": "2026-10-01T00:00:01.000Z",
+                "mimeType": "text/plain",
+                "byteSize": 9,
+                "facets": mention("did:dht:erin"),
+            }],
+            "reposts": [{
+                "didDht": "did:dht:frank",
+                "channelID": "elsewhere",
+                "publishedAt": "2026-09-01T00:00:00.000Z",
+                "repostedAt": "2026-10-01T00:00:02.000Z",
+            }],
+        })
+        .to_string();
+        let sealed = pin_channel::seal(
+            &pin_channel::author_sealing(&bob.app_key, &public),
+            pin_channel::Kind::Manifest,
+            manifest.as_bytes(),
+        )
+        .unwrap();
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &pin_crypto::channel_id(&public),
+            sealed.into_bytes(),
+        )
+        .await
+        .unwrap();
+        for (k, commenter, naming) in [
+            (&public, "did:dht:gina", "did:dht:hank"),
+            (&secret, "did:dht:ivan", "did:dht:ivan"),
+        ] {
+            crate::write_record(
+                &bob.doc,
+                bob.author_id,
+                pin_derive::THREAD_COLLECTION,
+                &pin_derive::thread_rkey(&pin_crypto::channel_id(k), "subject-1"),
+                conversation(commenter, naming),
+            )
+            .await
+            .unwrap();
+        }
+
+        let everyone: Vec<String> = [
+            "carol", "dave", "erin", "frank", "gina", "hank", "ivan", "judy",
+        ]
+        .iter()
+        .map(|n| format!("did:dht:{n}"))
+        .chain([bob.did.clone()])
+        .collect();
+        for did in &everyone {
+            crate::discover::record_directory(
+                &bob.doc,
+                &bob.blobs,
+                bob.author_id,
+                did,
+                crate::DirectoryRecord {
+                    tier: crate::DirectoryTier::Full,
+                    profile: None,
+                    channels: Vec::new(),
+                    reach: Vec::new(),
+                    follows: Vec::new(),
+                    handle_follows: Vec::new(),
+                    followers: None,
+                    enc_key: None,
+                    url: format!("sia://{did}"),
+                    epoch: 1,
+                    seen_at: String::new(),
+                    packet: Some(pin_crypto::b64_encode(did.as_bytes())),
+                },
+            )
+            .await;
+        }
+
+        let ctx = ServeContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            app_key: bob.app_key,
+        };
+        let named = named_people(&ctx).await;
+        let mut asked = everyone.clone();
+        asked.push("did:dht:ghost".into());
+        let answered: Vec<String> = answer_packets(&ctx, &named, &asked)
+            .await
+            .into_iter()
+            .map(|(did, packet)| {
+                assert_eq!(packet, did.as_bytes(), "each under its own name");
+                did
+            })
+            .collect();
+        assert_eq!(
+            answered,
+            ["carol", "dave", "erin", "frank", "gina", "hank"]
+                .iter()
+                .map(|n| format!("did:dht:{n}"))
+                .collect::<Vec<_>>()
+        );
     }
 }
