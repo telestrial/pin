@@ -41,6 +41,15 @@ pub trait Network {
         None
     }
 
+    /// Ask `owner`'s own instances for the packets they hold for `dids` — people `owner`
+    /// names whom this identity has not read — and keep what verifies as ways to reach
+    /// them. Only when this network has just read `owner` through one of their instances,
+    /// so an owner who is asleep costs nothing. How many were kept; none by default.
+    fn ask_named(&self, owner: &str, dids: &[String]) -> impl std::future::Future<Output = usize> {
+        let _ = (owner, dids);
+        async { 0 }
+    }
+
     /// A pointer `owner` publishes under `key`, and the object it names when one of the
     /// owner's own instances served it beside the packet. `named` asks as this identity
     /// rather than under the unpublished key, for what is served only to a member.
@@ -68,6 +77,33 @@ pub struct LiveNetwork {
     /// Directory blobs a person's own instance served beside their packet, by the URL the
     /// packet names, waiting for the download that follows a resolve. Taken on use.
     served: std::sync::Arc<std::sync::Mutex<ServedBlobs>>,
+    /// Owners whose own instance answered a read just now, so `ask_named` may ask them
+    /// without a dial that would only time out. Taken on use; bounded like `served`.
+    answered: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+/// How many owners `answered` remembers.
+const MAX_ANSWERED: usize = 64;
+
+impl LiveNetwork {
+    fn note_answered(&self, owner: &str) {
+        if let Ok(mut answered) = self.answered.lock() {
+            answered.retain(|o| o != owner);
+            answered.push_back(owner.to_string());
+            while answered.len() > MAX_ANSWERED {
+                answered.pop_front();
+            }
+        }
+    }
+
+    fn take_answered(&self, owner: &str) -> bool {
+        let Ok(mut answered) = self.answered.lock() else {
+            return false;
+        };
+        let was = answered.iter().any(|o| o == owner);
+        answered.retain(|o| o != owner);
+        was
+    }
 }
 
 /// Blobs handed over by their owner, by URL, until something downloads them.
@@ -119,6 +155,7 @@ impl LiveNetwork {
             sia,
             peers: None,
             served: Default::default(),
+            answered: Default::default(),
         }
     }
 
@@ -142,13 +179,16 @@ impl Network for LiveNetwork {
             return pin_pkarr::lookup_records(did).await;
         };
         let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, did).await;
-        let (records, object, _) = crate::peer::read_packet(
+        let (records, object, from) = crate::peer::read_packet(
             Some(&route.readers.anyone),
             &addrs,
             did,
             pin_pkarr::lookup_records(did),
         )
         .await?;
+        if from == crate::peer::Source::Peer {
+            self.note_answered(did);
+        }
         let url = pin_pkarr::rejoin_txt(&records, crate::identity::DIR_PREFIX);
         if let (Some(bytes), false) = (object, url.is_empty()) {
             if let Ok(mut served) = self.served.lock() {
@@ -185,10 +225,25 @@ impl Network for LiveNetwork {
         } else {
             &route.readers.anyone
         };
-        let (records, object, _) =
+        let (records, object, from) =
             crate::peer::read_packet(Some(endpoint), &addrs, key, pin_pkarr::lookup_records(key))
                 .await?;
+        if from == crate::peer::Source::Peer {
+            self.note_answered(owner);
+        }
         Ok((records, object))
+    }
+
+    async fn ask_named(&self, owner: &str, dids: &[String]) -> usize {
+        let Some(route) = &self.peers else {
+            return 0;
+        };
+        if dids.is_empty() || !self.take_answered(owner) {
+            return 0;
+        }
+        let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, owner).await;
+        // Under the unpublished key: a packet is no secret, so asking needs no identity.
+        crate::peer::ask_packets(&route.readers.anyone, &addrs, dids).await
     }
 }
 
@@ -213,5 +268,22 @@ mod tests {
             "the oldest went past the bound"
         );
         assert!(served.take(&format!("sia://{MAX_SERVED_BLOBS}")).is_some());
+    }
+
+    /// An owner whose own instance just answered may be asked once; one who never answered,
+    /// or was already asked, is not — and only the most recent few are remembered.
+    #[test]
+    fn an_owner_is_asked_once_after_answering_in_person() {
+        let net = LiveNetwork::new(std::sync::Arc::new(pin_sia::Session::new()));
+        assert!(!net.take_answered("did:dht:carol"));
+        net.note_answered("did:dht:carol");
+        assert!(net.take_answered("did:dht:carol"));
+        assert!(!net.take_answered("did:dht:carol"), "asked once");
+
+        for i in 0..=MAX_ANSWERED {
+            net.note_answered(&format!("did:dht:{i}"));
+        }
+        assert!(!net.take_answered("did:dht:0"), "the oldest is dropped");
+        assert!(net.take_answered(&format!("did:dht:{MAX_ANSWERED}")));
     }
 }

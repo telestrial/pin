@@ -178,6 +178,8 @@ pub async fn visit_channel<N: crate::net::Network>(
                     conversations: conversations.as_ref(),
                 };
                 record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
+                let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
+                crate::discover::ask_about_unread(ctx, author, named.into_keys().collect()).await;
             }
             ChannelVisit::Read { manifest: value }
         }
@@ -729,6 +731,18 @@ mod tests {
         assert_eq!(how_of(&sighting, COMMENTER), vec![How::Commented]);
         assert_eq!(how_of(&sighting, NAMED_IN_COMMENT), vec![How::Mentioned]);
         assert_eq!(sighting.people.len(), 5);
+        // And the author was asked about the people it names whom john has not read.
+        let mut unread = vec![
+            COMMENTER.to_string(),
+            MENTIONED.to_string(),
+            NAMED_IN_COMMENT.to_string(),
+            REPOSTED.to_string(),
+        ];
+        unread.sort();
+        assert_eq!(
+            world.asked.lock().unwrap().first().cloned(),
+            Some((author.clone(), unread))
+        );
 
         let first = written_at(&john, &OPEN).await;
         super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T18:00:00.000Z").await;

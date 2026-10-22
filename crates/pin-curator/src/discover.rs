@@ -544,6 +544,36 @@ pub(crate) async fn record_directory(
     let _ = crate::write_record(doc, author_id, pin_derive::DIRECTORY_COLLECTION, did, bytes).await;
 }
 
+/// Ask `owner` for the packets they hold for the people in `named` this identity has never
+/// read — never itself, nor `owner` — so reading those people next can go to them directly rather than through the DHT.
+/// One ask, of at most a page; the network asks only when `owner` just answered in person.
+pub(crate) async fn ask_about_unread<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    owner: &str,
+    named: Vec<String>,
+) {
+    let own = crate::own_did(&ctx.app_key);
+    let mut unread = Vec::new();
+    for did in named {
+        if unread.len() >= pin_rpc::MAX_PACKETS_PER_ASK {
+            break;
+        }
+        // Never this identity, which the crawl never records, nor the owner themselves.
+        if did == owner || did == own || unread.contains(&did) {
+            continue;
+        }
+        if read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did)
+            .await
+            .is_none()
+        {
+            unread.push(did);
+        }
+    }
+    if !unread.is_empty() {
+        ctx.net.ask_named(owner, &unread).await;
+    }
+}
+
 /// Everything a discovery pass needs.
 pub struct DiscoverContext<N: crate::net::Network> {
     pub doc: Doc,
@@ -994,6 +1024,7 @@ async fn read_person<N: crate::net::Network>(
     )
     .await;
     record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
+    ask_about_unread(ctx, did, edges_of(&fresh)).await;
     Visit::Read { record: fresh }
 }
 
@@ -1157,8 +1188,9 @@ pub async fn discover_once<N: crate::net::Network>(
         widened |= edges
             .iter()
             .any(|t| !held.edges.contains_key(t) && !covered.contains(t));
-        held.edges.insert(did.clone(), edges);
+        held.edges.insert(did.clone(), edges.clone());
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh).await;
+        ask_about_unread(ctx, did, edges).await;
         reread.insert(did.clone());
         outcome.refreshed += 1;
     }
@@ -2343,6 +2375,39 @@ mod packet_tests {
         assert_eq!(
             super::faded(&record, crate::DirectoryTier::Reduced).packet,
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use crate::testnet::{Identity, World};
+
+    /// READING SOMEBODY ASKS THEM ABOUT THE PEOPLE THEY NAME WHOM THIS IDENTITY HAS NOT READ.
+    ///
+    /// Carol follows dave, erin and john himself. John holds erin already. Reading carol
+    /// asks her about dave and nobody else: not erin, who is held; not john; not carol.
+    #[tokio::test]
+    async fn reading_somebody_asks_them_about_the_people_they_name() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = crate::own_did(&[61u8; 32]);
+        world.publish(
+            &carol,
+            "sia://carol-dir",
+            serde_json::json!({
+                "handleFollows": ["did:dht:dave", "did:dht:erin", john.did, carol],
+            }),
+        );
+        world.publish("did:dht:erin", "sia://erin-dir", serde_json::json!({}));
+        let ctx = john.discover_ctx();
+        crate::visit_person(&ctx, &john.did, "did:dht:erin", "2026-10-22T10:00:00.000Z").await;
+        world.asked.lock().unwrap().clear();
+
+        crate::visit_person(&ctx, &john.did, &carol, "2026-10-22T10:01:00.000Z").await;
+        assert_eq!(
+            *world.asked.lock().unwrap(),
+            vec![(carol.clone(), vec!["did:dht:dave".to_string()])]
         );
     }
 }

@@ -79,6 +79,8 @@ pub struct World {
     resolve_delay: Mutex<std::time::Duration>,
     /// Signed packets, as a relay serves them, by key — what a live network keeps of a read.
     signed: Mutex<HashMap<String, Vec<u8>>>,
+    /// Every `ask_named`, in order: whom was asked, about whom.
+    pub asked: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 impl World {
@@ -215,6 +217,15 @@ impl crate::net::Network for FakeNetwork {
 
     fn seen_packet(&self, did: &str) -> Option<Vec<u8>> {
         self.world.signed.lock().unwrap().get(did).cloned()
+    }
+
+    async fn ask_named(&self, owner: &str, dids: &[String]) -> usize {
+        self.world
+            .asked
+            .lock()
+            .unwrap()
+            .push((owner.to_string(), dids.to_vec()));
+        0
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

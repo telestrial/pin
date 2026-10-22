@@ -219,15 +219,17 @@ enum Either<P, D> {
     Dht(D),
 }
 
-/// Where the crawl last read this person to be dialable. Empty for anyone it has not read.
-/// Any tier: a stale address costs a dial that fails, and the DHT is behind it.
+/// Where the crawl last read this person to be dialable, or, for somebody it holds no
+/// address for, where a packet somebody handed on says they can be — a hint, which the read
+/// it leads to replaces. Empty when neither is known. Any tier: a stale address costs a dial
+/// that fails, and the DHT is behind it.
 pub(crate) async fn addrs_of(
     doc: &iroh_docs::api::Doc,
     blobs: &iroh_blobs::api::Store,
     author_id: iroh_docs::AuthorId,
     did: &str,
 ) -> Vec<EndpointAddr> {
-    crate::discover::read_directory(doc, blobs, author_id, did)
+    let held: Vec<EndpointAddr> = crate::discover::read_directory(doc, blobs, author_id, did)
         .await
         .map(|record| {
             record
@@ -236,7 +238,124 @@ pub(crate) async fn addrs_of(
                 .filter_map(crate::instance::dial_addr)
                 .collect()
         })
+        .unwrap_or_default();
+    if held.is_empty() {
+        hint_addrs(did)
+    } else {
+        held
+    }
+}
+
+/// Packets handed on for people this identity holds no address for: where they may be
+/// dialed. In memory only and never written anywhere: a hint is somebody else's copy, which
+/// may be old, so it is used to reach the person and nothing else. What records them is
+/// their own answer, through the read the hint leads to — never this, since a recorded
+/// reach also decides whose devices a members-only channel is served to.
+static HINTS: std::sync::Mutex<Hints> = std::sync::Mutex::new(Hints::new());
+
+/// How many people `HINTS` holds before it drops the oldest. A hint is only worth keeping
+/// until the person it names is read, which their place in the crawl's order decides.
+const MAX_HINTS: usize = 4096;
+
+struct Hints {
+    by_did: std::collections::BTreeMap<String, (Vec<TxtRecord>, u64)>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl Hints {
+    const fn new() -> Self {
+        Hints {
+            by_did: std::collections::BTreeMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+/// Keep a verified packet for `did` as a way to reach them, unless a newer one is held.
+fn remember_hint(did: &str, records: Vec<TxtRecord>, signed_at: u64) {
+    let Ok(mut hints) = HINTS.lock() else {
+        return;
+    };
+    if let Some((_, held_at)) = hints.by_did.get(did) {
+        if *held_at >= signed_at {
+            return;
+        }
+    } else {
+        hints.order.push_back(did.to_string());
+        while hints.order.len() > MAX_HINTS {
+            if let Some(oldest) = hints.order.pop_front() {
+                hints.by_did.remove(&oldest);
+            }
+        }
+    }
+    hints.by_did.insert(did.to_string(), (records, signed_at));
+}
+
+/// Where a handed-on packet says `did` can be dialed.
+fn hint_addrs(did: &str) -> Vec<EndpointAddr> {
+    let Ok(hints) = HINTS.lock() else {
+        return Vec::new();
+    };
+    hints
+        .by_did
+        .get(did)
+        .map(|(records, _)| {
+            crate::parse_endpoints(&pin_pkarr::rejoin_txt(
+                records,
+                crate::identity::IROH_PREFIX,
+            ))
+            .iter()
+            .filter_map(crate::instance::dial_addr)
+            .collect()
+        })
         .unwrap_or_default()
+}
+
+/// Ask a peer at the first of `at` that answers for the packets it holds for `dids`, and keep
+/// each that verifies against the identity it was asked for as a way to reach them. Answers
+/// for anybody not asked about are ignored. How many were kept.
+pub(crate) async fn ask_packets(
+    endpoint: &Endpoint,
+    at: &[EndpointAddr],
+    dids: &[String],
+) -> usize {
+    let dids: Vec<String> = dids
+        .iter()
+        .take(pin_rpc::MAX_PACKETS_PER_ASK)
+        .cloned()
+        .collect();
+    if dids.is_empty() {
+        return 0;
+    }
+    for addr in at {
+        let Ok(Ok(conn)) =
+            n0_future::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr.clone(), pin_rpc::ALPN))
+                .await
+        else {
+            continue;
+        };
+        let reply = n0_future::time::timeout(ASK_TIMEOUT, pin_rpc::get_packets(&conn, &dids))
+            .await
+            .ok()
+            .flatten();
+        conn.close(0u32.into(), b"bye");
+        let Some(reply) = reply else {
+            continue;
+        };
+        let mut kept = 0;
+        for (did, payload) in reply {
+            if !dids.contains(&did) {
+                continue;
+            }
+            if let Ok((records, signed_at)) = pin_pkarr::verify_relay_payload(&did, &payload) {
+                remember_hint(&did, records, signed_at);
+                kept += 1;
+            }
+        }
+        log::debug!("curator peer packets: kept {kept} of {} asked", dids.len());
+        return kept;
+    }
+    0
 }
 
 async fn ask_one(endpoint: &Endpoint, addr: EndpointAddr, key: &str) -> Option<Served> {
@@ -624,5 +743,170 @@ mod tests {
             "as a member"
         );
         assert_eq!(pick("chan-a", stranger).await, readers.anyone.id());
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+
+    /// A did with a real key, and the seed its packets are signed with.
+    fn identity(seed: u8) -> (String, [u8; 32]) {
+        let app_key = [seed; 32];
+        (crate::own_did(&app_key), pin_derive::did_dht_seed(&app_key))
+    }
+
+    /// A packet naming one dialable endpoint.
+    fn packet_at(seed: &[u8; 32], node: &str) -> Vec<u8> {
+        let iroh = crate::encode_endpoints(&[crate::InstanceAddr {
+            node_id: node.to_string(),
+            relay: Some("https://relay.example.org/".into()),
+        }]);
+        let records = pin_pkarr::chunk_txt(crate::identity::IROH_PREFIX, &iroh);
+        pin_pkarr::build_packet(seed, &records)
+            .unwrap()
+            .to_relay_payload()
+            .to_vec()
+    }
+
+    fn record_with(packet: Vec<u8>) -> crate::DirectoryRecord {
+        crate::DirectoryRecord {
+            tier: crate::DirectoryTier::Full,
+            profile: None,
+            channels: Vec::new(),
+            reach: Vec::new(),
+            follows: Vec::new(),
+            handle_follows: Vec::new(),
+            followers: None,
+            enc_key: None,
+            url: "sia://held".into(),
+            epoch: 1,
+            seen_at: String::new(),
+            packet: Some(pin_crypto::b64_encode(&packet)),
+        }
+    }
+
+    /// A HANDED-ON PACKET IS A WAY TO REACH SOMEBODY, AND NOTHING MORE.
+    ///
+    /// Bob follows carol and dave and holds a packet for each — dave's signed by somebody
+    /// else's key, which no honest server would hold but a dishonest one could hand on.
+    /// John asks bob's own instance about both, and about frank, whom bob never named.
+    /// Carol's packet verifies and becomes a hint: john can dial her where it says, with
+    /// nothing written into his doc. Dave's does not verify and is dropped. Once john has
+    /// read carol himself, what his own read recorded is where he dials, not the hint.
+    #[tokio::test]
+    async fn a_verified_packet_becomes_a_hint_and_a_read_replaces_it() {
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 51).await;
+        let john = crate::testnet::Identity::new(&world, 52).await;
+        let (carol, carol_seed) = identity(53);
+        let (dave, _) = identity(54);
+        let (_, mallory_seed) = identity(55);
+        let (frank, frank_seed) = identity(56);
+        let carol_node = iroh::SecretKey::generate().public().to_string();
+        bob.set_settings(serde_json::json!({ "handleFollows": [carol, dave] }))
+            .await;
+        for (did, packet) in [
+            (&carol, packet_at(&carol_seed, &carol_node)),
+            (&dave, packet_at(&mallory_seed, &carol_node)),
+            (&frank, packet_at(&frank_seed, &carol_node)),
+        ] {
+            crate::discover::record_directory(
+                &bob.doc,
+                &bob.blobs,
+                bob.author_id,
+                did,
+                record_with(packet),
+            )
+            .await;
+        }
+
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        let serve = crate::run_serve_loop(
+            crate::ServeContext {
+                doc: bob.doc.clone(),
+                blobs: bob.blobs.clone(),
+                author_id: bob.author_id,
+                app_key: bob.app_key,
+            },
+            requests,
+        );
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let asked = vec![carol.clone(), dave.clone(), frank.clone()];
+        let at = [addr];
+        let kept = tokio::select! {
+            kept = ask_packets(&client, &at, &asked) => kept,
+            _ = serve => unreachable!("the serve loop outlives the ask"),
+        };
+        router.shutdown().await.ok();
+
+        assert_eq!(
+            kept, 1,
+            "carol's verifies; dave's is not his; frank was never named"
+        );
+        let at = addrs_of(&john.doc, &john.blobs, john.author_id, &carol).await;
+        assert_eq!(
+            at.iter().map(|a| a.id.to_string()).collect::<Vec<_>>(),
+            vec![carol_node.clone()]
+        );
+        assert!(addrs_of(&john.doc, &john.blobs, john.author_id, &dave)
+            .await
+            .is_empty());
+        assert!(
+            crate::discover::read_directory(&john.doc, &john.blobs, john.author_id, &carol)
+                .await
+                .is_none(),
+            "a hint is never recorded"
+        );
+
+        let read_node = iroh::SecretKey::generate().public().to_string();
+        let mut read = record_with(packet_at(&carol_seed, &read_node));
+        read.reach = vec![crate::InstanceAddr {
+            node_id: read_node.clone(),
+            relay: Some("https://relay.example.org/".into()),
+        }];
+        crate::discover::record_directory(&john.doc, &john.blobs, john.author_id, &carol, read)
+            .await;
+        let at = addrs_of(&john.doc, &john.blobs, john.author_id, &carol).await;
+        assert_eq!(
+            at.iter().map(|a| a.id.to_string()).collect::<Vec<_>>(),
+            vec![read_node]
+        );
+    }
+
+    /// The newest packet handed on for somebody is the hint kept, whatever order they come in.
+    #[test]
+    fn the_newest_hint_is_kept() {
+        let (did, seed) = identity(57);
+        let older = iroh::SecretKey::generate().public().to_string();
+        let newer = iroh::SecretKey::generate().public().to_string();
+        let open = |node: &str| {
+            let payload = packet_at(&seed, node);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            pin_pkarr::verify_relay_payload(&did, &payload).unwrap()
+        };
+        let (old_records, old_at) = open(&older);
+        let (new_records, new_at) = open(&newer);
+        remember_hint(&did, new_records, new_at);
+        remember_hint(&did, old_records, old_at);
+        assert_eq!(
+            hint_addrs(&did)
+                .iter()
+                .map(|a| a.id.to_string())
+                .collect::<Vec<_>>(),
+            vec![newer]
+        );
     }
 }
