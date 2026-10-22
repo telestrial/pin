@@ -80,6 +80,9 @@ export type DirectoryRecord = {
   url: string
   epoch: number
   seenAt: string
+  /** Their signed pkarr packet as a relay serves it, base64, from the read that last
+   *  changed this record's substance. Full tier only. */
+  packet?: string
 }
 
 /** What this identity holds about `didDht`, or null when the crawl has never read them.

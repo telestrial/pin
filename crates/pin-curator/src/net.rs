@@ -34,6 +34,13 @@ pub trait Network {
     /// The bytes behind a share URL.
     fn download(&self, url: &str) -> impl std::future::Future<Output = Result<Vec<u8>, String>>;
 
+    /// The newest signed packet this network has verified for a key, as a relay serves it —
+    /// what a reader keeps so it can hand it on. `None` when it kept none.
+    fn seen_packet(&self, did: &str) -> Option<Vec<u8>> {
+        let _ = did;
+        None
+    }
+
     /// A pointer `owner` publishes under `key`, and the object it names when one of the
     /// owner's own instances served it beside the packet. `named` asks as this identity
     /// rather than under the unpublished key, for what is served only to a member.
@@ -149,6 +156,10 @@ impl Network for LiveNetwork {
             }
         }
         Ok(records)
+    }
+
+    fn seen_packet(&self, did: &str) -> Option<Vec<u8>> {
+        pin_pkarr::seen_packet(did)
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

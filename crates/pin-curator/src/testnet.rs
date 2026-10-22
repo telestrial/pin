@@ -77,6 +77,8 @@ pub struct World {
     pending: Mutex<HashMap<String, Vec<TxtRecord>>>,
     /// How long every resolve takes, so a pass can be caught waiting on the network.
     resolve_delay: Mutex<std::time::Duration>,
+    /// Signed packets, as a relay serves them, by key — what a live network keeps of a read.
+    signed: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl World {
@@ -158,6 +160,11 @@ impl World {
             .insert(key.to_string(), records);
     }
 
+    /// Keep a signed packet for a key, as a live network keeps the one it last verified.
+    pub fn put_signed(self: &Arc<Self>, key: &str, payload: Vec<u8>) {
+        self.signed.lock().unwrap().insert(key.to_string(), payload);
+    }
+
     /// Serve bytes at a URL.
     pub fn put_blob(self: &Arc<Self>, url: &str, bytes: Vec<u8>) {
         self.blobs.lock().unwrap().insert(url.to_string(), bytes);
@@ -204,6 +211,10 @@ impl crate::net::Network for FakeNetwork {
             .get(did)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn seen_packet(&self, did: &str) -> Option<Vec<u8>> {
+        self.world.signed.lock().unwrap().get(did).cloned()
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

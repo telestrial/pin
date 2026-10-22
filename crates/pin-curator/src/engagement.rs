@@ -1363,7 +1363,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         // IS what we would extract now. Answering from the log skips the download — the
         // heavy half, and the flaky one, since it is the QUIC path.
         let mark = CrawlMark {
-            url: resolved.url,
+            url: resolved.url.clone(),
             epoch: CRAWL_EPOCH,
         };
         if may_skip(read_crawl_mark(ctx, &did).await.as_ref(), &mark) {
@@ -1379,7 +1379,7 @@ pub async fn engagement_once<N: crate::net::Network>(
             if let Some(held) =
                 crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did).await
             {
-                let fresh = crate::discover::with_reach(&held, &resolved.txt, &now_iso);
+                let fresh = crate::discover::with_reach(&held, &resolved, &now_iso);
                 crate::discover::record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did, fresh)
                     .await;
             }
@@ -1401,7 +1401,15 @@ pub async fn engagement_once<N: crate::net::Network>(
                     &ctx.blobs,
                     ctx.author_id,
                     &did,
-                    crate::discover::parse_directory(&blob, &resolved.txt, &mark.url, &now_iso),
+                    crate::DirectoryRecord {
+                        packet: resolved.packet.clone(),
+                        ..crate::discover::parse_directory(
+                            &blob,
+                            &resolved.txt,
+                            &mark.url,
+                            &now_iso,
+                        )
+                    },
                 )
                 .await;
                 // And any invitation it carries for us: the floor under a knock that could

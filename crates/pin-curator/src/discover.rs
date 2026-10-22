@@ -190,6 +190,12 @@ pub struct DirectoryRecord {
     /// still worth keeping rather than whether someone answered the phone.
     #[serde(default, rename = "seenAt")]
     pub seen_at: String,
+    /// Their signed pkarr packet, as a relay serves it, base64 — captured at the read that
+    /// last changed this record's substance, so it can be handed to somebody else as a way
+    /// to reach them. Not replaced when only a re-sign moved: that is a timestamp, and a
+    /// timestamp is not substance. Full tier only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packet: Option<String>,
 }
 
 /// Where an identity's directory currently is, and where they can be dialed.
@@ -200,6 +206,8 @@ pub struct DirectoryRecord {
 pub(crate) struct Resolved {
     pub url: String,
     pub txt: Vec<pin_pkarr::TxtRecord>,
+    /// The signed packet the records came from, base64, when the network kept it.
+    pub packet: Option<String>,
 }
 
 /// Resolve one identity's published packet, or fail meaning we couldn't find out.
@@ -216,7 +224,13 @@ pub(crate) async fn resolve_directory(
     if url.is_empty() {
         return Err(format!("{did}: no directory published"));
     }
-    Ok(Resolved { url, txt })
+    let packet = signed_packet(net, did);
+    Ok(Resolved { url, txt, packet })
+}
+
+/// The signed packet the network last verified for `did`, base64.
+pub(crate) fn signed_packet(net: &impl crate::net::Network, did: &str) -> Option<String> {
+    net.seen_packet(did).map(|p| pin_crypto::b64_encode(&p))
 }
 
 /// Download and parse one identity's directory blob.
@@ -297,6 +311,7 @@ pub(crate) fn parse_directory(
         url: url.to_string(),
         epoch: DISCOVER_EPOCH,
         seen_at: now_iso.to_string(),
+        packet: None,
     }
 }
 
@@ -310,12 +325,18 @@ pub(crate) fn parse_directory(
 /// that path is free, and it is the half that decides whether a knock can be delivered.
 pub(crate) fn with_reach(
     held: &DirectoryRecord,
-    txt: &[pin_pkarr::TxtRecord],
+    resolved: &Resolved,
     now_iso: &str,
 ) -> DirectoryRecord {
     let mut fresh = held.clone();
-    fresh.reach = crate::parse_endpoints(&pin_pkarr::rejoin_txt(txt, crate::identity::IROH_PREFIX));
+    fresh.reach = crate::parse_endpoints(&pin_pkarr::rejoin_txt(
+        &resolved.txt,
+        crate::identity::IROH_PREFIX,
+    ));
     fresh.seen_at = now_iso.to_string();
+    if resolved.packet.is_some() {
+        fresh.packet = resolved.packet.clone();
+    }
     fresh
 }
 
@@ -472,6 +493,9 @@ pub(crate) fn same_substance(a: &DirectoryRecord, b: &DirectoryRecord) -> bool {
     let mut b = b.clone();
     a.seen_at.clear();
     b.seen_at.clear();
+    // A packet re-signed over the same records is the same person at the same address.
+    a.packet = None;
+    b.packet = None;
     a == b
 }
 
@@ -508,7 +532,9 @@ pub(crate) async fn record_directory(
     fresh: DirectoryRecord,
 ) {
     if let Some(held) = read_directory(doc, blobs, author_id, did).await {
-        if same_substance(&held, &fresh) {
+        // Unless this read is the first to bring their packet, which is written once.
+        let gains_packet = held.packet.is_none() && fresh.packet.is_some();
+        if same_substance(&held, &fresh) && !gains_packet {
             return;
         }
     }
@@ -809,6 +835,8 @@ fn faded(record: &DirectoryRecord, tier: DirectoryTier) -> DirectoryRecord {
         out.profile = None;
         out.channels = Vec::new();
         out.followers = None;
+        // Nobody past the full tier is kept current, so their packet would only age.
+        out.packet = None;
     }
     if tier >= DirectoryTier::Minimal {
         out.follows = Vec::new();
@@ -950,9 +978,10 @@ async fn read_person<N: crate::net::Network>(
         Ok(blob) => blob,
         Err(reason) => return Visit::Unreachable { reason },
     };
-    let Some(fresh) = directory_record(&txt, &blob, now_iso) else {
+    let Some(mut fresh) = directory_record(&txt, &blob, now_iso) else {
         return Visit::Absent;
     };
+    fresh.packet = signed_packet(&ctx.net, did);
     // An invitation to us among this identity's boxes is recorded as we pass: a stranger
     // who invited us is read here or not at all, unless their knock landed.
     crate::membership::take_from_directory(
@@ -1098,7 +1127,7 @@ pub async fn discover_once<N: crate::net::Network>(
                 &ctx.blobs,
                 ctx.author_id,
                 did,
-                with_reach(&record, &resolved.txt, &now_iso),
+                with_reach(&record, &resolved, &now_iso),
             )
             .await;
             reread.insert(did.clone());
@@ -1109,7 +1138,8 @@ pub async fn discover_once<N: crate::net::Network>(
             outcome.unreachable += 1;
             continue;
         };
-        let fresh = parse_directory(&blob, &resolved.txt, &resolved.url, &now_iso);
+        let mut fresh = parse_directory(&blob, &resolved.txt, &resolved.url, &now_iso);
+        fresh.packet = resolved.packet.clone();
         crate::membership::take_from_directory(
             &ctx.doc,
             &ctx.blobs,
@@ -1234,6 +1264,15 @@ pub async fn run_discover_loop<N: crate::net::Network>(
 mod tests {
     use super::*;
 
+    /// A resolve that answered these records and kept no packet.
+    fn resolved(txt: Vec<pin_pkarr::TxtRecord>) -> Resolved {
+        Resolved {
+            url: String::new(),
+            txt,
+            packet: None,
+        }
+    }
+
     fn record() -> DirectoryRecord {
         DirectoryRecord {
             tier: DirectoryTier::Full,
@@ -1256,6 +1295,7 @@ mod tests {
             url: "sia://one".into(),
             epoch: DISCOVER_EPOCH,
             seen_at: "2026-09-01T00:00:00.000Z".into(),
+            packet: None,
         }
     }
 
@@ -1432,7 +1472,7 @@ mod tests {
             relay: Some("https://elsewhere.example/".into()),
         }];
 
-        let fresh = with_reach(&held, &packet(&moved), NOW);
+        let fresh = with_reach(&held, &resolved(packet(&moved)), NOW);
 
         assert_eq!(fresh.reach, moved);
         assert!(!same_substance(&held, &fresh));
@@ -1451,7 +1491,7 @@ mod tests {
         // reason to mirror the whole doc to Sia — so a pass where nobody moved has to
         // produce a record that compares equal, not one that merely looks similar.
         let held = record();
-        let same = with_reach(&held, &packet(&held.reach.clone()), NOW);
+        let same = with_reach(&held, &resolved(packet(&held.reach.clone())), NOW);
         assert!(same_substance(&held, &same));
     }
 
@@ -2118,5 +2158,191 @@ mod tests {
         assert!(back.reach.is_empty());
         assert!(back.follows.is_empty());
         assert!(back.handle_follows.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use crate::testnet::{Identity, World};
+
+    /// Carol's app key, which decides her did and the seed her packets are signed with.
+    const CAROL: [u8; 32] = [77u8; 32];
+
+    fn carol() -> (String, [u8; 32]) {
+        (crate::own_did(&CAROL), pin_derive::did_dht_seed(&CAROL))
+    }
+
+    /// Her packet over `records`, signed now, as a relay serves it.
+    fn signed(seed: &[u8; 32], records: &[pin_pkarr::TxtRecord]) -> Vec<u8> {
+        pin_pkarr::build_packet(seed, records)
+            .unwrap()
+            .to_relay_payload()
+            .to_vec()
+    }
+
+    fn records(dir_url: &str, iroh: &str) -> Vec<pin_pkarr::TxtRecord> {
+        let mut txt = pin_pkarr::chunk_txt(crate::identity::DIR_PREFIX, dir_url);
+        txt.extend(pin_pkarr::chunk_txt(crate::identity::IROH_PREFIX, iroh));
+        txt
+    }
+
+    /// When her record was last written, or `None` when there is none.
+    async fn written_at(who: &Identity, did: &str) -> Option<u64> {
+        who.doc
+            .get_exact(
+                who.author_id,
+                pin_derive::record_key(pin_derive::DIRECTORY_COLLECTION, did),
+                false,
+            )
+            .await
+            .unwrap()
+            .map(|e| e.timestamp())
+    }
+
+    async fn held(who: &Identity, did: &str) -> crate::DirectoryRecord {
+        super::read_directory(&who.doc, &who.blobs, who.author_id, did)
+            .await
+            .expect("held")
+    }
+
+    /// A READ KEEPS THE SIGNED PACKET, AND ONLY A CHANGE OF SUBSTANCE REPLACES IT.
+    ///
+    /// John reads carol and her record holds the packet the read verified. She re-signs the
+    /// same records, as a keep-alive does every half hour: a second read writes nothing, and
+    /// the packet held is still the first. She moves to another address: that is substance,
+    /// so the record is rewritten with the packet that says so.
+    #[tokio::test]
+    async fn a_read_keeps_the_packet_and_only_substance_replaces_it() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let (did, seed) = carol();
+        world.publish(
+            &did,
+            "sia://carol-dir",
+            serde_json::json!({ "channels": [] }),
+        );
+        let first = signed(&seed, &records("sia://carol-dir", ""));
+        world.put_signed(&did, first.clone());
+
+        let ctx = john.discover_ctx();
+        crate::visit_person(&ctx, &john.did, &did, "2026-10-21T10:00:00.000Z").await;
+        assert_eq!(
+            held(&john, &did).await.packet,
+            Some(pin_crypto::b64_encode(&first))
+        );
+        let written = written_at(&john, &did).await;
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        world.put_signed(&did, signed(&seed, &records("sia://carol-dir", "")));
+        crate::visit_person(&ctx, &john.did, &did, "2026-10-21T10:30:00.000Z").await;
+        assert_eq!(
+            written_at(&john, &did).await,
+            written,
+            "a re-sign writes nothing"
+        );
+        assert_eq!(
+            held(&john, &did).await.packet,
+            Some(pin_crypto::b64_encode(&first))
+        );
+
+        let elsewhere = records(
+            "sia://carol-dir",
+            &format!("{}|https://relay.example/", "e".repeat(64)),
+        );
+        world.put_packet(&did, elsewhere.clone());
+        let moved = signed(&seed, &elsewhere);
+        world.put_signed(&did, moved.clone());
+        crate::visit_person(&ctx, &john.did, &did, "2026-10-21T11:00:00.000Z").await;
+        assert_eq!(
+            held(&john, &did).await.packet,
+            Some(pin_crypto::b64_encode(&moved))
+        );
+    }
+
+    /// A record held from before packets were kept gains one the first time she is read.
+    #[tokio::test]
+    async fn a_record_with_no_packet_gains_one_once() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let (did, seed) = carol();
+        world.publish(
+            &did,
+            "sia://carol-dir",
+            serde_json::json!({ "channels": [] }),
+        );
+        let ctx = john.discover_ctx();
+        crate::visit_person(&ctx, &john.did, &did, "2026-10-21T10:00:00.000Z").await;
+        assert_eq!(held(&john, &did).await.packet, None);
+
+        let first = signed(&seed, &records("sia://carol-dir", ""));
+        world.put_signed(&did, first.clone());
+        crate::visit_person(&ctx, &john.did, &did, "2026-10-21T10:30:00.000Z").await;
+        assert_eq!(
+            held(&john, &did).await.packet,
+            Some(pin_crypto::b64_encode(&first))
+        );
+    }
+
+    /// A re-read that only refreshes where she can be dialed carries the packet it read, and
+    /// keeps the one held when the network kept none.
+    #[test]
+    fn a_reach_refresh_carries_the_packet_it_read() {
+        let mut held = crate::DirectoryRecord {
+            tier: crate::DirectoryTier::Full,
+            profile: None,
+            channels: Vec::new(),
+            reach: Vec::new(),
+            follows: Vec::new(),
+            handle_follows: Vec::new(),
+            followers: None,
+            enc_key: None,
+            url: "sia://carol-dir".into(),
+            epoch: 1,
+            seen_at: String::new(),
+            packet: Some("OLD".into()),
+        };
+        let mut resolved = super::Resolved {
+            url: "sia://carol-dir".into(),
+            txt: records("sia://carol-dir", ""),
+            packet: Some("NEW".into()),
+        };
+        assert_eq!(
+            super::with_reach(&held, &resolved, "now").packet,
+            Some("NEW".into())
+        );
+        resolved.packet = None;
+        assert_eq!(
+            super::with_reach(&held, &resolved, "now").packet,
+            Some("OLD".into())
+        );
+        held.packet = None;
+        assert_eq!(super::with_reach(&held, &resolved, "now").packet, None);
+    }
+
+    /// Fading past the full tier drops the packet, since nobody out there is kept current.
+    #[test]
+    fn fading_drops_the_packet() {
+        let record = crate::DirectoryRecord {
+            tier: crate::DirectoryTier::Full,
+            profile: None,
+            channels: Vec::new(),
+            reach: Vec::new(),
+            follows: Vec::new(),
+            handle_follows: Vec::new(),
+            followers: None,
+            enc_key: None,
+            url: "sia://carol-dir".into(),
+            epoch: 1,
+            seen_at: String::new(),
+            packet: Some("AAAA".into()),
+        };
+        assert_eq!(
+            super::faded(&record, crate::DirectoryTier::Full).packet,
+            Some("AAAA".into())
+        );
+        assert_eq!(
+            super::faded(&record, crate::DirectoryTier::Reduced).packet,
+            None
+        );
     }
 }

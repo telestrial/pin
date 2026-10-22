@@ -1937,6 +1937,7 @@ mod tests {
             url: "sia://theirs".into(),
             epoch: 1,
             seen_at: "2026-09-05T00:00:00.000Z".into(),
+            packet: None,
         }
     }
 
