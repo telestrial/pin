@@ -299,6 +299,73 @@ pub fn published_packet(did_or_key: &str) -> Option<Vec<u8>> {
     held.get(&key).map(|p| p.to_relay_payload().to_vec())
 }
 
+/// The newest verified packet this process has SEEN under each key — read from the DHT, from
+/// a relay, or handed over by a peer — by z-base32 key, oldest first so the bound drops the
+/// longest-held.
+///
+/// What a reader keeps so it can hand somebody's signed packet on: the packet verifies
+/// against its own key, so whoever passes it on can only ever pass on something its owner
+/// signed. In memory: a caller that wants it to outlast the process stores it itself.
+static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(Seen::new());
+
+/// How many keys `SEEN` holds before it drops the oldest.
+///
+/// A hand-off, not a store: a reader keeps a packet by writing it into its own record
+/// moments after the lookup, so this only has to hold a packet until then — through
+/// whatever else is looked up meanwhile, which is every channel, tally and member-tree
+/// pointer as well as people. At the ~13 lookups a second a home connection sustains
+/// (measured 2026-10-21) this is about five minutes of lookups, against seconds needed, and
+/// at under a kilobyte a packet it tops out near 4 MB. Too small costs a record saved
+/// without its packet, which it gains on that person's next read.
+const MAX_SEEN: usize = 4096;
+
+struct Seen {
+    packets: std::collections::BTreeMap<String, SignedPacket>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl Seen {
+    const fn new() -> Self {
+        Seen {
+            packets: std::collections::BTreeMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+/// Remember a packet just verified, unless one newer is already held for its key.
+///
+/// Public so a caller's tests can hold a packet exactly as a read would.
+pub fn remember_seen(packet: &SignedPacket) {
+    let key = packet.public_key().to_z32();
+    let Ok(mut seen) = SEEN.lock() else {
+        return;
+    };
+    if let Some(held) = seen.packets.get(&key) {
+        if held.timestamp() >= packet.timestamp() {
+            return;
+        }
+    } else {
+        seen.order.push_back(key.clone());
+        while seen.order.len() > MAX_SEEN {
+            if let Some(oldest) = seen.order.pop_front() {
+                seen.packets.remove(&oldest);
+            }
+        }
+    }
+    seen.packets.insert(key, packet.clone());
+}
+
+/// The newest packet this process has seen under a key, in the form a pkarr relay serves
+/// — what a reader verifies with [`verify_relay_payload`] — or `None` when it has seen none.
+pub fn seen_packet(did_or_key: &str) -> Option<Vec<u8>> {
+    let key = parse_key(did_or_key).ok()?.to_z32();
+    let seen = SEEN.lock().ok()?;
+    seen.packets
+        .get(&key)
+        .map(|p| p.to_relay_payload().to_vec())
+}
+
 /// The TXT records of the packet this process last published under a key — what a server
 /// compares against the doc to tell whether another of this identity's devices has
 /// published since.
@@ -318,6 +385,7 @@ pub fn verify_relay_payload(
     let key = parse_key(did_or_key)?;
     let packet = SignedPacket::from_relay_payload(&key, &payload.to_vec().into())
         .map_err(|e| format!("not a packet for {did_or_key}: {e}"))?;
+    remember_seen(&packet);
     Ok((extract_txt(&packet), packet.timestamp().as_u64()))
 }
 
@@ -366,7 +434,10 @@ impl Lookup {
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn settle_dht(newest: Option<&SignedPacket>, responders: usize) -> Lookup {
     match newest {
-        Some(packet) => Lookup::Found(extract_txt(packet)),
+        Some(packet) => {
+            remember_seen(packet);
+            Lookup::Found(extract_txt(packet))
+        }
         None if responders > 0 => Lookup::Absent,
         None => Lookup::Unknown("no DHT node answered".to_string()),
     }
@@ -408,7 +479,10 @@ fn settle_relays(answers: Vec<RelayAnswer>) -> Lookup {
         }
     }
     match newest {
-        Some(packet) => Lookup::Found(extract_txt(&packet)),
+        Some(packet) => {
+            remember_seen(&packet);
+            Lookup::Found(extract_txt(&packet))
+        }
         None if not_found => Lookup::Absent,
         None if failures.is_empty() => Lookup::Unknown("no relay configured".to_string()),
         None => Lookup::Unknown(failures.join("; ")),
@@ -948,5 +1022,70 @@ mod tests {
             println!("unpublished key: {absent:?}");
             assert!(matches!(absent, Lookup::Absent), "{absent:?}");
         });
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+
+    fn txt(value: &str) -> Vec<TxtRecord> {
+        vec![TxtRecord {
+            name: "_v".into(),
+            value: value.into(),
+        }]
+    }
+
+    /// The newest packet seen for a key is kept, whatever order they are seen in, and is
+    /// handed back in a form that verifies against the key.
+    #[test]
+    fn the_newest_packet_seen_is_kept_and_verifies() {
+        let seed = [201u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        assert_eq!(seen_packet(&key), None);
+
+        let older = build_packet(&seed, &txt("older")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let newer = build_packet(&seed, &txt("newer")).unwrap();
+        remember_seen(&newer);
+        remember_seen(&older);
+
+        let held = seen_packet(&key).expect("held");
+        let (records, _) = verify_relay_payload(&key, &held).unwrap();
+        assert_eq!(records[0].value, "newer");
+    }
+
+    /// A packet a peer hands over is remembered as it is verified.
+    #[test]
+    fn a_verified_relay_payload_is_remembered() {
+        let seed = [202u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        let packet = build_packet(&seed, &txt("from a peer")).unwrap();
+        verify_relay_payload(&key, &packet.to_relay_payload()).unwrap();
+        let (records, _) = verify_relay_payload(&key, &seen_packet(&key).unwrap()).unwrap();
+        assert_eq!(records[0].value, "from a peer");
+    }
+
+    /// A relay's answer is remembered where the fan-out is settled — the browser's path.
+    #[test]
+    fn a_settled_relay_answer_is_remembered() {
+        let seed = [204u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        let packet = build_packet(&seed, &txt("from a relay")).unwrap();
+        assert!(matches!(
+            settle_relays(vec![RelayAnswer::NotFound, RelayAnswer::Packet(packet)]),
+            Lookup::Found(_)
+        ));
+        assert!(seen_packet(&key).is_some());
+    }
+
+    /// A DHT answer is remembered where it is settled.
+    #[test]
+    fn a_settled_dht_answer_is_remembered() {
+        let seed = [203u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        let packet = build_packet(&seed, &txt("from the dht")).unwrap();
+        assert!(matches!(settle_dht(Some(&packet), 3), Lookup::Found(_)));
+        assert!(seen_packet(&key).is_some());
     }
 }
