@@ -97,6 +97,10 @@ pub const MAX_REPLY: usize = 4 * 1024 * 1024;
 /// it is not a rate limit.
 pub const MAX_GETS_IN_FLIGHT: usize = 64;
 
+/// The most identities one `get` may ask packets for. Past it the request is refused whole,
+/// so a requester learns to ask in pages rather than that some were dropped.
+pub const MAX_PACKETS_PER_ASK: usize = 64;
+
 /// Sent when a knock is refused, to reset the stream rather than close it cleanly.
 ///
 /// The code itself is never read: a sender only needs its read to fail, and reading a
@@ -114,17 +118,31 @@ struct Request {
     target: Option<Target>,
 }
 
-/// What a `get` asks for: a pointer, by its z-base32 pkarr key.
+/// What a `get` asks for: one pointer by its z-base32 pkarr key, or the signed packets the
+/// server holds for several identities. Exactly one of the two.
 #[derive(Serialize, Deserialize)]
 struct Target {
-    pointer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pointer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packets: Option<Vec<String>>,
+}
+
+/// What a `get` asks for, as the serve loop is handed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// A pointer, by the pkarr key the requester spelled.
+    Pointer(String),
+    /// The signed packets held for these identities, as the requester spelled them — what
+    /// the server has read of them, handed on as a way to reach them.
+    Packets(Vec<String>),
 }
 
 /// A `get` waiting for whoever holds the state to answer it.
 #[derive(Debug)]
 pub struct GetRequest {
-    /// The pkarr key asked for, as the requester spelled it.
-    pub pointer: String,
+    /// What is asked for.
+    pub ask: Ask,
     /// Who asked: the node id the connection authenticated, from its TLS handshake. Not a
     /// claim the requester made — the one thing about them this side knows for certain.
     pub requester: iroh::EndpointId,
@@ -208,10 +226,78 @@ pub fn get_request(pointer: &str) -> Vec<u8> {
         verb: "get".to_string(),
         record: None,
         target: Some(Target {
-            pointer: pointer.to_string(),
+            pointer: Some(pointer.to_string()),
+            packets: None,
         }),
     })
     .unwrap_or_default()
+}
+
+/// The request frame for a `get` of the packets held for some identities.
+pub fn packets_request(dids: &[String]) -> Vec<u8> {
+    serde_json::to_vec(&Request {
+        verb: "get".to_string(),
+        record: None,
+        target: Some(Target {
+            pointer: None,
+            packets: Some(dids.to_vec()),
+        }),
+    })
+    .unwrap_or_default()
+}
+
+/// A packets reply as bytes: for each identity answered, its name as asked (one byte of
+/// length, then the name) and its packet in pkarr's relay form (two big-endian bytes of
+/// length, then the packet). Identities with no packet held are simply absent. `None` when
+/// a name or a packet will not fit its length, or the reply would exceed [`MAX_REPLY`].
+pub fn encode_packets_reply(packets: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for (did, packet) in packets {
+        let name_len = u8::try_from(did.len()).ok()?;
+        let packet_len = u16::try_from(packet.len()).ok()?;
+        out.push(name_len);
+        out.extend_from_slice(did.as_bytes());
+        out.extend_from_slice(&packet_len.to_be_bytes());
+        out.extend_from_slice(packet);
+    }
+    (out.len() <= MAX_REPLY).then_some(out)
+}
+
+/// Read a packets reply back, or `None` when it is not one.
+pub fn decode_packets_reply(mut bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    while let Some((&name_len, rest)) = bytes.split_first() {
+        let name_len = name_len as usize;
+        if rest.len() < name_len {
+            return None;
+        }
+        let (name, rest) = rest.split_at(name_len);
+        let did = std::str::from_utf8(name).ok()?.to_string();
+        let (len, rest) = rest.split_first_chunk::<2>()?;
+        let len = u16::from_be_bytes(*len) as usize;
+        if rest.len() < len {
+            return None;
+        }
+        let (packet, rest) = rest.split_at(len);
+        out.push((did, packet.to_vec()));
+        bytes = rest;
+    }
+    Some(out)
+}
+
+/// Ask a connected peer for the packets it holds for some identities. `None` for a refusal,
+/// a peer that went away, or a reply that is not one; an empty list when it holds none of
+/// them. The packets are NOT verified here; the caller checks each against the identity
+/// it was asked for.
+pub async fn get_packets(
+    connection: &Connection,
+    dids: &[String],
+) -> Option<Vec<(String, Vec<u8>)>> {
+    let (mut send, mut recv) = connection.open_bi().await.ok()?;
+    send.write_all(&packets_request(dids)).await.ok()?;
+    send.finish().ok()?;
+    let bytes = recv.read_to_end(MAX_REPLY).await.ok()?;
+    decode_packets_reply(&bytes)
 }
 
 /// Ask a connected peer for a pointer. `None` for a refusal, a peer that went away, or a
@@ -383,9 +469,16 @@ impl HeyHandler {
         let (Some(target), Some(gets)) = (req.target, &self.gets) else {
             return Ok(None);
         };
+        let ask = match (target.pointer, target.packets) {
+            (Some(pointer), None) => Ask::Pointer(pointer),
+            (None, Some(dids)) if !dids.is_empty() && dids.len() <= MAX_PACKETS_PER_ASK => {
+                Ask::Packets(dids)
+            }
+            _ => return Ok(None),
+        };
         let (reply, answer) = async_channel::bounded(1);
         let request = GetRequest {
-            pointer: target.pointer,
+            ask,
             requester,
             reply,
         };
@@ -560,6 +653,18 @@ mod tests {
         Option<iroh::EndpointId>,
         iroh::EndpointId,
     ) {
+        served_frame(get_request(pointer), fill)
+    }
+
+    /// `served`, for any request frame.
+    fn served_frame(
+        frame: Vec<u8>,
+        fill: bool,
+    ) -> (
+        Result<Vec<u8>, ()>,
+        Option<iroh::EndpointId>,
+        iroh::EndpointId,
+    ) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let (service, requests) = new_get_queue();
@@ -580,7 +685,7 @@ mod tests {
                     service
                         .queue
                         .try_send(GetRequest {
-                            pointer: "filler".into(),
+                            ask: Ask::Pointer("filler".into()),
                             requester: addr.id,
                             reply,
                         })
@@ -596,13 +701,23 @@ mod tests {
                 }
                 while let Some(req) = requests.next().await {
                     *seen_by_loop.lock().unwrap() = Some(req.requester);
-                    let reply = (req.pointer == "known").then(|| {
-                        encode_pointer_reply(&PointerReply {
-                            packet: b"packet".to_vec(),
-                            object: Some(b"object".to_vec()),
-                        })
-                        .unwrap()
-                    });
+                    let reply = match &req.ask {
+                        Ask::Pointer(p) if p == "known" => Some(
+                            encode_pointer_reply(&PointerReply {
+                                packet: b"packet".to_vec(),
+                                object: Some(b"object".to_vec()),
+                            })
+                            .unwrap(),
+                        ),
+                        Ask::Packets(dids) => encode_packets_reply(
+                            &dids
+                                .iter()
+                                .filter(|d| d.as_str() == "did:dht:held")
+                                .map(|d| (d.clone(), b"signed".to_vec()))
+                                .collect::<Vec<_>>(),
+                        ),
+                        Ask::Pointer(_) => None,
+                    };
                     req.answer(reply);
                 }
             };
@@ -616,7 +731,7 @@ mod tests {
             let ask = async {
                 let conn = client.connect(addr, ALPN).await.unwrap();
                 let (mut send, mut recv) = conn.open_bi().await.unwrap();
-                send.write_all(&get_request(pointer)).await.unwrap();
+                send.write_all(&frame).await.unwrap();
                 send.finish().unwrap();
                 let got = recv.read_to_end(MAX_REPLY).await.map_err(|_| ());
                 conn.close(0u32.into(), b"bye");
@@ -645,6 +760,54 @@ mod tests {
         );
         // The node id the connection authenticated, which is what access is decided on.
         assert_eq!(requester, Some(client));
+    }
+
+    /// Asked for several identities, the server answers with the packets it holds for
+    /// them under the names asked, and leaves the rest out.
+    #[test]
+    fn packets_held_reach_the_requester_under_the_names_asked() {
+        let dids = vec!["did:dht:held".to_string(), "did:dht:other".to_string()];
+        let (got, requester, client) = served_frame(packets_request(&dids), false);
+        assert_eq!(
+            decode_packets_reply(&got.expect("served")),
+            Some(vec![("did:dht:held".to_string(), b"signed".to_vec())])
+        );
+        assert_eq!(requester, Some(client));
+    }
+
+    /// An ask the protocol does not allow is refused before the serve loop sees it: none
+    /// asked for, more than a page, or a pointer and packets at once.
+    #[test]
+    fn a_malformed_packets_ask_is_refused_without_asking_the_loop() {
+        let too_many: Vec<String> = (0..=MAX_PACKETS_PER_ASK)
+            .map(|i| format!("did:dht:{i}"))
+            .collect();
+        let both = serde_json::to_vec(&serde_json::json!({
+            "verb": "get",
+            "target": { "pointer": "known", "packets": ["did:dht:held"] },
+        }))
+        .unwrap();
+        for frame in [packets_request(&[]), packets_request(&too_many), both] {
+            let (got, requester, _) = served_frame(frame, false);
+            assert_eq!(got, Err(()), "refused by a reset");
+            assert_eq!(requester, None, "the loop was never asked");
+        }
+    }
+
+    #[test]
+    fn a_packets_reply_round_trips_and_a_truncated_one_does_not() {
+        let packets = vec![
+            ("did:dht:a".to_string(), b"one".to_vec()),
+            ("did:dht:b".to_string(), vec![7u8; 900]),
+        ];
+        let bytes = encode_packets_reply(&packets).unwrap();
+        assert_eq!(decode_packets_reply(&bytes), Some(packets));
+        assert_eq!(decode_packets_reply(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            decode_packets_reply(&[]),
+            Some(Vec::new()),
+            "an empty reply is none held"
+        );
     }
 
     #[test]

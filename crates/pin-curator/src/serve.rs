@@ -63,9 +63,14 @@ pub struct ServeContext {
 /// every refusal is one reset, and a requester learns nothing from it.
 pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
     while let Some(request) = requests.next().await {
-        let key = short(&request.pointer);
         let node = short(&request.requester.to_string());
-        match answer(&ctx, &request.pointer, &request.requester.to_string()).await {
+        let pin_rpc::Ask::Pointer(pointer) = &request.ask else {
+            log::info!("curator get: refused packets to {node}: not served yet");
+            request.answer(None);
+            continue;
+        };
+        let key = short(pointer);
+        match answer(&ctx, pointer, &request.requester.to_string()).await {
             Ok(served) => {
                 log::info!(
                     "curator get: served {key} to {node}{}",
