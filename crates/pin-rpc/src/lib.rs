@@ -507,9 +507,9 @@ impl HeyHandler {
         };
         let ask = match (target.pointer, target.packets) {
             (Some(pointer), None) => Ask::Pointer(pointer),
-            (None, Some(dids)) if !dids.is_empty() && dids.len() <= MAX_PACKETS_PER_ASK => {
-                Ask::Packets(dids)
-            }
+            // How many it may name is bounded by the frame it arrived in, which was read
+            // under `MAX_FRAME`.
+            (None, Some(dids)) if !dids.is_empty() => Ask::Packets(dids),
             _ => return Ok(None),
         };
         let (reply, answer) = async_channel::bounded(1);
@@ -812,12 +812,11 @@ mod tests {
     }
 
     /// An ask the protocol does not allow is refused before the serve loop sees it: none
-    /// asked for, more than a page, or a pointer and packets at once.
+    /// asked for, more than one frame holds, or a pointer and packets at once.
     #[test]
     fn a_malformed_packets_ask_is_refused_without_asking_the_loop() {
-        let too_many: Vec<String> = (0..=MAX_PACKETS_PER_ASK)
-            .map(|i| format!("did:dht:{i}"))
-            .collect();
+        let too_many: Vec<String> = (0..2_000).map(did).collect();
+        assert!(packets_request(&too_many).len() > MAX_FRAME);
         let both = serde_json::to_vec(&serde_json::json!({
             "verb": "get",
             "target": { "pointer": "known", "packets": ["did:dht:held"] },
