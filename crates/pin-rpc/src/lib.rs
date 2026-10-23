@@ -246,6 +246,42 @@ pub fn packets_request(dids: &[String]) -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// `dids` split into the fewest packets requests, in order, that each fit [`MAX_FRAME`] —
+/// the bound the server reads a request under, and the only bound on how many identities one
+/// ask may name. A did too long to fit a frame on its own is left out, since no request
+/// could carry it.
+///
+/// The reply cannot be what binds: a frame holds about a thousand dids, and a packet in relay
+/// form is at most about a kilobyte, so a full page's reply is near a megabyte against
+/// [`MAX_REPLY`]'s four.
+pub fn packets_pages(dids: &[String]) -> Vec<Vec<String>> {
+    // An empty list's frame, and what each did adds to it: its JSON string, and a comma
+    // before every one but the first.
+    let base = packets_request(&[]).len();
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    let mut page: Vec<String> = Vec::new();
+    let mut len = base;
+    for did in dids {
+        let adds = serde_json::to_vec(did)
+            .map(|j| j.len())
+            .unwrap_or(usize::MAX);
+        if base.saturating_add(adds) > MAX_FRAME {
+            continue;
+        }
+        let with = len + adds + usize::from(!page.is_empty());
+        if with > MAX_FRAME {
+            pages.push(std::mem::take(&mut page));
+            len = base;
+        }
+        len += adds + usize::from(!page.is_empty());
+        page.push(did.clone());
+    }
+    if !page.is_empty() {
+        pages.push(page);
+    }
+    pages
+}
+
 /// A packets reply as bytes: for each identity answered, its name as asked (one byte of
 /// length, then the name) and its packet in pkarr's relay form (two big-endian bytes of
 /// length, then the packet). Identities with no packet held are simply absent. `None` when
@@ -792,6 +828,46 @@ mod tests {
             assert_eq!(got, Err(()), "refused by a reset");
             assert_eq!(requester, None, "the loop was never asked");
         }
+    }
+
+    /// A did:dht-shaped name of the real length, distinct per `i`.
+    fn did(i: usize) -> String {
+        format!("did:dht:{i:0>52}")
+    }
+
+    /// EVERY IDENTITY ASKED ABOUT IS ON SOME PAGE, IN ORDER, AND EVERY PAGE FITS A FRAME.
+    ///
+    /// The frame is the only bound on an ask, so the pages are cut by it: enough dids for
+    /// several frames come back as the fewest pages that hold them — each page full but for
+    /// the last, since one more did would not have fit. A did no frame could carry is the
+    /// only one left out.
+    #[test]
+    fn packets_pages_cover_every_did_within_the_frame() {
+        let dids: Vec<String> = (0..3_000).map(did).collect();
+        let pages = packets_pages(&dids);
+        assert!(
+            pages.len() > 1,
+            "three thousand dids are more than one frame"
+        );
+        assert_eq!(pages.concat(), dids, "every did, once, in order");
+        for (i, page) in pages.iter().enumerate() {
+            assert!(packets_request(page).len() <= MAX_FRAME);
+            if i + 1 < pages.len() {
+                let mut one_more = page.clone();
+                one_more.push(pages[i + 1][0].clone());
+                assert!(
+                    packets_request(&one_more).len() > MAX_FRAME,
+                    "page {i} could have held the next did"
+                );
+            }
+        }
+
+        assert!(packets_pages(&[]).is_empty());
+        let huge = "x".repeat(MAX_FRAME);
+        assert_eq!(
+            packets_pages(&[did(0), huge, did(1)]),
+            vec![vec![did(0), did(1)]]
+        );
     }
 
     #[test]
