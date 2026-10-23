@@ -9,7 +9,7 @@
 //! context the box is writing into (a post's author and whoever has spoken under it), then
 //! the people this identity follows, by person or by channel, then the people they follow,
 //! then everyone else; by name within a band. The distance is the crawl's own, from the
-//! same breadth-first walk over held edges that decides what fades.
+//! same breadth-first walk over held edges that orders what it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 

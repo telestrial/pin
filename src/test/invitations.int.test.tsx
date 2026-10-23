@@ -71,7 +71,6 @@ function holdAlice() {
   docStore.set(
     `${directory_collection()}/${ALICE}`,
     encode({
-      tier: 'full',
       profile: { username: 'alice' },
       channels: [],
       reach: [],

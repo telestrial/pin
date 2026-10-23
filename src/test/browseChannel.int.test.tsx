@@ -125,7 +125,6 @@ function holdFollower(didDht: string) {
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier: 'full',
         profile: { username: didDht, displayName: didDht },
         channels: [],
         reach: [],
@@ -229,7 +228,6 @@ describe('integration: browsing a channel you do not hold', () => {
       `${directory_collection()}/did:dht:fan`,
       new TextEncoder().encode(
         JSON.stringify({
-          tier: 'full',
           profile: { username: 'fan', displayName: 'fan' },
           channels: [],
           reach: [],
@@ -288,7 +286,6 @@ describe('integration: browsing a channel you do not hold', () => {
         'did:dht:later',
         new TextEncoder().encode(
           JSON.stringify({
-            tier: 'full',
             profile: null,
             channels: [],
             reach: [],
@@ -313,7 +310,6 @@ describe('integration: browsing a channel you do not hold', () => {
       `${directory_collection()}/did:dht:fan`,
       new TextEncoder().encode(
         JSON.stringify({
-          tier: 'full',
           profile: { username: 'fan', displayName: 'fan' },
           channels: [],
           reach: [],

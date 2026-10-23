@@ -113,7 +113,6 @@ function holdDirectory() {
     `${directory_collection()}/${THEM}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier: 'full',
         profile: { username: 'them' },
         channels: advertised(),
         reach: [],

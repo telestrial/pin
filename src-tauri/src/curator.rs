@@ -1897,23 +1897,21 @@ pub async fn curator_start_discover(
             own_did,
             DISCOVER_CADENCE,
             now_iso,
-            || now_secs() as i64,
             |result| {
             match result {
                 Ok(o) => {
                     // Quiet when a settled graph has nothing left to read. The frontier is
                     // reported whenever anything happened, because it is the number that
                     // says whether the crawl is keeping up with what it is finding — and
-                    // `unread` because a nonzero one means the eviction sweep sat this
-                    // pass out, which is worth seeing if it never stops.
+                    // `unread` because a nonzero one means part of the held network was
+                    // invisible to this pass, which is worth seeing if it never stops.
                     if o.resolved > 0
                         || o.refreshed > 0
                         || o.unreachable > 0
-                        || o.faded > 0
                         || o.unread > 0
                     {
                         log::info!(
-                            "curator discover: held {} frontier {} revealed {} first {} resolved {} refreshed {} unchanged {} faded {} unreachable {} unread {}",
+                            "curator discover: held {} frontier {} revealed {} first {} resolved {} refreshed {} unchanged {} unreachable {} unread {}",
                             o.held,
                             o.frontier,
                             o.revealed,
@@ -1921,7 +1919,6 @@ pub async fn curator_start_discover(
                             o.resolved,
                             o.refreshed,
                             o.unchanged,
-                            o.faded,
                             o.unreachable,
                             o.unread
                         );

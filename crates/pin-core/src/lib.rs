@@ -1194,7 +1194,6 @@ pub async fn start_discover_loop(
             std::time::Duration::from_secs(cadence_secs as u64),
             // From JS: neither SystemTime nor a date formatter is available on this target.
             || js_sys::Date::new_0().to_iso_string().into(),
-            || (js_sys::Date::now() / 1000.0) as i64,
             |result| {
                 let report = match &result {
                     Ok(o) => serde_json::json!({
@@ -1205,7 +1204,6 @@ pub async fn start_discover_loop(
                         "resolved": o.resolved,
                         "refreshed": o.refreshed,
                         "unchanged": o.unchanged,
-                        "faded": o.faded,
                         "unreachable": o.unreachable,
                         "unread": o.unread,
                     })
@@ -2972,12 +2970,6 @@ pub fn discovery_budget() -> usize {
 #[wasm_bindgen]
 pub fn discovery_refresh_share() -> usize {
     pin_curator::REFRESH_PER_PASS
-}
-
-/// How many identities are kept in full, and so are in the refresh rotation.
-#[wasm_bindgen]
-pub fn discovery_full_cap() -> usize {
-    pin_curator::MAX_FULL
 }
 
 /// Where one subject's conversation is cached. From Rust for the reason `tally_rkey` is:

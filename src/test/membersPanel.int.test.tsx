@@ -56,7 +56,6 @@ const put = (key: string, value: unknown) =>
 /** A directory record as the crawl writes one, with or without an encryption key. */
 function hold(didDht: string, username: string, encKey?: string) {
   put(`${directory_collection()}/${didDht}`, {
-    tier: 'full',
     profile: { username, displayName: username },
     channels: [],
     reach: [],

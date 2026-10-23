@@ -109,8 +109,8 @@ pub use channelsync::{run_channel_sync_loop, ChannelSyncContext, ChannelSyncOutc
 pub use deliver::{deliver_once, run_deliver_loop, DeliverContext, DeliverOutcome};
 pub use discover::{
     directory_record, discover_once, edges_of, frontier, run_discover_loop, visit_person,
-    Candidate, DirectoryRecord, DirectoryTier, DiscoverContext, DiscoverOutcome, Visit, MAX_FULL,
-    MAX_RESOLVES_PER_PASS, REFRESH_PER_PASS,
+    Candidate, DirectoryRecord, DiscoverContext, DiscoverOutcome, Visit, MAX_RESOLVES_PER_PASS,
+    REFRESH_PER_PASS,
 };
 pub use engagement::{
     engagement_once, run_engagement_loop, take_knocks, EngagementContext, EngagementOutcome,
@@ -1574,8 +1574,8 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         }
     }
 
-    // Only on a complete set. A followed person nobody has read yet, or whose record has
-    // faded, is missing from `wanted` for want of a reading — dropping their cache on that
+    // Only on a complete set. A followed person nobody has read yet is missing from
+    // `wanted` for want of a reading — dropping their cache on that
     // would be deleting by absence. What waits is the cleanup, and it runs on the next pass
     // that can say.
     if reading.settled() {

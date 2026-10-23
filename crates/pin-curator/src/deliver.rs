@@ -585,25 +585,6 @@ async fn resolve_endpoints(did: &str) -> Vec<InstanceAddr> {
     ))
 }
 
-/// A held record's endpoints, when there is reason to believe they are current.
-///
-/// Only a FULL record's, and the tier is standing in for freshness because nothing else
-/// can. `seen_at` says when somebody's substance last changed, not when we last looked, so
-/// a record re-read yesterday but unchanged for six months reads as six months old — it
-/// cannot answer "is this address current". What can is the tier: the full set is the
-/// refresh rotation, so its endpoints were re-read within a rotation period, while a faded
-/// record's are as old as whenever it was last read.
-///
-/// The cost of getting that wrong is not abstract. A dial waits `DIAL_TIMEOUT`, and knock
-/// walks the endpoints in turn, so three dead addresses is thirty seconds spent before the
-/// fallback even begins — on a loop that runs every five minutes.
-fn fresh_endpoints(record: &crate::DirectoryRecord) -> Vec<InstanceAddr> {
-    if record.tier != crate::DirectoryTier::Full {
-        return Vec::new();
-    }
-    record.reach.clone()
-}
-
 /// Where a target was last known to be, from what the crawl already read.
 ///
 /// The crawl resolves a packet to find somebody's directory and keeps `_iroh` out of the
@@ -612,11 +593,13 @@ fn fresh_endpoints(record: &crate::DirectoryRecord) -> Vec<InstanceAddr> {
 ///
 /// Empty for an identity nobody has crawled, which is ordinary: a knock's whole purpose is
 /// reaching people outside the graph, and those are exactly the ones no crawl has read.
+///
+/// Every held record's, however long ago it was read. An address that has rotted costs a
+/// dial and then the fallback below, which is why trusting one is safe.
 async fn held_endpoints(ctx: &DeliverContext, did: &str) -> Vec<InstanceAddr> {
     crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did)
         .await
-        .as_ref()
-        .map(fresh_endpoints)
+        .map(|record| record.reach)
         .unwrap_or_default()
 }
 
@@ -1920,10 +1903,9 @@ mod tests {
             .to_string()
     }
 
-    /// A held record at `tier` with one dialable endpoint.
-    fn held(tier: crate::DirectoryTier) -> crate::DirectoryRecord {
+    /// A held record with one dialable endpoint.
+    fn held() -> crate::DirectoryRecord {
         crate::DirectoryRecord {
-            tier,
             profile: None,
             channels: Vec::new(),
             reach: vec![InstanceAddr {
@@ -1939,28 +1921,6 @@ mod tests {
             seen_at: "2026-09-05T00:00:00.000Z".into(),
             packet: None,
         }
-    }
-
-    #[test]
-    fn a_full_records_endpoints_are_fresh_enough_to_dial() {
-        // What the crawl read stays usable, which is the whole saving: the packet that
-        // named their directory carried their endpoints too, so this loop no longer
-        // resolves the same key a second time to learn the same thing.
-        assert_eq!(fresh_endpoints(&held(crate::DirectoryTier::Full)).len(), 1);
-    }
-
-    #[test]
-    fn a_faded_records_endpoints_are_not_fresh_enough() {
-        // Tier standing in for freshness, because nothing else can: `seen_at` says when
-        // their substance last changed, not when we last looked, so a record re-read
-        // yesterday but unchanged for months reads as months old. Only the full tier is in
-        // the refresh rotation, so only its addresses were checked recently.
-        //
-        // The cost of trusting a dead one is not abstract — a dial waits DIAL_TIMEOUT and
-        // knock walks the endpoints in turn, so three stale addresses is thirty seconds
-        // before the live resolve even starts, on a loop that runs every five minutes.
-        assert!(fresh_endpoints(&held(crate::DirectoryTier::Reduced)).is_empty());
-        assert!(fresh_endpoints(&held(crate::DirectoryTier::Minimal)).is_empty());
     }
 
     #[test]
@@ -2036,7 +1996,7 @@ mod tests {
                     show_on_profile: None,
                     visibility: None,
                 }],
-                ..held(crate::DirectoryTier::Full)
+                ..held()
             },
         )
         .await;

@@ -344,12 +344,7 @@ export function HandleDirectory({
       // screen for the price of a doc read, where they used to wait on a DHT lookup and a
       // Sia download — and no card claims anything about channels until the read below
       // says so, because an empty list here renders nothing rather than "none".
-      //
-      // Only a FULL record. A faded one dropped its profile to make room, so rendering
-      // from one would show a person with no name — the pair `tier` is recorded to tell
-      // apart, since the empty fields cannot.
-      const held = await readDirectory(storedKeyHex, handle)
-      const indexed = held?.tier === 'full' ? held : null
+      const indexed = await readDirectory(storedKeyHex, handle)
       if (indexed && !cancelled) {
         // The profile and the follow edges, which the record carries whole — and the cards
         // for whichever channels it names that this device already holds. The record

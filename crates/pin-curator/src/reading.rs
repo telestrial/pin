@@ -12,14 +12,14 @@
 //! loop, the channel-doc sync and the feed all have to agree on this set, and a second
 //! spelling of it is how they would come to disagree.
 //!
-//! A followed person this device cannot answer for — never read, or faded past their
-//! channels — is UNSETTLED rather than empty. They contribute nothing, and a caller that
+//! A followed person this device cannot answer for — never read — is UNSETTLED rather than
+//! empty. They contribute nothing, and a caller that
 //! deletes by absence must not act on a set that has them in it: their channels are missing
 //! because nobody has looked, not because they are gone.
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::discover::{DirectoryRecord, DirectoryTier};
+use crate::discover::DirectoryRecord;
 use crate::SettingsView;
 
 /// One channel this identity reads.
@@ -81,14 +81,9 @@ pub(crate) fn reading(
     }
 
     for did in &settings.handle_follows {
-        // Only a full record carries channels. A reduced or minimal one has faded them, and
-        // absence there is the fade rather than the author's choice.
-        let record = match held.get(did) {
-            Some(r) if r.tier == DirectoryTier::Full => r,
-            _ => {
-                out.unsettled.push(did.clone());
-                continue;
-            }
+        let Some(record) = held.get(did) else {
+            out.unsettled.push(did.clone());
+            continue;
         };
         for c in &record.channels {
             // A private channel is listed for its page and readable only by its members,
@@ -149,9 +144,8 @@ mod tests {
         serde_json::from_str(json).expect("settings")
     }
 
-    fn record(tier: &str, channels: &str) -> DirectoryRecord {
-        serde_json::from_str(&format!(r#"{{"tier":"{tier}","channels":{channels}}}"#))
-            .expect("record")
+    fn record(channels: &str) -> DirectoryRecord {
+        serde_json::from_str(&format!(r#"{{"channels":{channels}}}"#)).expect("record")
     }
 
     fn ids(r: &Reading) -> Vec<&str> {
@@ -168,7 +162,6 @@ mod tests {
         let held = BTreeMap::from([(
             ALICE.to_string(),
             record(
-                "full",
                 r#"[{"channelID":"a1","key":"k1","name":"One"},
                     {"channelID":"a2","key":"k2","name":"Off","showOnProfile":false},
                     {"channelID":"a3","key":"k3","name":"Three","showOnProfile":true},
@@ -193,10 +186,7 @@ mod tests {
         ));
         let held = BTreeMap::from([(
             ALICE.to_string(),
-            record(
-                "full",
-                r#"[{"channelID":"a1","key":"theirs","name":"One"}]"#,
-            ),
+            record(r#"[{"channelID":"a1","key":"theirs","name":"One"}]"#),
         )]);
         let r = reading(&s, &held);
         assert_eq!(ids(&r), vec!["a1"]);
@@ -214,26 +204,11 @@ mod tests {
     }
 
     #[test]
-    fn a_faded_record_is_unsettled_rather_than_empty() {
-        // A reduced record has lost its channels to the fade. Reading that as the author
-        // publishing nothing would drop their whole feed from the cache.
-        let s = settings(&format!(r#"{{"handleFollows":["{ALICE}"]}}"#));
-        for tier in ["reduced", "minimal"] {
-            let held = BTreeMap::from([(ALICE.to_string(), record(tier, "[]"))]);
-            assert_eq!(
-                reading(&s, &held).unsettled,
-                vec![ALICE.to_string()],
-                "{tier}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_full_record_with_no_channels_is_settled() {
+    fn a_record_with_no_channels_is_settled() {
         // Somebody who publishes nothing is an answer, and it is the one a person who
         // unadvertised every channel produces.
         let s = settings(&format!(r#"{{"handleFollows":["{ALICE}"]}}"#));
-        let held = BTreeMap::from([(ALICE.to_string(), record("full", "[]"))]);
+        let held = BTreeMap::from([(ALICE.to_string(), record("[]"))]);
         let r = reading(&s, &held);
         assert!(r.channels.is_empty());
         assert!(r.settled());

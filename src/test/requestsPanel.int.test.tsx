@@ -80,7 +80,6 @@ function named(did: string, username: string) {
   docStore.set(
     `${directory_collection()}/${did}`,
     encode({
-      tier: 'full',
       profile: { username },
       channels: [],
       reach: [],

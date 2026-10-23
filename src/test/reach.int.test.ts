@@ -44,7 +44,6 @@ const NETWORK_FOLLOW = 'did:dht:networkfollow'
 
 /** The crawl's record of somebody, as the doc holds it. */
 function heldRecord(didDht: string): {
-  tier: string
   profile?: { username?: string } | null
   follows: { didDht: string }[]
 } | null {
@@ -52,25 +51,16 @@ function heldRecord(didDht: string): {
   return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
 }
 
-/** What the crawl recorded about them, at the tier it still holds them. */
-function hold(
-  didDht: string,
-  username: string,
-  follows: string[],
-  tier = 'full',
-) {
+/** What the crawl recorded about them. */
+function hold(didDht: string, username: string, follows: string[]) {
   docStore.set(
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier,
-        profile: tier === 'full' ? { username } : null,
+        profile: { username },
         channels: [],
         reach: [],
-        follows:
-          tier === 'minimal'
-            ? []
-            : follows.map((f) => ({ didDht: f, channelID: 'c1' })),
+        follows: follows.map((f) => ({ didDht: f, channelID: 'c1' })),
         handleFollows: [],
         url: 'sia://held',
         epoch: 1,
@@ -160,45 +150,6 @@ describe('the reach ladder', () => {
         NETWORK_FOLLOW,
       ]),
     )
-  })
-
-  it('walks through a reduced record on the edges it still carries', async () => {
-    // The reduced tier exists so distance keeps propagating and the horizon fades rather
-    // than cutting. Its profile is gone, but its edges are real and cost nothing.
-    hold(THEM, '', [HELD_FOLLOW], 'reduced')
-    await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
-
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
-
-    expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
-  })
-
-  it('resolves a minimal record rather than reading it as nobody to walk to', async () => {
-    // A minimal record kept the way back to them and nothing else, so its empty follows
-    // are what the crawl dropped rather than what they publish. Reading that as an answer
-    // stops a walk AT them instead of THROUGH them, and every branch behind them goes
-    // missing — deny-by-absence, in the shape of the sweep that once near-wiped an account.
-    hold(THEM, '', [], 'minimal')
-    await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
-
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
-
-    expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
-  })
-
-  it('records nobody whose record the crawl faded on purpose', async () => {
-    // A record fades because the crawl decided this person is past the horizon. A
-    // transitive hop in a walk is not somebody looking at them, so recording them would
-    // put them back in full only to fade them again, on every walk, forever. A screen that
-    // actually renders them records them.
-    hold(THEM, '', [], 'minimal')
-    await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
-
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
-    await fetch(THEM)
-    await new Promise((r) => setTimeout(r, 10))
-
-    expect(heldRecord(THEM)?.tier).toBe('minimal')
   })
 
   it('reads nobody it could answer from what is held', async () => {

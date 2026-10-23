@@ -162,11 +162,10 @@ function signedInWith(myChannels: OwnedChannel[]) {
   })
 }
 
-/** A directory record the crawl has read, at the tier it still holds them. */
+/** A directory record the crawl has read. */
 function hold(
   didDht: string,
   displayName: string,
-  tier = 'full',
   channels: {
     channelID: string
     key: string
@@ -178,9 +177,7 @@ function hold(
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier,
-        profile:
-          tier === 'full' ? { username: displayName, displayName } : null,
+        profile: { username: displayName, displayName },
         channels,
         reach: [],
         follows: [],
@@ -225,7 +222,6 @@ function holdFollowing(
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier: 'full',
         profile: { username: didDht, displayName: didDht },
         channels: [],
         reach: [],
@@ -402,7 +398,6 @@ describe('integration: your own directory comes from local state', () => {
       `${directory_collection()}/${THEM}`,
       new TextEncoder().encode(
         JSON.stringify({
-          tier: 'full',
           profile: { username: 'them', displayName: 'them' },
           channels: [],
           reach: [],
@@ -544,22 +539,6 @@ describe('integration: your own directory comes from local state', () => {
     )
   })
 
-  it('reads somebody the index could not render', async () => {
-    // A faded record dropped its profile and channels to make room, so rendering from one
-    // would show a person with no name and no work. The visit reads and records them in
-    // one go, so nothing is left for the crawl to read again on its next pass.
-    signedInWith([owned()])
-    hold(THEM, '', 'reduced')
-    visitPerson.mockResolvedValue(read(published('from-the-network')))
-
-    render(directory(THEM))
-
-    await waitFor(() =>
-      expect(screen.getByText('from-the-network')).toBeInTheDocument(),
-    )
-    expect(visitPerson).toHaveBeenCalledWith(expect.any(String), THEM)
-  })
-
   it('counts people and channels as one Following', async () => {
     // Following a person and following one of their channels are one act at two grains,
     // and both are public edges the crawl walks. Split across two numbers a profile would
@@ -685,7 +664,7 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // resolve open is what makes this about ORDER rather than the eventual answer.
     signedInWith([owned()])
     await inTheCache('theirs', 'From the index')
-    hold(THEM, 'them', 'full', [
+    hold(THEM, 'them', [
       { channelID: 'theirs', key: KEY, name: 'Their channel' },
     ])
     let answer: (visit: unknown) => void = () => {}
@@ -708,7 +687,7 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     // would cost a DHT lookup and a Sia download that the read below pays again. It waits
     // for the read that is happening anyway.
     signedInWith([owned()])
-    hold(THEM, 'them', 'full', [
+    hold(THEM, 'them', [
       { channelID: 'theirs', key: KEY, name: 'Their channel' },
     ])
     const { publishInWorld } = await import('./fakeModules')
@@ -951,7 +930,7 @@ describe('integration: a profile is a feed of what its channels published', () =
     await inTheCache('hidden', 'Hidden', [
       post('held but kept off', '2026-09-02T00:00:00.000Z'),
     ])
-    hold(THEM, 'them', 'full', [
+    hold(THEM, 'them', [
       { channelID: 'hidden', key: KEY, name: 'Hidden', showOnProfile: false },
     ])
     let answer: (visit: unknown) => void = () => {}

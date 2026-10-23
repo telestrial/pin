@@ -601,12 +601,8 @@ impl Identity {
             .await;
     }
 
-    /// Record somebody as if they had been read at `seen_iso`.
-    ///
-    /// The only way to test what happens to a record OVER TIME. Decay fires seven days
-    /// after a record was last seen, so on a real network every tier rule is a week of
-    /// waiting away — and it also needs the record ranked past `MAX_FULL`, which on a real
-    /// network means five hundred real identities. Both are a loop counter here.
+    /// Record somebody as if they had been read at `seen_iso`, with nothing published for
+    /// them on the network.
     pub async fn hold_at(&self, did: &str, directory: serde_json::Value, seen_iso: &str) {
         let txt = pin_pkarr::chunk_txt(crate::identity::DIR_PREFIX, "sia://seeded");
         let record = crate::discover::parse_directory(&directory, &txt, "sia://seeded", seen_iso);
@@ -1526,7 +1522,6 @@ mod visibility {
             &who.discover_ctx(),
             &who.did,
             "2026-09-12T00:00:00.000Z".to_string(),
-            1_789_000_000,
             "",
         )
         .await
@@ -4850,7 +4845,7 @@ mod visibility {
     /// The shape that has bitten this repo three times — the orphan sweep, the settings
     /// wipe, the identity publisher — is an inability to read becoming a written claim.
     /// Here it would mean recording carol as an identity with no name and no edges, which
-    /// then fades on schedule and takes her branch of the graph with it.
+    /// takes her branch of the graph with it: nothing she follows reaches the frontier.
     #[tokio::test]
     async fn an_unreachable_stranger_is_not_recorded_as_empty() {
         let world = World::new();
@@ -4976,7 +4971,6 @@ mod visibility {
             &owner.discover_ctx(),
             &owner.did,
             "2026-10-19T00:00:00.000Z".to_string(),
-            crate::iso_secs("2026-10-19T00:00:00.000Z").unwrap(),
             "",
         )
         .await
@@ -5062,7 +5056,6 @@ mod visibility {
             owner.did.clone(),
             std::time::Duration::from_secs(600),
             || "2026-10-19T00:00:00.000Z".to_string(),
-            || 0,
             move |_| *counter.lock().unwrap() += 1,
         );
         let drive = async {
@@ -5099,63 +5092,6 @@ mod visibility {
             _ = spinning => unreachable!("the loop never returns"),
             () = drive => {}
         }
-    }
-
-    /// A record too far out to keep current, and old enough to have gone stale, FADES —
-    /// and keeps the way back to whoever it names.
-    ///
-    /// Neither half of the condition is reachable on a real network in a test: decay needs
-    /// a record seven days old, and the tier boundary needs five hundred identities ranked
-    /// ahead of it. Here both are a parameter and a loop. This is the family of rules that
-    /// shipped on 2026-09-05 with nothing exercising them.
-    #[tokio::test]
-    async fn a_far_and_stale_record_fades_without_losing_the_way_back() {
-        let world = World::new();
-        let john = Identity::new(&world, 1).await;
-
-        john.follows(&[]).await;
-
-        let seeded = "2026-09-01T00:00:00.000Z";
-        let seen = crate::iso_secs(seeded).expect("seed stamp parses");
-
-        // Past MAX_FULL, so the tail of the ranking cannot stay in the refresh set.
-        for i in 0..(crate::discover::MAX_FULL + 20) {
-            john.hold_at(
-                &format!("did:dht:{i:04}"),
-                directory(&format!("person{i}"), &[]),
-                seeded,
-            )
-            .await;
-        }
-
-        // Eight days later.
-        let out = crate::discover_once(
-            &john.discover_ctx(),
-            &john.did,
-            "2026-09-09T00:00:00.000Z".to_string(),
-            seen + 8 * 24 * 60 * 60,
-            "",
-        )
-        .await
-        .expect("pass")
-        .0;
-
-        assert!(out.faded > 0, "the tail of the ranking fades");
-
-        // The last by did sorts last, so it is the one past the cap.
-        let far = john
-            .held("did:dht:0519")
-            .await
-            .expect("still held after fading");
-        assert_ne!(far.tier, crate::DirectoryTier::Full, "it faded");
-        assert!(
-            far.profile.is_none(),
-            "a faded record drops what it looked like",
-        );
-        assert!(
-            !far.url.is_empty(),
-            "and keeps the way back: losing the record entirely loses the person",
-        );
     }
 
     /// A resolve that succeeds with an OLD packet must not become a permanent answer.

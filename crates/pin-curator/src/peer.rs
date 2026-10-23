@@ -800,7 +800,6 @@ mod packet_tests {
 
     fn record_with(packet: Vec<u8>) -> crate::DirectoryRecord {
         crate::DirectoryRecord {
-            tier: crate::DirectoryTier::Full,
             profile: None,
             channels: Vec::new(),
             reach: Vec::new(),

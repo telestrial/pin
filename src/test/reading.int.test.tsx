@@ -60,8 +60,7 @@ const WATCH: SubscriptionRef = {
   addedAt: '2026-09-01T00:00:00.000Z',
 }
 
-/** A directory record as the crawl writes one — no `tier`, which the Rust side reads as
- *  full, exactly as every record written before tiers existed. */
+/** A directory record as the crawl writes one. */
 function directory(channels: unknown[]) {
   return { profile: null, channels, reach: [], follows: [], handleFollows: [] }
 }
@@ -214,22 +213,8 @@ describe('useReading', () => {
       ).toEqual(['a1']),
     )
 
-    // Alice's record fades: her channels are now missing for want of a reading, so the
-    // feed keeps what it has of hers.
-    await act(() => hold(ALICE, { ...directory([]), tier: 'reduced' }))
-    await waitFor(() => expect(useReadingStore.getState().channels).toEqual([]))
-    expect(removeChannel).not.toHaveBeenCalled()
-
     // Bob being unread says nothing about somebody else's channel: a followed person shows
     // only their own. Unfollowing alice takes hers out although bob is still unsettled.
-    await act(() =>
-      hold(ALICE, directory([{ channelID: 'a1', key: 'K1', name: 'One' }])),
-    )
-    await waitFor(() =>
-      expect(
-        useReadingStore.getState().channels?.map((c) => c.channelID),
-      ).toEqual(['a1']),
-    )
     act(() => useAuthStore.setState({ handleFollows: [BOB] }))
     await waitFor(() => expect(removeChannel).toHaveBeenCalledWith('a1'))
   })

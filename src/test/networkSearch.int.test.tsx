@@ -30,13 +30,11 @@ function hold(
   didDht: string,
   username: string,
   channels: { channelID: string; key: string; name: string }[],
-  tier = 'full',
 ) {
   docStore.set(
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier,
         profile: { username, displayName: username },
         channels,
         reach: [],
@@ -136,19 +134,6 @@ describe('searching your network', () => {
     box()
 
     await userEvent.type(screen.getByRole('searchbox'), 'nobody')
-
-    await waitFor(() =>
-      expect(screen.getByText(/Curator has read/)).toBeInTheDocument(),
-    )
-  })
-
-  it('finds nobody a faded record could have named', async () => {
-    // A faded record dropped its profile and channels, so it reaches the corpus with no
-    // name to match. Listing it would put a bare did in the dropdown.
-    hold(THEM, 'bob', [RUST], 'reduced')
-    box()
-
-    await userEvent.type(screen.getByRole('searchbox'), 'rust')
 
     await waitFor(() =>
       expect(screen.getByText(/Curator has read/)).toBeInTheDocument(),

@@ -93,38 +93,10 @@ pub struct DirectoryChannel {
     pub visibility: Option<String>,
 }
 
-/// How much of an identity is still kept.
-///
-/// Nothing is ever deleted: the far network fades rather than disappearing, so what is
-/// always left is the DID this is filed under and where it was last reachable. That is the
-/// floor, and it is deliberate — losing a record entirely would lose the way back to
-/// somebody, where losing their profile only loses what they looked like.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum DirectoryTier {
-    /// Everything one read yields.
-    #[default]
-    Full,
-    /// The edges and the endpoints. Enough to keep walking the graph through them and to
-    /// reach them, without their profile or their channel keys — so distance still
-    /// propagates and the horizon fades rather than cutting.
-    Reduced,
-    /// They exist, and here is where. The floor.
-    Minimal,
-}
-
 /// Everything one read of another identity's directory yields.
+///
+/// Held whole for as long as it is held: nothing here is ever thinned out to save room. A
+/// record changes only when they are read again.
 ///
 /// `profile` and `follows` are opaque `Value`s for the reason the identity publisher keeps
 /// them opaque on the way out: the Curator carries a profile, it does not own its shape.
@@ -132,14 +104,6 @@ pub enum DirectoryTier {
 /// the floor by a stricter type.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DirectoryRecord {
-    /// How much of them is still held.
-    ///
-    /// Recorded rather than inferred from which fields are empty, because an identity that
-    /// publishes no profile and no channels is indistinguishable from one whose profile
-    /// and channels were dropped — and only the second should be read again in full when
-    /// they come back within the horizon.
-    #[serde(default)]
-    pub tier: DirectoryTier,
     /// Their self-asserted profile: username, display name, bio, avatar and cover URLs.
     /// `None` is a real answer — a directory with no profile in it — not a failed read.
     #[serde(default)]
@@ -159,13 +123,11 @@ pub struct DirectoryRecord {
     #[serde(default, rename = "handleFollows")]
     pub handle_follows: Vec<String>,
     /// Their person-follow tally as they publish it — how many follow them as a person, with
-    /// its receipts. Opaque, and faded with the profile: it describes them rather than
-    /// being an edge anybody walks.
+    /// its receipts. Opaque: it describes them rather than being an edge anybody walks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followers: Option<serde_json::Value>,
     /// Their X25519 encryption key, base64, as their directory publishes it — what an
-    /// invitation to them is sealed to, held so sealing one costs no resolve. Never faded:
-    /// like `reach` it is how to get back to them, not what they looked like.
+    /// invitation to them is sealed to, held so sealing one costs no resolve.
     #[serde(rename = "encKey", default, skip_serializing_if = "Option::is_none")]
     pub enc_key: Option<String>,
     /// The directory pointer this was read from. Sia is content-addressed, so an unchanged
@@ -186,14 +148,13 @@ pub struct DirectoryRecord {
     ///
     /// The cost accepted: an identity that is alive but has published nothing looks as old
     /// as one that has gone away. That is the honest reading — it says how old what we
-    /// HOLD is — and it is the right input for eviction, which asks whether a record is
-    /// still worth keeping rather than whether someone answered the phone.
+    /// HOLD is, rather than whether someone answered the phone.
     #[serde(default, rename = "seenAt")]
     pub seen_at: String,
     /// Their signed pkarr packet, as a relay serves it, base64 — captured at the read that
     /// last changed this record's substance, so it can be handed to somebody else as a way
     /// to reach them. Not replaced when only a re-sign moved: that is a timestamp, and a
-    /// timestamp is not substance. Full tier only.
+    /// timestamp is not substance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packet: Option<String>,
 }
@@ -263,9 +224,6 @@ pub(crate) fn parse_directory(
     now_iso: &str,
 ) -> DirectoryRecord {
     DirectoryRecord {
-        // A read always produces the whole thing. Fading is something that happens to a
-        // record later, so reading somebody again is also how a faded one comes back.
-        tier: DirectoryTier::Full,
         // `null` and absent both mean "they publish no profile" — the identity publisher
         // writes an explicit null, so treating one as a value would hold a profile whose
         // every field is missing rather than none at all.
@@ -609,10 +567,9 @@ pub struct DiscoverOutcome {
     /// Held identities re-read whose pointer had NOT moved. The number this loop most wants
     /// to be large: a settled graph confirmed for one DHT resolve each and no downloads.
     pub unchanged: usize,
-    /// Records faded a tier, because they now rank beyond what is kept in full.
-    pub faded: usize,
-    /// Records listed and not readable this pass. Nonzero switches decay off entirely,
-    /// because an edge we could not read is not an edge that is gone.
+    /// Records listed and not readable this pass. Their edges are missing from the frontier
+    /// this pass computed, which is why the number is reported: nonzero means part of the
+    /// held network was invisible to it.
     pub unread: usize,
     /// Identities a re-read turned up that the frontier at the top of this pass could not
     /// have offered. Reported because the ordering it stands for is otherwise legible only
@@ -637,13 +594,13 @@ fn covered_elsewhere(settings: &SettingsView, own_did: &str) -> BTreeSet<String>
 }
 
 /// The standing members of this identity's own members-only channels who are not already
-/// in its graph — the people whose devices `get` must recognize, and so whose records the
-/// crawl keeps current.
+/// in its graph — the people whose devices `get` must recognize, and so who are read
+/// ahead of everything the graph suggests when nothing here holds them yet.
 ///
 /// Not added to the graph: the graph also decides counts, delivery and who the mention
 /// picker offers, and a member is somebody this identity let in, not somebody it follows.
 /// A roster that will not read leaves its channel out; the pass is no worse than before.
-async fn kept_members<N: crate::net::Network>(
+async fn standing_members<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     settings: &SettingsView,
     covered: &BTreeSet<String>,
@@ -689,8 +646,6 @@ async fn held_edges<N: crate::net::Network>(ctx: &DiscoverContext<N>) -> Held {
     for did in dids {
         match read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did).await {
             Some(record) => {
-                held.seen_at.insert(did.clone(), record.seen_at.clone());
-                held.tier.insert(did.clone(), record.tier);
                 held.edges.insert(did, edges_of(&record));
             }
             None => held.unread += 1,
@@ -704,174 +659,10 @@ async fn held_edges<N: crate::net::Network>(ctx: &DiscoverContext<N>) -> Held {
 struct Held {
     /// Who each held identity points at.
     edges: BTreeMap<String, Vec<String>>,
-    /// When each held record last changed.
-    seen_at: BTreeMap<String, String>,
-    /// How much of each is still kept.
-    tier: BTreeMap<String, DirectoryTier>,
-    /// Records listed and not readable this pass.
-    ///
-    /// Counted rather than shrugged off, because it is the whole difference between "they
-    /// are far away" and "we could not see how far away they are". One unreadable record
-    /// hides every edge it carried, so everything it pointed at looks unreachable — and
-    /// unreachable is what decay acts on. That is deny-by-absence, the shape of the sweep
-    /// that once near-wiped an account.
+    /// Records listed and not readable this pass. Counted rather than shrugged off: one
+    /// unreadable record hides every edge it carried, which is the difference between
+    /// "nobody points there" and "we could not see who does".
     unread: usize,
-}
-
-/// How many identities stay FULL — profile, channels and all.
-///
-/// A count rather than a hop count, because a hop count does not bound anything: at a
-/// fan-out of fifty, two hops is 2,500 identities and at two hundred it is 40,000. Sorting
-/// by distance and keeping the nearest N bounds the set for real while still meaning
-/// "the people closest to you".
-///
-/// **It is a freshness cap, not a storage cap**, and the distinction is the whole of what
-/// picks the number. A full record is about 1.5 KB, so even ten thousand of them is 15 MB
-/// and bytes never bind. What binds is that the full tier IS the refresh set:
-///
-/// ```text
-/// MAX_FULL = staleness you accept × passes per day × REFRESH_PER_PASS
-/// ```
-///
-/// At three a pass on a ten-minute cadence, this buys about a day and a bit. What would
-/// object before the disk does, in order: the snapshot mirrors the WHOLE doc on every
-/// substance change and refresh causes those, so around five thousand full records each
-/// pass starts pushing ten megabytes at Sia; past ten thousand HELD, ranking the frontier
-/// measures 600 ms a pass.
-///
-/// **OPEN (2026-09-05, John): the value is provisional.** 500 is a round number, not a
-/// decision — the decision is how out of date somebody's name and avatar may be, and that
-/// has not been made. Set this from that answer when it exists, and say so here.
-pub const MAX_FULL: usize = 500;
-
-/// How many keep their edges as well as their endpoints.
-///
-/// Beyond this only the endpoints survive, which stops distance propagating through them —
-/// so this is the real edge of the map. Generous relative to `MAX_FULL`, because an edge is
-/// tens of bytes and it is what lets the graph be walked at all.
-///
-/// Nothing here is refreshed, so unlike `MAX_FULL` this one really is only about bytes:
-/// five thousand reduced records is about 2.5 MB. Provisional for the same reason and
-/// probably low — the cost it guards against barely exists.
-const MAX_REDUCED: usize = 5_000;
-
-/// How long a record is left alone before it can fade.
-///
-/// So a burst of new reads is not immediately undone, and so an identity that keeps
-/// publishing keeps its place: `seen_at` moves when their substance moves, so staying
-/// active resets this.
-const DECAY_AFTER_SECS: i64 = 7 * 24 * 60 * 60;
-
-/// How much of each held identity is worth keeping, ranked nearest first.
-///
-/// One ranking, two consumers: what should fade, and what should be re-read. Computing it
-/// twice would let the two disagree about where the boundary is, and then a record could
-/// fade out of the full tier on one pass and be re-read into it on the next, forever.
-///
-/// Ranked by distance and then by did, so the boundary is stable — the same held set
-/// decides the same way twice, and two instances of one identity agree without
-/// coordinating.
-fn wanted_tiers(
-    held: &Held,
-    covered: &BTreeSet<String>,
-    keep: &BTreeSet<String>,
-) -> BTreeMap<String, DirectoryTier> {
-    let dist = distances(covered, &held.edges);
-    let mut ranked: Vec<&String> = held.edges.keys().collect();
-    ranked.sort_by_key(|did| (dist.get(*did).copied().unwrap_or(UNREACHED), *did));
-
-    ranked
-        .into_iter()
-        .enumerate()
-        .map(|(rank, did)| {
-            // Somebody this identity follows is the engagement crawl's to keep current, and
-            // never fades however far the graph happens to place them. Nor does a member of
-            // one of its channels, whose devices `get` recognizes by this record.
-            let tier = if covered.contains(did) || keep.contains(did) || rank < MAX_FULL {
-                DirectoryTier::Full
-            } else if rank < MAX_REDUCED {
-                DirectoryTier::Reduced
-            } else {
-                DirectoryTier::Minimal
-            };
-            (did.clone(), tier)
-        })
-        .collect()
-}
-
-/// Which held records should fade a step, and to what.
-///
-/// Nothing is deleted here or anywhere: the floor is `Minimal`, which keeps the DID this is
-/// filed under and where they were last reachable. Losing a record entirely would lose the
-/// way back to somebody; losing their profile only loses what they looked like.
-///
-/// Only downward. Coming back within the horizon is handled by reading them again in full,
-/// not by inventing fields we no longer hold.
-///
-/// Runs only over a COMPLETE reading. Decay acts on how far away somebody is, and a record
-/// we could not open hides every edge it carried — so one unreadable entry makes whole
-/// branches look unreachable and fades them. Doing nothing on a partial read costs a pass;
-/// the alternative is the shape of the sweep that once near-wiped an account.
-///
-/// And never over a reading this pass has already superseded. `reread` is who was gone back
-/// to since `held` was taken, so for them it describes a record that no longer exists —
-/// which would have an identity read back in full and faded again before the pass
-/// ended, spending the read to leave nothing behind. Deciding from a superseded reading is
-/// the same mistake as deciding from an unreadable one, one pass narrower.
-fn decay_plan(
-    held: &Held,
-    wanted: &BTreeMap<String, DirectoryTier>,
-    reread: &BTreeSet<String>,
-    now_secs: i64,
-) -> Vec<(String, DirectoryTier)> {
-    if held.unread > 0 {
-        return Vec::new();
-    }
-    let mut plan = Vec::new();
-    for (did, want) in wanted {
-        if reread.contains(did) {
-            continue;
-        }
-        let have = held.tier.get(did).copied().unwrap_or_default();
-        if *want <= have {
-            continue;
-        }
-        let Some(seen_at) = held.seen_at.get(did) else {
-            continue;
-        };
-        // Never on an inability to read. A timestamp that will not parse means we cannot
-        // tell how old this is, and unknown must not become a decision to discard.
-        let Some(t) = crate::iso_secs(seen_at) else {
-            continue;
-        };
-        if now_secs.saturating_sub(t) < DECAY_AFTER_SECS {
-            continue;
-        }
-        plan.push((did.clone(), *want));
-    }
-    plan
-}
-
-/// The record as it survives at `tier`.
-///
-/// `reach` and `url` are kept at every tier: the first is how to get to them without a
-/// lookup, and the second is what lets a later pass tell, from the pointer alone, whether
-/// anything has changed.
-fn faded(record: &DirectoryRecord, tier: DirectoryTier) -> DirectoryRecord {
-    let mut out = record.clone();
-    out.tier = tier;
-    if tier >= DirectoryTier::Reduced {
-        out.profile = None;
-        out.channels = Vec::new();
-        out.followers = None;
-        // Nobody past the full tier is kept current, so their packet would only age.
-        out.packet = None;
-    }
-    if tier >= DirectoryTier::Minimal {
-        out.follows = Vec::new();
-        out.handle_follows = Vec::new();
-    }
-    out
 }
 
 /// Whether a held record is confirmed current by its pointer alone, no download.
@@ -879,15 +670,8 @@ fn faded(record: &DirectoryRecord, tier: DirectoryTier) -> DirectoryRecord {
 /// Sia is content-addressed, so an unchanged share URL is proof the bytes are identical
 /// rather than a hint — which is what makes the common case one DHT resolve and nothing
 /// else.
-///
-/// The tier is the other half, and without it the shortcut is a trap. It claims our copy
-/// already holds what a download would produce, and a faded copy does not: it dropped the
-/// profile and channels deliberately. So a faded record whose author has published nothing
-/// since would be confirmed on every pass and restored on none — and reading a faded
-/// identity back when it comes close again is the one thing the rotation goes out of its
-/// way to do.
 fn confirmed_by_pointer(record: &DirectoryRecord, url: &str) -> bool {
-    record.url == url && record.tier == DirectoryTier::Full
+    record.url == url
 }
 
 /// Which held records this pass re-reads, and in what order.
@@ -898,43 +682,29 @@ fn confirmed_by_pointer(record: &DirectoryRecord, url: &str) -> bool {
 /// snapshot's next wake — the instance-heartbeat bug of 2026-08-29. The cursor lives in the
 /// loop instead, so a restart resumes from the top and costs nothing.
 ///
-/// Everyone the ranking wants FULL, whatever they currently are. Two things at once, and
-/// deliberately the same thing: keeping the near set current, and reading a faded record
-/// back in full when it comes close again. A re-read produces the whole record either way.
-///
-/// Nobody beyond the full tier. Out there a record is kept because losing somebody is worse
-/// than holding a stale address, not because it is being maintained — refreshing it would
-/// spend the budget that keeps the near set true.
+/// Everybody held is in the rotation. Nothing is held in part, so there is nobody it would
+/// be right to leave unmaintained.
 fn refresh_rotation(
-    wanted: &BTreeMap<String, DirectoryTier>,
+    held: &BTreeMap<String, Vec<String>>,
     after: &str,
     budget: usize,
 ) -> Vec<String> {
-    let full: Vec<&String> = wanted
-        .iter()
-        .filter(|(_, tier)| **tier == DirectoryTier::Full)
-        .map(|(did, _)| did)
-        .collect();
-    full.iter()
+    let all: Vec<&String> = held.keys().collect();
+    all.iter()
         .filter(|did| did.as_str() > after)
-        .chain(full.iter())
-        .take(budget.min(full.len()))
+        .chain(all.iter())
+        .take(budget.min(all.len()))
         .map(|did| (*did).clone())
         .collect()
 }
 
 /// Which held records this pass re-reads, and where the rotation stopped.
-///
-/// The full tier only, in rotation. A faded record is outside it by definition — out there a
-/// record is kept because losing somebody is worse than holding a stale address, not
-/// because it is being maintained — so what brings one back is a screen visiting them,
-/// which reads and records them directly (`visit_person`).
 fn refresh_order(
-    wanted: &BTreeMap<String, DirectoryTier>,
+    held: &BTreeMap<String, Vec<String>>,
     after: &str,
     budget: usize,
 ) -> (Vec<String>, String) {
-    let rotation = refresh_rotation(wanted, after, budget);
+    let rotation = refresh_rotation(held, after, budget);
     let cursor = rotation
         .last()
         .cloned()
@@ -1063,32 +833,24 @@ pub async fn discover_once<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     own_did: &str,
     now_iso: String,
-    now_secs: i64,
     resume_after: &str,
 ) -> Result<(DiscoverOutcome, String), String> {
     let mut outcome = DiscoverOutcome::default();
     let settings = crate::read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
 
     let covered = covered_elsewhere(&settings, own_did);
-    // `held.edges` is updated as this pass reads, because it stops describing the edge set
-    // the moment anything is read and the recompute at the end needs the current one.
-    //
-    // ONLY that field, and the other two consumers of `held` are why: `wanted_tiers` is taken
-    // below before any read, so the tier a record fades by is the one it was ranked at
-    // rather than one a mid-pass edge shifted, and `decay_plan` reads tiers and timestamps
-    // and never edges at all. Moving either to after the reads would quietly put this
-    // pass's own discoveries into what it decides to throw away.
+    // Updated as this pass reads, because it stops describing the edge set the moment
+    // anything is read and the recompute at the end needs the current one.
     let mut held = held_edges(ctx).await;
     outcome.held = held.edges.len();
     outcome.unread = held.unread;
 
     // A member with no record is read at the front. One already held is kept current by
-    // the rotation instead, since `keep` holds it in the full tier.
-    let kept = kept_members(ctx, &settings, &covered).await;
-    let first: BTreeSet<String> = kept
-        .iter()
-        .filter(|did| !held.edges.contains_key(*did))
-        .cloned()
+    // the rotation, like everybody else held.
+    let first: BTreeSet<String> = standing_members(ctx, &settings, &covered)
+        .await
+        .into_iter()
+        .filter(|did| !held.edges.contains_key(did))
         .collect();
     outcome.first = first.len();
 
@@ -1105,9 +867,8 @@ pub async fn discover_once<N: crate::net::Network>(
         .iter()
         .take(MAX_RESOLVES_PER_PASS - refresh_share)
         .collect();
-    let wanted = wanted_tiers(&held, &covered, &kept);
     let (refresh_now, cursor) = refresh_order(
-        &wanted,
+        &held.edges,
         resume_after,
         MAX_RESOLVES_PER_PASS - read_now.len(),
     );
@@ -1132,10 +893,6 @@ pub async fn discover_once<N: crate::net::Network>(
     // Sia is content-addressed, so an unchanged share URL is proof the bytes are identical
     // rather than a hint — which makes the common case one DHT resolve and no download.
     //
-    // Who was actually gone back to, which is what `held` no longer describes. Only the
-    // ones read: an identity that could not be reached left its record exactly as the
-    // reading above found it.
-    let mut reread: BTreeSet<String> = BTreeSet::new();
     // Whether a re-read turned up somebody the frontier above could not have offered. See
     // the recompute below for why that is worth tracking rather than assuming.
     let mut widened = false;
@@ -1160,7 +917,6 @@ pub async fn discover_once<N: crate::net::Network>(
                 with_reach(&record, &resolved, &now_iso),
             )
             .await;
-            reread.insert(did.clone());
             outcome.unchanged += 1;
             continue;
         }
@@ -1190,7 +946,6 @@ pub async fn discover_once<N: crate::net::Network>(
         held.edges.insert(did.clone(), edges.clone());
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh).await;
         ask_about_unread(ctx, did, edges).await;
-        reread.insert(did.clone());
         outcome.refreshed += 1;
     }
 
@@ -1231,21 +986,6 @@ pub async fn discover_once<N: crate::net::Network>(
             }
         }
     }
-
-    for (did, tier) in decay_plan(&held, &wanted, &reread, now_secs) {
-        let Some(record) = read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did).await else {
-            continue;
-        };
-        record_directory(
-            &ctx.doc,
-            &ctx.blobs,
-            ctx.author_id,
-            &did,
-            faded(&record, tier),
-        )
-        .await;
-        outcome.faded += 1;
-    }
     Ok((outcome, cursor))
 }
 
@@ -1260,7 +1000,6 @@ pub async fn run_discover_loop<N: crate::net::Network>(
     own_did: String,
     cadence: Duration,
     now_iso: impl Fn() -> String,
-    now_secs: impl Fn() -> i64,
     on_pass: impl Fn(Result<DiscoverOutcome, String>),
 ) -> ! {
     // Where the refresh rotation resumes, kept here rather than in the doc. A last-checked
@@ -1271,7 +1010,7 @@ pub async fn run_discover_loop<N: crate::net::Network>(
     let mut cursor = String::new();
     let passes = async {
         loop {
-            match discover_once(&ctx, &own_did, now_iso(), now_secs(), &cursor).await {
+            match discover_once(&ctx, &own_did, now_iso(), &cursor).await {
                 Ok((outcome, next)) => {
                     cursor = next;
                     on_pass(Ok(outcome));
@@ -1306,7 +1045,6 @@ mod tests {
 
     fn record() -> DirectoryRecord {
         DirectoryRecord {
-            tier: DirectoryTier::Full,
             profile: Some(serde_json::json!({"username": "alice"})),
             channels: vec![DirectoryChannel {
                 channel_id: "chan-one".into(),
@@ -1533,25 +1271,8 @@ mod tests {
         assert!(!confirmed_by_pointer(&held, "sia://somewhere-else"));
     }
 
-    #[test]
-    fn an_unmoved_pointer_confirms_nothing_about_a_faded_record() {
-        // The shortcut claims our copy already holds what a download would produce, and a
-        // faded copy does not — it dropped the profile and channels on purpose. Confirming
-        // one would leave the rotation unable to do the thing it re-reads faded records
-        // FOR: read somebody back in full when they come close again.
-        for tier in [DirectoryTier::Reduced, DirectoryTier::Minimal] {
-            let stripped = faded(&record(), tier);
-            assert!(!confirmed_by_pointer(&stripped, &stripped.url));
-        }
-    }
-
     fn set(dids: &[&str]) -> BTreeSet<String> {
         dids.iter().map(|d| d.to_string()).collect()
-    }
-
-    /// Nobody asked for anything, and nothing was re-read.
-    fn none() -> BTreeSet<String> {
-        BTreeSet::new()
     }
 
     fn graph(edges: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
@@ -1727,165 +1448,17 @@ mod tests {
         assert_eq!(f[1].distance, UNREACHED);
     }
 
-    /// Epoch seconds, and an ISO stamp for a record last changed `days` ago.
-    fn aged(days: i64) -> (String, i64) {
-        let now = 1_800_000_000_i64;
-        let then = now - days * 24 * 60 * 60;
-        (
-            chrono::DateTime::from_timestamp(then, 0)
-                .unwrap()
-                .to_rfc3339(),
-            now,
-        )
-    }
-
-    /// A held set as one pass read it: who points at whom, how much of each is kept, when
-    /// each last changed, and how many were listed and unreadable.
-    fn holding(
-        edges: &[(&str, &[&str])],
-        tier: DirectoryTier,
-        days_old: i64,
-        unread: usize,
-    ) -> (Held, i64) {
-        let (seen, now) = aged(days_old);
-        let e = graph(edges);
-        (
-            Held {
-                seen_at: e.keys().map(|d| (d.clone(), seen.clone())).collect(),
-                tier: e.keys().map(|d| (d.clone(), tier)).collect(),
-                edges: e,
-                unread,
-            },
-            now,
-        )
-    }
-
-    fn want(pairs: &[(&str, DirectoryTier)]) -> BTreeMap<String, DirectoryTier> {
-        pairs.iter().map(|(d, t)| (d.to_string(), *t)).collect()
-    }
-
-    fn plan_of(plan: &[(String, DirectoryTier)]) -> Vec<(&str, DirectoryTier)> {
-        plan.iter().map(|(d, t)| (d.as_str(), *t)).collect()
-    }
-
-    #[test]
-    fn a_partial_reading_fades_nothing_at_all() {
-        // THE guard. Decay acts on how far away somebody is, and one record that would not
-        // open hides every edge it carried — so whole branches look unreachable. A pass
-        // that could not read everything does not get to decide who is far away.
-        let (held, now) = holding(&[("alice", &[])], DirectoryTier::Full, 400, 1);
-        let wanted = want(&[("alice", DirectoryTier::Minimal)]);
-        assert!(decay_plan(&held, &wanted, &none(), now).is_empty());
-
-        // The same reading, complete: now it is a fact about the graph and the record fades.
-        let (whole, now) = holding(&[("alice", &[])], DirectoryTier::Full, 400, 0);
-        assert_eq!(
-            plan_of(&decay_plan(&whole, &wanted, &none(), now)),
-            [("alice", DirectoryTier::Minimal)]
-        );
-    }
-
-    #[test]
-    fn nothing_fades_before_it_has_had_time_to() {
-        // So a burst of new reads is not immediately undone, and so an identity that keeps
-        // publishing keeps its place: `seen_at` moves when their substance moves.
-        let (held, now) = holding(&[("alice", &[])], DirectoryTier::Full, 1, 0);
-        let wanted = want(&[("alice", DirectoryTier::Reduced)]);
-        assert!(decay_plan(&held, &wanted, &none(), now).is_empty());
-    }
-
-    #[test]
-    fn fading_only_ever_goes_downward() {
-        // Coming back within the horizon is handled by READING them again, not by a plan
-        // that promotes a record to a tier whose fields we no longer hold — which would
-        // mint a full record with an empty profile and call it current.
-        let (held, now) = holding(&[("alice", &[])], DirectoryTier::Minimal, 400, 0);
-        let wanted = want(&[("alice", DirectoryTier::Full)]);
-        assert!(decay_plan(&held, &wanted, &none(), now).is_empty());
-    }
-
-    #[test]
-    fn a_timestamp_we_cannot_read_is_never_a_reason_to_discard() {
-        // Unknown must not become a decision to throw something away. `repack` reads an
-        // unparseable timestamp as very old and that is right THERE, where being wrong
-        // costs one redundant repack; here it would drop what is known about somebody on
-        // the strength of a field we could not parse.
-        let (_, now) = aged(400);
-        let held = Held {
-            seen_at: [("alice".to_string(), "not a timestamp".to_string())]
-                .into_iter()
-                .collect(),
-            tier: [("alice".to_string(), DirectoryTier::Full)]
-                .into_iter()
-                .collect(),
-            edges: graph(&[("alice", &[])]),
-            unread: 0,
-        };
-        let wanted = want(&[("alice", DirectoryTier::Minimal)]);
-        assert!(decay_plan(&held, &wanted, &none(), now).is_empty());
-    }
-
-    #[test]
-    fn somebody_this_identity_follows_never_fades() {
-        // Followed directly, so the engagement crawl keeps them current and their record is
-        // not this loop's to thin out — however far the graph happens to place them.
-        let (held, _) = holding(&[("mine", &[]), ("far", &[])], DirectoryTier::Full, 400, 0);
-        let wanted = wanted_tiers(&held, &set(&["mine"]), &none());
-        assert_eq!(wanted["mine"], DirectoryTier::Full);
-    }
-
-    #[test]
-    fn a_member_of_an_own_channel_never_fades() {
-        // Past the cap by did order, with nothing near: a member stays full regardless, since
-        // `get` recognizes their devices by this record.
-        let mut people: Vec<(String, Vec<String>)> = (0..MAX_FULL + 5)
-            .map(|i| (format!("p{i:04}"), Vec::new()))
-            .collect();
-        people.push(("zz-member".into(), Vec::new()));
-        let refs: Vec<(&str, &[String])> = people
-            .iter()
-            .map(|(d, e)| (d.as_str(), e.as_slice()))
-            .collect();
-        let edges: Vec<(&str, &[&str])> = refs.iter().map(|(d, _)| (*d, &[][..])).collect();
-        let (held, _) = holding(&edges, DirectoryTier::Full, 400, 0);
-        let wanted = wanted_tiers(&held, &none(), &set(&["zz-member"]));
-        assert_eq!(wanted["zz-member"], DirectoryTier::Full);
-        assert_ne!(
-            wanted["p0504"],
-            DirectoryTier::Full,
-            "the cap still applies to the rest"
-        );
-    }
-
-    #[test]
-    fn what_fades_is_what_gets_re_read_when_it_comes_back() {
-        // The two consumers of one ranking. A record the ranking wants FULL is in the
-        // rotation whatever it currently is, so a faded identity that comes close again is
-        // read back whole — and computing the boundary twice would let it fade on one pass
-        // and be re-read on the next, forever.
-        let wanted = want(&[
-            ("near", DirectoryTier::Full),
-            ("far", DirectoryTier::Minimal),
-        ]);
-        assert_eq!(refresh_rotation(&wanted, "", 8), ["near"]);
-    }
-
     #[test]
     fn the_rotation_resumes_where_the_last_pass_stopped() {
         // Round-robin rather than a last-checked timestamp, because a timestamp advancing
         // on every check is a field moving on a timer — which re-mirrors the whole doc to
         // Sia on the snapshot's next wake.
-        let wanted = want(&[
-            ("a", DirectoryTier::Full),
-            ("b", DirectoryTier::Full),
-            ("c", DirectoryTier::Full),
-            ("d", DirectoryTier::Full),
-        ]);
+        let held = graph(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])]);
 
-        assert_eq!(refresh_rotation(&wanted, "", 2), ["a", "b"]);
-        assert_eq!(refresh_rotation(&wanted, "b", 2), ["c", "d"]);
+        assert_eq!(refresh_rotation(&held, "", 2), ["a", "b"]);
+        assert_eq!(refresh_rotation(&held, "b", 2), ["c", "d"]);
         // And wraps, so the last of them is followed by the first rather than by nothing.
-        assert_eq!(refresh_rotation(&wanted, "d", 2), ["a", "b"]);
+        assert_eq!(refresh_rotation(&held, "d", 2), ["a", "b"]);
     }
 
     #[test]
@@ -1893,59 +1466,10 @@ mod tests {
         // Wrapping is what makes that possible: with fewer held than budget, chaining the
         // list to itself hands the pass the same did more than once and spends the budget
         // re-reading one person.
-        let wanted = want(&[("a", DirectoryTier::Full), ("b", DirectoryTier::Full)]);
-        let rotation = refresh_rotation(&wanted, "", 8);
+        let held = graph(&[("a", &[]), ("b", &[])]);
+        let rotation = refresh_rotation(&held, "", 8);
         assert_eq!(rotation.len(), 2);
         assert_eq!(rotation.iter().collect::<BTreeSet<_>>().len(), 2);
-    }
-
-    #[test]
-    fn a_record_re_read_this_pass_does_not_fade_on_it() {
-        // `held` was taken before the pass spent its budget, so for anybody gone back to
-        // since it describes a record that no longer exists. Without this an identity is
-        // read back in full and faded again before the pass ends — the read spent to leave
-        // nothing behind.
-        let (held, now) = holding(&[("far", &[])], DirectoryTier::Full, 30, 0);
-        let wanted = want(&[("far", DirectoryTier::Reduced)]);
-
-        assert_eq!(
-            plan_of(&decay_plan(&held, &wanted, &none(), now)),
-            [("far", DirectoryTier::Reduced)]
-        );
-        assert!(decay_plan(&held, &wanted, &set(&["far"]), now).is_empty());
-    }
-
-    #[test]
-    fn a_faded_record_keeps_the_way_back_to_whoever_it_names() {
-        // The floor, and the reason nothing is deleted. What survives every tier is where
-        // they were last reachable and the pointer that says whether anything has moved —
-        // so a faded identity can always be read again, and the graph never loses a person
-        // outright, only what they looked like.
-        let full = record();
-
-        let mut full = full;
-        full.followers = Some(serde_json::json!({"kinds": {"follow": {"count": 3}}}));
-        full.enc_key = Some(pin_crypto::b64_encode(&[7u8; 32]));
-        let reduced = faded(&full, DirectoryTier::Reduced);
-        assert_eq!(reduced.tier, DirectoryTier::Reduced);
-        assert_eq!(reduced.profile, None);
-        assert!(reduced.channels.is_empty());
-        // A count describes them, like the profile does, and goes with it.
-        assert_eq!(reduced.followers, None);
-        // Edges survive a step, so distance still propagates and the horizon fades rather
-        // than cutting.
-        assert_eq!(reduced.follows, full.follows);
-        assert_eq!(reduced.reach, full.reach);
-        assert_eq!(reduced.url, full.url);
-
-        let minimal = faded(&full, DirectoryTier::Minimal);
-        assert!(minimal.follows.is_empty());
-        assert!(minimal.handle_follows.is_empty());
-        assert_eq!(minimal.reach, full.reach);
-        // The key to seal to them is kept with the way to reach them: what is lost by fading
-        // is what they looked like, never how to get back to them.
-        assert_eq!(minimal.enc_key, full.enc_key);
-        assert_eq!(minimal.url, full.url);
     }
 
     #[test]
@@ -2146,7 +1670,6 @@ mod tests {
                 "profile",
                 "reach",
                 "seenAt",
-                "tier",
                 "url",
             ]
         );
@@ -2319,7 +1842,6 @@ mod packet_tests {
     #[test]
     fn a_reach_refresh_carries_the_packet_it_read() {
         let mut held = crate::DirectoryRecord {
-            tier: crate::DirectoryTier::Full,
             profile: None,
             channels: Vec::new(),
             reach: Vec::new(),
@@ -2348,33 +1870,6 @@ mod packet_tests {
         );
         held.packet = None;
         assert_eq!(super::with_reach(&held, &resolved, "now").packet, None);
-    }
-
-    /// Fading past the full tier drops the packet, since nobody out there is kept current.
-    #[test]
-    fn fading_drops_the_packet() {
-        let record = crate::DirectoryRecord {
-            tier: crate::DirectoryTier::Full,
-            profile: None,
-            channels: Vec::new(),
-            reach: Vec::new(),
-            follows: Vec::new(),
-            handle_follows: Vec::new(),
-            followers: None,
-            enc_key: None,
-            url: "sia://carol-dir".into(),
-            epoch: 1,
-            seen_at: String::new(),
-            packet: Some("AAAA".into()),
-        };
-        assert_eq!(
-            super::faded(&record, crate::DirectoryTier::Full).packet,
-            Some("AAAA".into())
-        );
-        assert_eq!(
-            super::faded(&record, crate::DirectoryTier::Reduced).packet,
-            None
-        );
     }
 }
 

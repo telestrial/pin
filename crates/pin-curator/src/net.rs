@@ -1,8 +1,8 @@
 //! The two network reads the crawl makes, behind a seam.
 //!
 //! Reading somebody is exactly this: resolve their key to a packet, download the blob the
-//! packet points at. Everything else a pass does — ranking the frontier, deciding what
-//! fades, writing a record — is pure, or is a doc write. So these two are the whole of
+//! packet points at. Everything else a pass does — ranking the frontier, choosing whom to
+//! re-read, writing a record — is pure, or is a doc write. So these two are the whole of
 //! what stands between the crawl's logic and a test of it.
 //!
 //! The seam exists because of what this crate is for. Pin's substrate decides **who can

@@ -16,7 +16,6 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
   discovery_budget,
   discovery_frontier,
-  discovery_full_cap,
   discovery_refresh_share,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
@@ -213,9 +212,9 @@ describe('the discovery crawl over synthetic graphs', () => {
   // SCALES is declared further down; the describe body finishes before any test callback
   // runs, so referencing it here is fine and keeps the tripwire beside the cases it uses.
   it('reports what the shipped constants cost at each scale', () => {
-    // The numbers behind the two tuning choices, measured rather than guessed: how much of
-    // the graph the crawl holds in full, how long the refresh rotation takes to come back
-    // round to any one of them, and how long a cold start takes to see everybody. All of it
+    // The numbers behind the two tuning choices, measured rather than guessed: how long the
+    // refresh rotation takes to come back round to anybody held, and how long a cold start
+    // takes to see everybody. All of it
     // falls out of constants the Curator actually uses, so changing one moves this table.
     //
     // Coverage is SIMULATED up to LARGE and projected for HUGE, because ten thousand
@@ -241,25 +240,24 @@ describe('the discovery crawl over synthetic graphs', () => {
       // and if that stops being true, the projection below stops meaning anything.
       if (simulate) expect(Math.abs(passes - projected)).toBeLessThanOrEqual(2)
 
-      const full = Math.min(reachable, discovery_full_cap())
+      // Everybody reached is held, and everybody held is in the rotation.
       return {
         scale: c.name,
         reachable,
         'days to cover': days(passes) + (simulate ? '' : ' (projected)'),
-        'held full': full,
         'refresh period (days)': days(
-          Math.ceil(full / discovery_refresh_share()),
+          Math.ceil(reachable / discovery_refresh_share()),
         ),
       }
     })
     // Printed for whoever is tuning the constants. The runner swallows console output on a
     // passing test, so the ASSERTIONS below are what actually holds the line — this is a
-    // convenience for a person changing `MAX_FULL` or `REFRESH_PER_PASS` and wanting to see
+    // convenience for a person changing `MAX_RESOLVES_PER_PASS` or `REFRESH_PER_PASS` and wanting to see
     // what it did.
     console.table(rows)
 
     // Gated, so this is a measurement rather than a print statement: every scale has
-    // somebody to find, and the near set comes round inside a month or a held profile could
+    // somebody to find, and the rotation comes round inside a month or a held profile could
     // be a season out of date.
     for (const r of rows) {
       expect(r.reachable).toBeGreaterThan(0)

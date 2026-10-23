@@ -46,30 +46,19 @@ export function makeReach(
       p = (async () => {
         if (appKeyHex) {
           const held = await readDirectory(appKeyHex, didDht)
-          // A minimal record kept only the way back to them — the crawl dropped the edges
-          // to make room — so reading it as an answer says this person follows nobody,
-          // and a walk would stop at them rather than through them. A reduced record still
-          // carries its edges, which is what that tier is FOR.
-          if (held && held.tier !== 'minimal') {
+          if (held) {
             return {
               follows: held.follows,
               handleFollows: held.handleFollows,
             }
           }
-          if (!held) {
-            // Never read, so the Curator reads them and records what it read: the walk
-            // pays the lookup once, and every later walk is a doc read.
-            const visit = await visitPerson(appKeyHex, didDht).catch(() => null)
-            return visit?.kind === 'read' ? fromDoc(visit.record) : null
-          }
-          // A faded one is read without being recorded. A record fades because the crawl
-          // decided this person is past the horizon, and a transitive hop in a walk is not
-          // somebody looking at them — recording them in full would only fade them again,
-          // for every walk, forever. A screen that actually renders them records them.
+          // Never read, so the Curator reads them and records what it read: the walk pays
+          // the lookup once, and every later walk is a doc read.
+          const visit = await visitPerson(appKeyHex, didDht).catch(() => null)
+          return visit?.kind === 'read' ? fromDoc(visit.record) : null
         }
-        // Read over the network directly, recording nothing: a faded hop, or anyone at
-        // all without an AppKey — there is no Curator to read with then, which is the
-        // socialGraph harness.
+        // Read over the network directly, recording nothing: anyone at all without an
+        // AppKey — there is no Curator to read with then, which is the socialGraph harness.
         const resolved = await resolveIdentityDoc(client, didDht).catch(
           () => null,
         )

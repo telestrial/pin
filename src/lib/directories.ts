@@ -58,30 +58,21 @@ export type DirectoryProfile = {
  *  a record only when its substance moved, so an identity that is alive but has published
  *  nothing keeps an old stamp. That is the honest reading: it says how old what we hold
  *  is. */
-/** How much of an identity is still kept.
- *
- *  Nothing is ever deleted: the far network fades rather than disappearing, so what is
- *  always left is the DID and where they were last reachable. A reduced record has lost its
- *  profile and channels; a minimal one has lost its edges too. */
-export type DirectoryTier = 'full' | 'reduced' | 'minimal'
-
 export type DirectoryRecord = {
-  tier: DirectoryTier
   profile: DirectoryProfile | null
   channels: DirectoryChannel[]
   reach: DirectoryReach[]
   follows: { didDht: string; channelID: string; name?: string }[]
   handleFollows: string[]
-  /** Their published person-follow tally; dropped when the record fades. */
+  /** Their published person-follow tally. */
   followers?: PersonTally
-  /** Their X25519 encryption key, base64 — what an invitation to them is sealed to. Kept at
-   *  every tier, like `reach`: it is how to get back to them. */
+  /** Their X25519 encryption key, base64 — what an invitation to them is sealed to. */
   encKey?: string
   url: string
   epoch: number
   seenAt: string
   /** Their signed pkarr packet as a relay serves it, base64, from the read that last
-   *  changed this record's substance. Full tier only. */
+   *  changed this record's substance. */
   packet?: string
 }
 
@@ -110,54 +101,35 @@ export async function readDirectory(
 
 /** The whole held index, in the shape a search reads.
  *
- *  Only FULL records contribute. A faded one dropped its profile and channels to make room,
- *  so it carries no name to match — including it would put people in the corpus that no
- *  query can ever reach, and would make the corpus size say something untrue about what is
- *  findable.
- *
  *  Built once and queried many times: this is one doc read per held identity, so a query
  *  running it per keystroke would scan the entire index every character. */
 export async function searchableDirectories(
   appKeyHex: string,
 ): Promise<SearchablePerson[]> {
   const held = await listDirectories(appKeyHex)
-  return held
-    .filter(({ record }) => record.tier === 'full' || !record.tier)
-    .map(({ didDht, record }) => ({
-      didDht,
-      username: record.profile?.username,
-      displayName: record.profile?.displayName,
-      avatarURL: record.profile?.avatarURL,
-      channels: record.channels,
-    }))
+  return held.map(({ didDht, record }) => ({
+    didDht,
+    username: record.profile?.username,
+    displayName: record.profile?.displayName,
+    avatarURL: record.profile?.avatarURL,
+    channels: record.channels,
+  }))
 }
 
-/** The follow edges every held record carries, for a reverse scan.
- *
- *  A wider corpus than {@link searchableDirectories}: search needs a NAME and a faded
- *  record dropped its profile, but a REDUCED record still keeps its follows — only a
- *  minimal one drops them. So a person who has faded out of the searchable set still
- *  counts toward who they follow, which is the honest reading, since fading is this
- *  device forgetting rather than them having stopped.
- *
- *  A minimal record contributes nothing, and that is an absence of information rather
- *  than an absence of edges: we dropped them to make room. The count is graph-scoped
- *  anyway, so it understates for this reason among several.
- */
+/** The follow edges every held record carries, for a reverse scan. The count is
+ *  graph-scoped: it says who among the people this identity holds follows somebody. */
 export async function followerEdges(
   appKeyHex: string,
 ): Promise<FollowerEdges[]> {
   const held = await listDirectories(appKeyHex)
-  return held
-    .filter(({ record }) => record.tier !== 'minimal')
-    .map(({ didDht, record }) => ({
-      didDht,
-      follows: (record.follows ?? []).map((f) => ({
-        didDht: f.didDht,
-        channelID: f.channelID,
-      })),
-      handleFollows: record.handleFollows ?? [],
-    }))
+  return held.map(({ didDht, record }) => ({
+    didDht,
+    follows: (record.follows ?? []).map((f) => ({
+      didDht: f.didDht,
+      channelID: f.channelID,
+    })),
+    handleFollows: record.handleFollows ?? [],
+  }))
 }
 
 /** Every identity the crawl has read, by did:dht.

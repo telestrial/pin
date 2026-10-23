@@ -58,26 +58,17 @@ function Person({ didDht }: { didDht: string }) {
 /** The crawl's record of somebody, as the doc holds it. */
 function heldRecord(
   didDht: string,
-): { tier: string; profile?: { username?: string } | null } | null {
+): { profile?: { username?: string } | null } | null {
   const bytes = docStore.get(`${directory_collection()}/${didDht}`)
   return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
 }
 
-function hold(
-  didDht: string,
-  username: string,
-  avatarURL: string,
-  tier = 'full',
-) {
+function hold(didDht: string, username: string, avatarURL: string) {
   docStore.set(
     `${directory_collection()}/${didDht}`,
     new TextEncoder().encode(
       JSON.stringify({
-        tier,
-        profile:
-          tier === 'full'
-            ? { username, displayName: username, avatarURL }
-            : null,
+        profile: { username, displayName: username, avatarURL },
         channels: [],
         reach: [],
         follows: [],
@@ -136,36 +127,6 @@ describe('rendering a person', () => {
     await waitFor(() =>
       expect(screen.getByTestId('name')).toHaveTextContent('from-the-network'),
     )
-  })
-
-  it('resolves someone whose record has faded rather than reading it as no name', async () => {
-    // A faded record kept its endpoints and dropped its profile, so an empty profile
-    // there means the crawl let it go — not that they publish none. Reading it as an
-    // answer names them `did:dht:…` forever, because nothing else would ever look at
-    // them again.
-    const them = 'did:dht:fadedperson'
-    hold(them, '', '', 'reduced')
-    await publish(them, 'from-the-network', 'sia://network-avatar')
-
-    render(<Person didDht={them} />)
-
-    await waitFor(() =>
-      expect(screen.getByTestId('name')).toHaveTextContent('from-the-network'),
-    )
-  })
-
-  it('records a faded person back in full once read', async () => {
-    // The other half, and the one that outlives the session: reading them is the only
-    // thing that brings a faded profile back, since the refresh rotation re-reads the full
-    // tier and a faded record is by definition outside it.
-    const them = 'did:dht:fadedandwanted'
-    hold(them, '', '', 'minimal')
-    await publish(them, 'from-the-network', 'sia://network-avatar')
-
-    render(<Person didDht={them} />)
-
-    await waitFor(() => expect(heldRecord(them)?.tier).toBe('full'))
-    expect(heldRecord(them)?.profile?.username).toBe('from-the-network')
   })
 
   it('reads nobody it could name from a full record', async () => {

@@ -767,8 +767,8 @@ if (import.meta.env.DEV || inTauri()) {
   //
   // The index is state that no log can show you: a pass reports what it DID, and the
   // question after a live run is what it is now sitting on — how much of the network is
-  // held, how much of it has faded past being findable, and whether the order it will read
-  // in makes sense. `Pin.log` on desktop already carries the pass outcomes (`curator
+  // held, how much of it carries a name, and whether the order it will read in makes
+  // sense. `Pin.log` on desktop already carries the pass outcomes (`curator
   // discover:` lines), so nothing here duplicates them.
   //
   // The frontier is computed by THE REAL RUST FUNCTION the loop uses, over this identity's
@@ -782,23 +782,13 @@ if (import.meta.env.DEV || inTauri()) {
     const { listDirectories } = await import('./lib/directories')
     const held = await listDirectories(hex)
 
-    // Tier is the number that says how much of what is held is still USABLE: a faded record
-    // keeps the way back to somebody and nothing else, so it is in the index without being
-    // findable, resolvable for a name, or walkable for its edges.
-    const tiers = { full: 0, reduced: 0, minimal: 0, untiered: 0 }
     let withProfile = 0
     let channels = 0
     for (const { record } of held) {
-      const tier = record.tier ?? 'untiered'
-      tiers[tier as keyof typeof tiers] =
-        (tiers[tier as keyof typeof tiers] ?? 0) + 1
       if (record.profile) withProfile++
       channels += record.channels?.length ?? 0
     }
     out.push(`held: ${held.length}`)
-    out.push(
-      `  tiers: full=${tiers.full} reduced=${tiers.reduced} minimal=${tiers.minimal}${tiers.untiered ? ` untiered=${tiers.untiered}` : ''}`,
-    )
     out.push(`  searchable: ${withProfile} profile(s), ${channels} channel(s)`)
 
     // This identity's own graph, which the crawl deliberately does NOT read: the engagement
