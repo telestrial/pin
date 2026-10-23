@@ -412,11 +412,6 @@ export function discovery_budget(): number;
 export function discovery_frontier(r0_json: string, held_json: string, first_json: string): string;
 
 /**
- * How many identities are kept in full, and so are in the refresh rotation.
- */
-export function discovery_full_cap(): number;
-
-/**
  * How much of that budget is reserved for re-reading identities already held.
  */
 export function discovery_refresh_share(): number;
@@ -1268,7 +1263,6 @@ export interface InitOutput {
     readonly directory_record_from: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly discovery_budget: () => number;
     readonly discovery_frontier: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-    readonly discovery_full_cap: () => number;
     readonly discovery_refresh_share: () => number;
     readonly encrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly encrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
