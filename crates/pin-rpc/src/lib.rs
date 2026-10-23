@@ -97,10 +97,6 @@ pub const MAX_REPLY: usize = 4 * 1024 * 1024;
 /// it is not a rate limit.
 pub const MAX_GETS_IN_FLIGHT: usize = 64;
 
-/// The most identities one `get` may ask packets for. Past it the request is refused whole,
-/// so a requester learns to ask in pages rather than that some were dropped.
-pub const MAX_PACKETS_PER_ASK: usize = 64;
-
 /// Sent when a knock is refused, to reset the stream rather than close it cleanly.
 ///
 /// The code itself is never read: a sender only needs its read to fail, and reading a
