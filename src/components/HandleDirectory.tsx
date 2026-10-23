@@ -141,9 +141,7 @@ async function cachedChannels(
  *
  *  Runs even for a channel a card already rendered from the cache — the same thing landing
  *  means for the profile above. `sub/` is only as fresh as the pull loop that fills it, and
- *  that loop is exactly what the curation kill switch turns off, whose own contract is that
- *  reads still resolve on demand. A page that read the cache and stopped would be the one
- *  place that stopped honouring it.
+ *  landing on a page is going to look.
  *
  *  `held` is what is already on screen, and a channel whose re-read fails keeps its card:
  *  the network saying nothing is not the author saying the channel is gone. A channel in

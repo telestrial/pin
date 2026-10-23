@@ -127,7 +127,6 @@ pub fn run() {
         .manage(pkarr::PkarrState::default())
         .invoke_handler(tauri::generate_handler![
             curator::start_curator,
-            curator::stop_curator,
             curator::curator_status,
             curator::curator_doc_ticket,
             curator::docs_namespace,

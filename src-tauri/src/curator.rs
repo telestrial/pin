@@ -39,7 +39,7 @@ use crate::docstore::DocEngine;
 /// Shared handle to the running Curator's doc engine. Populated by the Curator loop
 /// when the engine comes up and cleared on stop; the `docs_*` IPC commands read it to
 /// serve the frontend's record CRUD against the SAME persistent replica the Curator
-/// serves over iroh. `None` whenever curation is off / the engine hasn't come up.
+/// serves over iroh. `None` until the engine has come up.
 type DocSlot = Arc<Mutex<Option<Arc<DocEngine>>>>;
 
 /// Shared handle to the running Curator's iroh endpoint, for loops that DIAL rather than
@@ -339,13 +339,6 @@ pub fn start_curator(
     CuratorState::snapshot(&inner)
 }
 
-#[tauri::command]
-pub fn stop_curator(state: tauri::State<CuratorState>) -> CuratorStatus {
-    let mut inner = state.0.lock().unwrap();
-    inner.shut_down();
-    CuratorState::snapshot(&inner)
-}
-
 /// Stop the Curator and delete everything it keeps on disk.
 ///
 /// For the full reset, which otherwise clears Sia, the atproto-era records, and the
@@ -416,7 +409,7 @@ pub fn curator_doc_ticket(state: tauri::State<CuratorState>) -> Option<String> {
 // needs for multi-MB uploads.
 
 /// Clone out the running engine handle without holding the state lock across an await.
-/// `Err` when curation is off / the engine hasn't come up.
+/// `Err` until the engine has come up.
 pub(crate) fn current_engine(state: &CuratorState) -> Result<Arc<DocEngine>, String> {
     let slot = state.0.lock().unwrap().doc_slot.clone();
     let engine = slot.lock().unwrap().clone();

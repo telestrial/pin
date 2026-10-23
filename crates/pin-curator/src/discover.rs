@@ -800,8 +800,7 @@ async fn read_person<N: crate::net::Network>(
 /// A screen landing on somebody: read them now, record what was read, and answer with it.
 ///
 /// Read directly rather than through the person queue or a discovery pass, because the page
-/// waits on it — and so it works with curation off, which promises reads still resolve on
-/// demand. Through the crawl's network, so their own instances are asked first.
+/// waits on it. Through the crawl's network, so their own instances are asked first.
 ///
 /// This identity is answered from nothing: local state holds it, and the crawl never
 /// records it.

@@ -64,7 +64,6 @@ describe('integration: curator loop gating on the doc restore', () => {
     useAuthStore.setState({
       client: account.client,
       storedKeyHex: 'a1'.repeat(32),
-      curationEnabled: true,
     })
     useCuratorStore.getState().set({ docRestore: 'pending' })
   })

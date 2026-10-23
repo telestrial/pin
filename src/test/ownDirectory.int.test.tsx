@@ -722,9 +722,7 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
 
   it('re-reads a channel it drew from the cache', async () => {
     // What landing means, for a card. `sub/` is only as fresh as the pull loop that fills
-    // it, and the curation kill switch turns that loop off — its contract being that reads
-    // still resolve on demand. A page that read the cache and stopped would be the one
-    // place that stopped honouring it.
+    // it, and landing on a page is going to look.
     signedInWith([owned()])
     await inTheCache('theirs', 'Stale name')
     const { publishInWorld } = await import('./fakeModules')

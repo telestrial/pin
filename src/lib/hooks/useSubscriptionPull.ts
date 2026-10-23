@@ -25,13 +25,9 @@ const SUB_COLLECTION = 'sub'
 export function useSubscriptionPull() {
   const client = useAuthStore((s) => s.client)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
-  // The curation kill switch (Curate page). Off = this instance stops working the
-  // network in the background; reads still resolve on demand, they just stop being
-  // kept ahead of you.
-  const curationEnabled = useAuthStore((s) => s.curationEnabled)
 
   useEffect(() => {
-    if (!curationEnabled || !client || !appKeyHex) return
+    if (!client || !appKeyHex) return
     const key = appKeyHex
     let cancelled = false
 
@@ -99,5 +95,5 @@ export function useSubscriptionPull() {
       cancelled = true
       unsubChanges?.()
     }
-  }, [client, appKeyHex, curationEnabled])
+  }, [client, appKeyHex])
 }

@@ -36,16 +36,8 @@ function describe(collection: string, rkey: string, kind: string): string {
 export function useRendezvousSync() {
   const client = useAuthStore((s) => s.client)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
-  // The curation kill switch (Curate page). Same control, same meaning on both
-  // platforms: off means this instance stops working the network in the background —
-  // including offering itself as somewhere to reach this identity.
-  const curationEnabled = useAuthStore((s) => s.curationEnabled)
 
   useEffect(() => {
-    if (!curationEnabled) {
-      useSyncStore.getState().reset()
-      return
-    }
     if (!client || !appKeyHex) return
     let cancelled = false
 
@@ -83,7 +75,7 @@ export function useRendezvousSync() {
       unsubscribe?.()
       useSyncStore.getState().reset()
     }
-  }, [client, appKeyHex, curationEnabled])
+  }, [client, appKeyHex])
 }
 
 /** Map one pass's report onto the two independent things the page shows: whether this

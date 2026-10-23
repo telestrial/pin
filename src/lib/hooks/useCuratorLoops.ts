@@ -77,16 +77,12 @@ async function startAll(named: [string, Promise<unknown>][]): Promise<void> {
 export function useCuratorLoops() {
   const client = useAuthStore((s) => s.client)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
-  // The curation kill switch (Curate page). Off means this instance stops working the
-  // network in the background — including keeping its own channels findable, and
-  // including offering itself as somewhere to reach this identity.
-  const curationEnabled = useAuthStore((s) => s.curationEnabled)
   // See `useDocRestore`. Desktop reports ready having read nothing; a tab reports it once
   // the snapshot is back, or once the locator has said there is none to put back.
   const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
 
   useEffect(() => {
-    if (!curationEnabled || !client || !appKeyHex) return
+    if (!client || !appKeyHex) return
     let cancelled = false
 
     void (async () => {
@@ -106,12 +102,12 @@ export function useCuratorLoops() {
     return () => {
       cancelled = true
     }
-  }, [client, appKeyHex, curationEnabled])
+  }, [client, appKeyHex])
 
   // Its own effect, so the seven above are started once and stay started when this one
   // is still waiting on the restore.
   useEffect(() => {
-    if (!curationEnabled || !client || !appKeyHex || !docRestored) return
+    if (!client || !appKeyHex || !docRestored) return
     let cancelled = false
 
     void (async () => {
@@ -127,5 +123,5 @@ export function useCuratorLoops() {
     return () => {
       cancelled = true
     }
-  }, [client, appKeyHex, curationEnabled, docRestored])
+  }, [client, appKeyHex, docRestored])
 }

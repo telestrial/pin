@@ -1,21 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   type CuratorStatus,
   curatorDocTicket,
   curatorStatus,
-  startCurator,
-  stopCurator,
 } from '../lib/curator'
 import { useReachablePeople } from '../lib/hooks/useReachablePeople'
-import { useAuthStore } from '../stores/auth'
 import { useSyncStore } from '../stores/sync'
 import { MutedAndBlocked } from './MutedAndBlocked'
 import { CopyButton } from './ui/CopyButton'
 
 // The Curate page (rendered inside a FormCard by Home). ONE interface on both
 // platforms — there is one Curator, and a desktop instance and a browser tab are
-// co-equal instances of it, so this page renders the same sections, the same
-// toggle, and the same diagnostics wherever it runs. `curatorStatus` is the seam
+// co-equal instances of it, so this page renders the same sections and the same
+// diagnostics wherever it runs. `curatorStatus` is the seam
 // that assembles that one shape from either source (native IPC / in-page wasm).
 //
 // Genuine differences between instances appear as VALUES in shared rows, never as
@@ -36,14 +33,10 @@ export function CurateView({
 } = {}) {
   const [status, setStatus] = useState<CuratorStatus | null>(null)
   const [ticket, setTicket] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const busyRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
     const tick = async () => {
-      // Don't clobber the optimistic state mid start/stop.
-      if (busyRef.current) return
       const s = await curatorStatus()
       if (!cancelled) setStatus(s)
       // The doc ticket lives on a separate command (not in the status snapshot);
@@ -59,27 +52,6 @@ export function CurateView({
     }
   }, [])
 
-  const toggle = async () => {
-    if (!status || busy) return
-    setBusy(true)
-    busyRef.current = true
-    try {
-      let next: CuratorStatus
-      if (status.running) {
-        next = await stopCurator()
-      } else {
-        // Hand over the already-unlocked Sia AppKey — the seed the Curator's docs
-        // namespace and did:dht identity derive from.
-        const { storedKeyHex } = useAuthStore.getState()
-        next = await startCurator(storedKeyHex)
-      }
-      setStatus(next)
-    } finally {
-      setBusy(false)
-      busyRef.current = false
-    }
-  }
-
   const running = status?.running ?? false
   const native = status?.native ?? false
 
@@ -90,9 +62,9 @@ export function CurateView({
       <section className="border border-neutral-200 rounded-lg p-4 space-y-2">
         <p className="text-sm text-neutral-700 leading-relaxed">
           A curator tends a collection — acquiring, preserving, and arranging it
-          with care. Turn this on and Pin does the same for you in the
-          background: keeping your bytes alive and reachable, and gathering and
-          arranging what reaches you from the channels and people you follow.
+          with care. Pin does the same for you in the background: keeping your
+          bytes alive and reachable, and gathering and arranging what reaches
+          you from the channels and people you follow.
         </p>
         <p className="text-xs text-neutral-500 leading-relaxed">
           It works to your taste, from what you've chosen to follow — never an
@@ -106,46 +78,21 @@ export function CurateView({
       <MutedAndBlocked onHandleClick={onHandleClick} />
 
       <section className="border border-neutral-200 rounded-lg p-4 space-y-3">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-neutral-900">Curation</h2>
-            <p className="text-xs text-neutral-500 mt-1 flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className={`size-1.5 rounded-full ${
-                  running
-                    ? status?.online
-                      ? 'bg-green-500'
-                      : 'bg-amber-500'
-                    : 'bg-neutral-300'
-                }`}
-              />
-              {status === null
-                ? 'Checking…'
-                : running
-                  ? `On — ${status.phase}`
-                  : 'Off.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={toggle}
-            disabled={status === null || busy}
-            aria-pressed={running}
-            className={`shrink-0 px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer disabled:opacity-60 ${
-              running
-                ? 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-                : 'bg-green-600 text-white hover:bg-green-700'
-            }`}
-          >
-            {busy
-              ? running
-                ? 'Stopping…'
-                : 'Starting…'
-              : running
-                ? 'Turn off'
-                : 'Enable curation'}
-          </button>
+        <div>
+          <h2 className="text-sm font-semibold text-neutral-900">Curation</h2>
+          <p className="text-xs text-neutral-500 mt-1 flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className={`size-1.5 rounded-full ${
+                running
+                  ? status?.online
+                    ? 'bg-green-500'
+                    : 'bg-amber-500'
+                  : 'bg-neutral-300'
+              }`}
+            />
+            {status === null ? 'Checking…' : status.phase}
+          </p>
         </div>
         <p className="text-xs text-neutral-400 leading-relaxed">
           {native
@@ -154,7 +101,7 @@ export function CurateView({
         </p>
       </section>
 
-      {running && status && <Diagnostics status={status} ticket={ticket} />}
+      {status && <Diagnostics status={status} ticket={ticket} />}
     </div>
   )
 }

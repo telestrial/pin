@@ -551,8 +551,8 @@ if (import.meta.env.DEV || inTauri()) {
   // "One repo" Slice A proof (DESKTOP ONLY): drive the native Curator's persistent
   // iroh-docs replica through put / get / list / delete over Tauri IPC. Proves the
   // frontend can reach the SAME replica the Curator serves over iroh — the mechanic
-  // Slice B routes docs.ts through. Enable curation first (the doc lives in the
-  // running Curator), then run this in the desktop shell's console.
+  // Slice B routes docs.ts through. Run it in the desktop shell's console once the
+  // Curator is up (the doc lives in the running Curator).
   g.__pinCuratorDocsRoundTrip = async () => {
     const { inTauri } = await import('./lib/openExternal')
     if (!inTauri()) return 'desktop only (run in the Pin desktop app)'

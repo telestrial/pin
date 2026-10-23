@@ -117,29 +117,22 @@ async function invokeCommand(command: string): Promise<NativeCuratorReport> {
 }
 
 /** Assemble the web instance's report: the same fields, sourced from the in-page
- *  wasm engine (network), the auth store (identity, enabled), and stores/curator
- *  (what the running hooks have reported). */
+ *  wasm engine (network), the auth store (identity), and stores/curator (what the
+ *  running hooks have reported). */
 async function webStatus(): Promise<CuratorStatus> {
   const { useAuthStore } = await import('../stores/auth')
   const { useCuratorStore } = await import('../stores/curator')
   const auth = useAuthStore.getState()
   const c = useCuratorStore.getState()
 
-  const enabled = auth.curationEnabled
-  const net = enabled ? await docsStatus() : null
-  const running = enabled && c.openedAt !== null
+  const net = await docsStatus()
+  const running = c.openedAt !== null
 
   return {
     ...OFFLINE,
     native: false,
     running,
-    phase: !enabled
-      ? 'off'
-      : net?.online
-        ? 'online'
-        : running
-          ? 'connecting'
-          : 'starting',
+    phase: net?.online ? 'online' : running ? 'connecting' : 'starting',
     nodeId: net?.nodeId ?? null,
     online: net?.online ?? false,
     relays: net?.relays ?? [],
@@ -189,11 +182,8 @@ export async function curatorStatus(): Promise<CuratorStatus> {
   }
 }
 
-// Turning curation on/off is ONE control with one meaning — "does this instance
-// work the network in the background" — and it applies on both platforms. It flips
-// the device-local `curationEnabled` flag that the background hooks respect (the
-// pull loop, rendezvous sync); desktop additionally starts the native process,
-// which is the part that survives with no page in front of it.
+// Start the desktop's native Curator, the part that survives with no page in front of
+// it. A tab's Curator is the page itself, so on web this only reports.
 //
 // The Curator runs inside an authenticated Pin instance, so the native side is
 // handed the already-unlocked Sia AppKey — the one root secret its docs namespace
@@ -201,8 +191,6 @@ export async function curatorStatus(): Promise<CuratorStatus> {
 export async function startCurator(
   appKeyHex?: string | null,
 ): Promise<CuratorStatus> {
-  const { useAuthStore } = await import('../stores/auth')
-  useAuthStore.getState().setCurationEnabled(true)
   if (!inTauri()) return webStatus()
   const { invoke } = await import('@tauri-apps/api/core')
   const { useCuratorStore } = await import('../stores/curator')
@@ -215,18 +203,6 @@ export async function startCurator(
   })
   return {
     ...report,
-    ...siaMirrorStatus(useCuratorStore.getState()),
-    native: true,
-  }
-}
-
-export async function stopCurator(): Promise<CuratorStatus> {
-  const { useAuthStore } = await import('../stores/auth')
-  const { useCuratorStore } = await import('../stores/curator')
-  useAuthStore.getState().setCurationEnabled(false)
-  if (!inTauri()) return webStatus()
-  return {
-    ...(await invokeCommand('stop_curator')),
     ...siaMirrorStatus(useCuratorStore.getState()),
     native: true,
   }
