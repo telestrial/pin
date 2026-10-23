@@ -546,7 +546,8 @@ pub(crate) async fn record_directory(
 
 /// Ask `owner` for the packets they hold for the people in `named` this identity has never
 /// read — never itself, nor `owner` — so reading those people next can go to them directly rather than through the DHT.
-/// One ask, of at most a page; the network asks only when `owner` just answered in person.
+/// Every one of them, in as many pages as that takes; the network asks only when `owner`
+/// just answered in person.
 pub(crate) async fn ask_about_unread<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     owner: &str,
@@ -554,12 +555,10 @@ pub(crate) async fn ask_about_unread<N: crate::net::Network>(
 ) {
     let own = crate::own_did(&ctx.app_key);
     let mut unread = Vec::new();
+    let mut seen = BTreeSet::new();
     for did in named {
-        if unread.len() >= pin_rpc::MAX_PACKETS_PER_ASK {
-            break;
-        }
         // Never this identity, which the crawl never records, nor the owner themselves.
-        if did == owner || did == own || unread.contains(&did) {
+        if did == owner || did == own || !seen.insert(did.clone()) {
             continue;
         }
         if read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did)
@@ -2409,5 +2408,23 @@ mod ask_tests {
             *world.asked.lock().unwrap(),
             vec![(carol.clone(), vec!["did:dht:dave".to_string()])]
         );
+    }
+
+    /// Everybody they name is asked about, however many: the frame decides the pages, and
+    /// nothing here stops short of the list.
+    #[tokio::test]
+    async fn reading_somebody_asks_about_everybody_they_name() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = crate::own_did(&[62u8; 32]);
+        let named: Vec<String> = (0..300).map(|i| format!("did:dht:{i}")).collect();
+        world.publish(
+            &carol,
+            "sia://carol-dir",
+            serde_json::json!({ "handleFollows": named }),
+        );
+        let ctx = john.discover_ctx();
+        crate::visit_person(&ctx, &john.did, &carol, "2026-10-22T10:00:00.000Z").await;
+        assert_eq!(*world.asked.lock().unwrap(), vec![(carol.clone(), named)]);
     }
 }
