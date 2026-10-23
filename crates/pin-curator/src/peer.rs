@@ -314,19 +314,20 @@ fn hint_addrs(did: &str) -> Vec<EndpointAddr> {
 /// Ask a peer at the first of `at` that answers for the packets it holds for `dids`, and keep
 /// each that verifies against the identity it was asked for as a way to reach them. Answers
 /// for anybody not asked about are ignored. How many were kept.
+///
+/// Every did is asked about: as many pages as the frame needs (`pin_rpc::packets_pages`),
+/// one after another on the one connection. A page the peer does not answer ends the ask —
+/// what it already answered is kept, and the rest are read the way they would have been
+/// with no hint at all.
 pub(crate) async fn ask_packets(
     endpoint: &Endpoint,
     at: &[EndpointAddr],
     dids: &[String],
 ) -> usize {
-    let dids: Vec<String> = dids
-        .iter()
-        .take(pin_rpc::MAX_PACKETS_PER_ASK)
-        .cloned()
-        .collect();
-    if dids.is_empty() {
+    let pages = pin_rpc::packets_pages(dids);
+    let Some(first) = pages.first() else {
         return 0;
-    }
+    };
     for addr in at {
         let Ok(Ok(conn)) =
             n0_future::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr.clone(), pin_rpc::ALPN))
@@ -334,28 +335,56 @@ pub(crate) async fn ask_packets(
         else {
             continue;
         };
-        let reply = n0_future::time::timeout(ASK_TIMEOUT, pin_rpc::get_packets(&conn, &dids))
-            .await
-            .ok()
-            .flatten();
-        conn.close(0u32.into(), b"bye");
-        let Some(reply) = reply else {
+        // The first page decides whether this address is the one to ask: one that will not
+        // answer it is tried no further, and the next address is.
+        let Some(reply) = ask_page(&conn, first).await else {
+            conn.close(0u32.into(), b"bye");
             continue;
         };
-        let mut kept = 0;
-        for (did, payload) in reply {
-            if !dids.contains(&did) {
-                continue;
-            }
-            if let Ok((records, signed_at)) = pin_pkarr::verify_relay_payload(&did, &payload) {
-                remember_hint(&did, records, signed_at);
-                kept += 1;
-            }
+        let mut kept = keep_hints(first, reply);
+        let mut answered = first.len();
+        for page in &pages[1..] {
+            let Some(reply) = ask_page(&conn, page).await else {
+                break;
+            };
+            kept += keep_hints(page, reply);
+            answered += page.len();
         }
-        log::debug!("curator peer packets: kept {kept} of {} asked", dids.len());
+        conn.close(0u32.into(), b"bye");
+        log::debug!(
+            "curator peer packets: kept {kept} of {answered} answered, {} asked, in {} page(s)",
+            dids.len(),
+            pages.len()
+        );
         return kept;
     }
     0
+}
+
+async fn ask_page(
+    conn: &iroh::endpoint::Connection,
+    page: &[String],
+) -> Option<Vec<(String, Vec<u8>)>> {
+    n0_future::time::timeout(ASK_TIMEOUT, pin_rpc::get_packets(conn, page))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Keep each packet in `reply` that verifies against the identity it was asked for, as a
+/// hint. How many were kept.
+fn keep_hints(asked: &[String], reply: Vec<(String, Vec<u8>)>) -> usize {
+    let mut kept = 0;
+    for (did, payload) in reply {
+        if !asked.contains(&did) {
+            continue;
+        }
+        if let Ok((records, signed_at)) = pin_pkarr::verify_relay_payload(&did, &payload) {
+            remember_hint(&did, records, signed_at);
+            kept += 1;
+        }
+    }
+    kept
 }
 
 async fn ask_one(endpoint: &Endpoint, addr: EndpointAddr, key: &str) -> Option<Served> {
@@ -884,6 +913,66 @@ mod packet_tests {
             at.iter().map(|a| a.id.to_string()).collect::<Vec<_>>(),
             vec![read_node]
         );
+    }
+
+    /// EVERYBODY NAMED IS ASKED ABOUT, HOWEVER MANY FRAMES THAT TAKES.
+    ///
+    /// Bob follows more people than one ask's frame can name, and holds a packet only for
+    /// carol, the last of them — so her packet comes back only if the pages after the first
+    /// are asked too.
+    #[tokio::test]
+    async fn an_ask_past_one_frame_reaches_the_later_pages() {
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 58).await;
+        let (carol, carol_seed) = identity(59);
+        let carol_node = iroh::SecretKey::generate().public().to_string();
+        let mut asked: Vec<String> = (0..1_500).map(|i| format!("did:dht:{i:0>52}")).collect();
+        asked.push(carol.clone());
+        assert!(
+            pin_rpc::packets_pages(&asked).len() > 1,
+            "more than one frame"
+        );
+        bob.set_settings(serde_json::json!({ "handleFollows": asked }))
+            .await;
+        crate::discover::record_directory(
+            &bob.doc,
+            &bob.blobs,
+            bob.author_id,
+            &carol,
+            record_with(packet_at(&carol_seed, &carol_node)),
+        )
+        .await;
+
+        let server = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let addr = server.addr();
+        let (service, requests) = pin_rpc::new_get_queue();
+        let router = iroh::protocol::Router::builder(server)
+            .accept(
+                pin_rpc::ALPN,
+                pin_rpc::HeyHandler::new(pin_rpc::new_inbox()).with_get(service),
+            )
+            .spawn();
+        let serve = crate::run_serve_loop(
+            crate::ServeContext {
+                doc: bob.doc.clone(),
+                blobs: bob.blobs.clone(),
+                author_id: bob.author_id,
+                app_key: bob.app_key,
+            },
+            requests,
+        );
+        let client = Endpoint::bind(iroh::endpoint::presets::Minimal)
+            .await
+            .unwrap();
+        let at = [addr];
+        let kept = tokio::select! {
+            kept = ask_packets(&client, &at, &asked) => kept,
+            _ = serve => unreachable!("the serve loop outlives the ask"),
+        };
+        router.shutdown().await.ok();
+        assert_eq!(kept, 1, "carol's packet, from the last page");
     }
 
     /// The newest packet handed on for somebody is the hint kept, whatever order they come in.
