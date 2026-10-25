@@ -33,8 +33,14 @@ export type ChannelSighting = {
     did: string
     how: ('author' | 'reposted' | 'mentioned' | 'commented')[]
   }[]
-  lookedOn: string
-  daysVisited: number
+  /** The day a screen last opened it; absent when only the queue has read it. */
+  lookedOn?: string
+  /** On how many days a screen has opened it; absent when none. */
+  daysVisited?: number
+  /** The manifest object it was read from. */
+  manifestURL?: string
+  /** The conversations object its commenters were read from. */
+  conversationsURL?: string
 }
 
 /** The three things a post's rules ask of its channel. */

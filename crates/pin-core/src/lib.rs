@@ -2526,15 +2526,25 @@ pub fn channel_sighting_after(
     let seen = match (&manifest, &profile) {
         (Some(manifest), _) => pin_curator::sightings::Seen::Manifest {
             manifest,
+            manifest_url: None,
             conversations: conversations.as_ref(),
+            conversations_url: None,
         },
         (None, Some(profile)) => pin_curator::sightings::Seen::Profile(profile),
         (None, None) => return Err(JsValue::from_str("a manifest or a profile is needed")),
     };
-    pin_curator::sightings::sighting_after(held.as_ref(), seen, &key, author, own_did, now_iso)
-        .map(|s| serde_json::to_string(&s))
-        .transpose()
-        .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+    pin_curator::sightings::sighting_after(
+        held.as_ref(),
+        seen,
+        &key,
+        author,
+        own_did,
+        now_iso,
+        true,
+    )
+    .map(|s| serde_json::to_string(&s))
+    .transpose()
+    .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 
 /// The person sighting a profile visit leaves over the one held, as JSON, or `undefined`

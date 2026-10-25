@@ -1,13 +1,15 @@
-//! What this identity has looked at: the channels it opened and the people whose profiles it
-//! landed on, each with the people it names.
+//! What this identity has read of other people's channels, and whose profiles it landed on.
 //!
-//! A page landing on a channel reads it here, through the crawl's network, and what it read
-//! is recorded as it passes — so the read a page needs and the record the Curator keeps are
-//! one read. The record collects EVERY reference the channel makes (its author, the authors
-//! it reposts, the people its posts and comments mention, everybody who commented), because
-//! a reference written down is a person this Curator can go and read later and one dropped
-//! is a person it cannot. Gathering is complete; resolving them is discovery's, under its
-//! budget.
+//! A channel's sighting is written by ANY read of it: a page landing on it, and the
+//! resolution queue reading down a person's server. The record collects EVERY reference the
+//! channel makes (its author, the authors it reposts, the people its posts and comments
+//! mention, everybody who commented), because a reference written down is a person this
+//! Curator can go and read later and one dropped is a person it cannot. Every one of them
+//! goes on the resolution queue.
+//!
+//! The VIEW fields — the day it was last looked at, on how many days — move only when a
+//! screen opened it. That split is what keeps attention apart from everything else: what a
+//! channel names is collected by anyone's read, and only the view fields say you looked.
 //!
 //! Private to this identity: nothing here is published, counted, knocked or followed.
 //! Attention is not endorsement.
@@ -47,7 +49,7 @@ pub struct Named {
     pub how: BTreeSet<How>,
 }
 
-/// A channel this identity opened.
+/// A channel this identity has read, by a visit or by the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelSighting {
     /// K, base64 — what lets this Curator read the channel again.
@@ -64,12 +66,33 @@ pub struct ChannelSighting {
     /// Sorted by did.
     #[serde(default)]
     pub people: Vec<Named>,
-    /// The day it was last looked at, `YYYY-MM-DD`.
-    #[serde(rename = "lookedOn")]
-    pub looked_on: String,
-    /// On how many days it has been looked at.
-    #[serde(rename = "daysVisited")]
+    /// The day a screen last opened it, `YYYY-MM-DD`. `None` when only the queue has read
+    /// it.
+    #[serde(rename = "lookedOn", default, skip_serializing_if = "Option::is_none")]
+    pub looked_on: Option<String>,
+    /// On how many days a screen has opened it.
+    #[serde(rename = "daysVisited", default, skip_serializing_if = "is_zero")]
     pub days_visited: u32,
+    /// The manifest object this was read from. Sia is content-addressed, so a pointer still
+    /// naming it proves the manifest unchanged.
+    #[serde(
+        rename = "manifestURL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub manifest_url: Option<String>,
+    /// The conversations object the commenters were read from; `None` when it publishes
+    /// none or they have never been read.
+    #[serde(
+        rename = "conversationsURL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub conversations_url: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A person whose profile this identity landed on. What they publish is in the crawl's
@@ -171,13 +194,15 @@ pub async fn visit_channel<N: crate::net::Network>(
                     reason: format!("unsupported channel manifest version {}", manifest.version),
                 };
             }
-            let conversations = reading.conversations().await;
+            let (conversations_url, conversations) = reading.conversations().await;
             if !own {
                 let seen = Seen::Manifest {
                     manifest: &manifest,
+                    manifest_url: Some(&url),
                     conversations: conversations.as_ref(),
+                    conversations_url: conversations_url.as_deref(),
                 };
-                record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
+                record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
                 let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
                 crate::discover::ask_about_unread(
                     ctx,
@@ -200,7 +225,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                         };
                     };
                     let seen = Seen::Profile(&profile);
-                    record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
+                    record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
                     ChannelVisit::MembersOnly { profile }
                 }
                 Ok(None) => ChannelVisit::NotInvited,
@@ -277,25 +302,42 @@ impl<N: crate::net::Network> Reading<'_, N> {
         }
     }
 
-    /// Every conversation the channel publishes, by subject. Empty when it publishes none;
-    /// `None` when they could not be read, which says nothing about who commented.
-    async fn conversations(&self) -> Option<BTreeMap<String, Conversation>> {
-        let key = pin_channel::conversations_locator_key(self.channel_key).ok()?;
-        let (records, served) = self
-            .net
-            .read_owned(&key, self.author, self.named)
-            .await
-            .ok()?;
-        let Some(url) = pin_channel::conversations_url_in(&records) else {
-            return Some(BTreeMap::new());
-        };
+    /// Where the channel's conversations are published: `Ok(None)` when it publishes none,
+    /// with the object the author's instance served beside the pointer, if any. `Err` when
+    /// nobody answered.
+    async fn conversations_pointer(&self) -> Result<(Option<String>, Option<Vec<u8>>), String> {
+        let key = pin_channel::conversations_locator_key(self.channel_key)?;
+        let (records, served) = self.net.read_owned(&key, self.author, self.named).await?;
+        Ok((pin_channel::conversations_url_in(&records), served))
+    }
+
+    /// The conversations at `url`, by subject, or `None` when they would not open.
+    async fn open_conversations(
+        &self,
+        url: &str,
+        served: Option<Vec<u8>>,
+    ) -> Option<BTreeMap<String, Conversation>> {
         match self
-            .open(&url, served, pin_channel::Kind::Conversations)
+            .open(url, served, pin_channel::Kind::Conversations)
             .await
         {
             Opened::Payload(json) => serde_json::from_str(&json).ok(),
             _ => None,
         }
+    }
+
+    /// Every conversation the channel publishes, by subject, with the object they were read
+    /// from. Empty with no object when it publishes none; `None` when they could not be read,
+    /// which says nothing about who commented.
+    async fn conversations(&self) -> (Option<String>, Option<BTreeMap<String, Conversation>>) {
+        let Ok((url, served)) = self.conversations_pointer().await else {
+            return (None, None);
+        };
+        let Some(url) = url else {
+            return (None, Some(BTreeMap::new()));
+        };
+        let read = self.open_conversations(&url, served).await;
+        (Some(url), read)
     }
 }
 
@@ -368,18 +410,24 @@ pub enum Seen<'a> {
     /// which says nothing about who commented.
     Manifest {
         manifest: &'a ChannelManifest,
+        /// The manifest object read, when known.
+        manifest_url: Option<&'a str>,
         conversations: Option<&'a BTreeMap<String, Conversation>>,
+        /// The conversations object read, when `conversations` is `Some`; `None` there means
+        /// it publishes none.
+        conversations_url: Option<&'a str>,
     },
     /// Only its profile: a channel only members may read.
     Profile(&'a serde_json::Value),
 }
 
-/// The sighting a visit leaves over the one held, or `None` when it would say nothing new.
+/// The sighting a read leaves over the one held, or `None` when it would say nothing new.
 ///
-/// A new day counts another day. Conversations that would not read carry the held
-/// record's commenters over, since failing to read them says nothing about who commented.
-/// The rule `record_channel` writes by, and the one the integration tier's fake visit
-/// applies.
+/// `viewed` is whether a screen opened it: only then do the view fields move, and a new day
+/// counts another day. Conversations that would not read carry the held record's commenters
+/// over, with the object they came from, since failing to read them says nothing about who
+/// commented. The rule `record_channel` writes by, and the one the integration tier's fake
+/// visit applies.
 pub fn sighting_after(
     held: Option<&ChannelSighting>,
     seen: Seen<'_>,
@@ -387,47 +435,61 @@ pub fn sighting_after(
     author: &str,
     own_did: &str,
     now_iso: &str,
+    viewed: bool,
 ) -> Option<ChannelSighting> {
-    let (name, visibility, comments, mut people, keep_commenters) = match seen {
-        Seen::Manifest {
-            manifest,
-            conversations,
-        } => (
-            manifest.name.clone(),
-            manifest.visibility,
-            Some(manifest.comments == Some(true)),
-            people_named(Some(manifest), conversations, author, own_did),
-            conversations.is_none(),
-        ),
-        Seen::Profile(profile) => (
-            profile
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            profile
-                .get("visibility")
-                .and_then(|v| serde_json::from_value(v.clone()).ok()),
-            None,
-            people_named(None, None, author, own_did),
-            false,
-        ),
-    };
-    let looked_on = day_of(now_iso);
-    let mut days_visited = 1;
-    if let Some(held) = held {
-        if keep_commenters {
-            for named in &held.people {
-                if named.how.contains(&How::Commented) {
-                    people
-                        .entry(named.did.clone())
-                        .or_default()
-                        .insert(How::Commented);
-                }
+    let (name, visibility, comments, mut people, keep_commenters, manifest_url, mut conv_url) =
+        match seen {
+            Seen::Manifest {
+                manifest,
+                manifest_url,
+                conversations,
+                conversations_url,
+            } => (
+                manifest.name.clone(),
+                manifest.visibility,
+                Some(manifest.comments == Some(true)),
+                people_named(Some(manifest), conversations, author, own_did),
+                conversations.is_none(),
+                manifest_url.map(str::to_string),
+                conversations_url.map(str::to_string),
+            ),
+            Seen::Profile(profile) => (
+                profile
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                profile
+                    .get("visibility")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                None,
+                people_named(None, None, author, own_did),
+                false,
+                None,
+                None,
+            ),
+        };
+    if let Some(held) = held.filter(|_| keep_commenters) {
+        for named in &held.people {
+            if named.how.contains(&How::Commented) {
+                people
+                    .entry(named.did.clone())
+                    .or_default()
+                    .insert(How::Commented);
             }
         }
-        days_visited = held.days_visited + u32::from(held.looked_on != looked_on);
+        conv_url = held.conversations_url.clone();
     }
+    let (looked_on, days_visited) = match (viewed, held) {
+        (true, held) => {
+            let today = day_of(now_iso);
+            let days = held.map_or(0, |h| h.days_visited)
+                + u32::from(held.and_then(|h| h.looked_on.as_deref()) != Some(today.as_str()));
+            (Some(today), days)
+        }
+        (false, Some(held)) => (held.looked_on.clone(), held.days_visited),
+        (false, None) => (None, 0),
+    };
     let fresh = ChannelSighting {
         channel_key: pin_crypto::channel_key_to_base64(channel_key),
         name,
@@ -437,6 +499,8 @@ pub fn sighting_after(
         people: into_list(people),
         looked_on,
         days_visited,
+        manifest_url,
+        conversations_url: conv_url,
     };
     (held != Some(&fresh)).then_some(fresh)
 }
@@ -459,7 +523,7 @@ pub fn person_sighting_after(
     (held != Some(&fresh)).then_some(fresh)
 }
 
-/// Write the sighting a visit leaves, when it says anything new.
+/// Write the sighting a read leaves, when it says anything new.
 async fn record_channel<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     channel_key: &[u8; 32],
@@ -467,13 +531,170 @@ async fn record_channel<N: crate::net::Network>(
     own_did: &str,
     seen: Seen<'_>,
     now_iso: &str,
+    viewed: bool,
 ) {
     let rkey = pin_derive::sighting_channel_rkey(&pin_crypto::channel_id(channel_key));
     let held: Option<ChannelSighting> =
         read_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &rkey).await;
-    if let Some(fresh) = sighting_after(held.as_ref(), seen, channel_key, author, own_did, now_iso)
-    {
+    if let Some(fresh) = sighting_after(
+        held.as_ref(),
+        seen,
+        channel_key,
+        author,
+        own_did,
+        now_iso,
+        viewed,
+    ) {
         write_sighting(&ctx.doc, ctx.author_id, &rkey, &fresh).await;
+    }
+}
+
+/// What the queue's read of one channel came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelRead {
+    /// Its manifest was read, and its conversations when they would open.
+    Read,
+    /// Both its pointers still name what the held sighting was read from: nothing fetched.
+    Unchanged,
+    /// Only its profile: a channel only members may read.
+    Profile,
+    /// Not readable from here — nothing published, no key, or nobody answered.
+    Not,
+}
+
+/// Every channel a person's directory names, read down: the queue's server read, after the
+/// person. Each channel's sighting is written and everybody it names is queued.
+///
+/// One channel after another, on the connection the person's read just warmed.
+pub(crate) async fn read_channels<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    author: &str,
+    channels: &[crate::discover::DirectoryChannel],
+    now_iso: &str,
+) -> Vec<ChannelRead> {
+    let mut out = Vec::new();
+    for channel in channels {
+        let Some(key) = pin_crypto::channel_key_from_base64(&channel.key) else {
+            out.push(ChannelRead::Not);
+            continue;
+        };
+        out.push(read_channel(ctx, own_did, &key, author, now_iso).await);
+    }
+    out
+}
+
+/// The queue's read of one channel: its manifest and conversations, skipped when both
+/// pointers still name what the held sighting was read from. Writes the sighting with no
+/// view and queues everybody the channel names, at [`crate::discover::NAMED_BY_A_READ`].
+pub(crate) async fn read_channel<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    channel_key: &[u8; 32],
+    author: &str,
+    now_iso: &str,
+) -> ChannelRead {
+    if author == own_did {
+        return ChannelRead::Not;
+    }
+    let channel_id = pin_crypto::channel_id(channel_key);
+    let holdings = crate::Holdings {
+        doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
+        app_key: Some(&ctx.app_key),
+    };
+    let member = matches!(
+        crate::read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::MEMBERSHIP_COLLECTION,
+            &channel_id,
+        )
+        .await,
+        Ok(Some(_))
+    );
+    let reading = Reading {
+        net: &ctx.net,
+        holdings: &holdings,
+        channel_key,
+        author,
+        named: member,
+    };
+    let Ok(key) = pin_channel::manifest_locator_key(channel_key) else {
+        return ChannelRead::Not;
+    };
+    let Ok((records, served)) = ctx.net.read_owned(&key, author, member).await else {
+        return ChannelRead::Not;
+    };
+    let Some(url) = pin_channel::manifest_url_in(&records) else {
+        return ChannelRead::Not;
+    };
+    let pointer = reading.conversations_pointer().await;
+    let held = channel_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &channel_id).await;
+    if let (Some(held), Ok((conv_url, _))) = (&held, &pointer) {
+        if held.manifest_url.as_deref() == Some(url.as_str()) && held.conversations_url == *conv_url
+        {
+            let people = held.people.iter().map(|n| n.did.clone()).collect();
+            crate::discover::ask_about_unread(
+                ctx,
+                author,
+                people,
+                crate::discover::NAMED_BY_A_READ,
+            )
+            .await;
+            return ChannelRead::Unchanged;
+        }
+    }
+    match reading
+        .open(&url, served, pin_channel::Kind::Manifest)
+        .await
+    {
+        Opened::Payload(json) => {
+            let Ok(manifest) = serde_json::from_str::<ChannelManifest>(&json) else {
+                return ChannelRead::Not;
+            };
+            if manifest.version != pin_manifest::CHANNEL_MANIFEST_VERSION {
+                return ChannelRead::Not;
+            }
+            let (conv_url, conversations) = match pointer {
+                Ok((Some(conv_url), conv_served)) => {
+                    let read = reading.open_conversations(&conv_url, conv_served).await;
+                    (Some(conv_url), read)
+                }
+                Ok((None, _)) => (None, Some(BTreeMap::new())),
+                Err(_) => (None, None),
+            };
+            let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
+            let seen = Seen::Manifest {
+                manifest: &manifest,
+                manifest_url: Some(&url),
+                conversations: conversations.as_ref(),
+                conversations_url: conv_url.as_deref(),
+            };
+            record_channel(ctx, channel_key, author, own_did, seen, now_iso, false).await;
+            crate::discover::ask_about_unread(
+                ctx,
+                author,
+                named.into_keys().collect(),
+                crate::discover::NAMED_BY_A_READ,
+            )
+            .await;
+            ChannelRead::Read
+        }
+        Opened::KeyNotHeld(blob) => {
+            let Ok(Some(json)) =
+                pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
+            else {
+                return ChannelRead::Not;
+            };
+            let Ok(profile) = serde_json::from_str::<serde_json::Value>(&json) else {
+                return ChannelRead::Not;
+            };
+            let seen = Seen::Profile(&profile);
+            record_channel(ctx, channel_key, author, own_did, seen, now_iso, false).await;
+            ChannelRead::Profile
+        }
+        Opened::Failed(_) => ChannelRead::Not,
     }
 }
 
@@ -730,7 +951,7 @@ mod tests {
             ),
             (author.as_str(), Some(true), 1)
         );
-        assert_eq!(sighting.looked_on, "2026-10-21");
+        assert_eq!(sighting.looked_on.as_deref(), Some("2026-10-21"));
         assert_eq!(how_of(&sighting, &author), vec![How::Author]);
         assert_eq!(how_of(&sighting, REPOSTED), vec![How::Reposted]);
         assert_eq!(how_of(&sighting, MENTIONED), vec![How::Mentioned]);
@@ -762,8 +983,8 @@ mod tests {
         super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T09:00:00.000Z").await;
         let next = held(&john, &OPEN).await.unwrap();
         assert_eq!(
-            (next.looked_on.as_str(), next.days_visited),
-            ("2026-10-22", 2)
+            (next.looked_on.as_deref(), next.days_visited),
+            (Some("2026-10-22"), 2)
         );
         assert_eq!(
             how_of(&next, COMMENTER),
@@ -798,6 +1019,172 @@ mod tests {
         let sighting = held(&john, &OPEN).await.unwrap();
         assert_eq!(sighting.comments, Some(false));
         assert!(how_of(&sighting, &john.did).is_empty());
+    }
+
+    /// Put the author's directory on the fake network, advertising `channels`.
+    fn publish_author(world: &std::sync::Arc<World>, channels: &[(&[u8; 32], Option<&str>)]) {
+        let listed: Vec<serde_json::Value> = channels
+            .iter()
+            .map(|(k, visibility)| {
+                let mut entry = serde_json::json!({
+                    "channelID": pin_crypto::channel_id(k),
+                    "key": pin_crypto::channel_key_to_base64(k),
+                    "name": "theirs",
+                });
+                if let Some(v) = visibility {
+                    entry["visibility"] = serde_json::json!(v);
+                }
+                entry
+            })
+            .collect();
+        world.publish(
+            &crate::own_did(&AUTHOR),
+            "sia://author-dir",
+            serde_json::json!({ "channels": listed }),
+        );
+    }
+
+    /// Queue the author and read down whatever that reaches.
+    async fn read_down(
+        who: &Identity,
+        ctx: &crate::DiscoverContext<crate::testnet::FakeNetwork>,
+        now: &str,
+    ) -> crate::queue::Drained {
+        ctx.asks
+            .resolve(&crate::own_did(&AUTHOR), crate::Priority::Refresh);
+        crate::queue::drain_ready(ctx, &who.did, now).await
+    }
+
+    /// READING SOMEBODY READS DOWN THEIR SERVER. The queue reads the author, then the channel
+    /// their directory advertises, records its sighting with everybody it names and no view,
+    /// and queues those people — who are then read in the same drain.
+    #[tokio::test]
+    async fn a_person_read_reads_down_their_channels_with_no_view() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
+        );
+        publish_author(&world, &[(&OPEN, None)]);
+        world.publish(COMMENTER, "sia://commenter-dir", serde_json::json!({}));
+
+        let drained = read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+        assert_eq!(drained.channels, [super::ChannelRead::Read]);
+        assert_eq!(
+            drained.new,
+            [crate::own_did(&AUTHOR), COMMENTER.to_string()],
+            "the author, then the one person the channel names who publishes"
+        );
+        assert_eq!(drained.unreachable, 3, "the other three publish nothing");
+
+        let sighting = held(&john, &OPEN).await.expect("recorded");
+        assert_eq!(
+            (sighting.looked_on.as_deref(), sighting.days_visited),
+            (None, 0)
+        );
+        assert_eq!(sighting.manifest_url.as_deref(), Some("sia://m1"));
+        assert_eq!(sighting.conversations_url.as_deref(), Some("sia://c1"));
+        assert_eq!(sighting.people.len(), 5);
+    }
+
+    /// AN UNCHANGED CHANNEL COSTS ITS TWO LOOKUPS AND NOTHING ELSE: both pointers still name
+    /// what the sighting was read from, so neither object is fetched — they are dropped here
+    /// to prove it — and the sighting is not rewritten.
+    #[tokio::test]
+    async fn an_unchanged_channel_is_not_downloaded_again() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
+        );
+        publish_author(&world, &[(&OPEN, None)]);
+        read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+        let first = written_at(&john, &OPEN).await;
+        world.drop_blob("sia://m1");
+        world.drop_blob("sia://c1");
+
+        let again = read_down(&john, &ctx, "2026-10-24T11:00:00.000Z").await;
+        assert_eq!(again.channels, [super::ChannelRead::Unchanged]);
+        assert_eq!(written_at(&john, &OPEN).await, first);
+    }
+
+    /// A VIEW IS THE SCREEN'S AND ONLY THE SCREEN'S. A visit after the queue's read sets the
+    /// view; the queue's next read, of a manifest that moved, keeps it and moves nothing else
+    /// about it.
+    #[tokio::test]
+    async fn the_queue_never_moves_a_view_and_a_visit_always_does() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, None)]);
+        read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-24T12:00:00.000Z").await;
+        let viewed = held(&john, &OPEN).await.unwrap();
+        assert_eq!(
+            (viewed.looked_on.as_deref(), viewed.days_visited),
+            (Some("2026-10-24"), 1)
+        );
+        assert_eq!(viewed.manifest_url.as_deref(), Some("sia://m1"));
+
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m2",
+            &manifest("public", false, MENTIONED),
+            None,
+        );
+        let again = read_down(&john, &ctx, "2026-10-26T10:00:00.000Z").await;
+        assert_eq!(again.channels, [super::ChannelRead::Read]);
+        let after = held(&john, &OPEN).await.unwrap();
+        assert_eq!(
+            (after.looked_on.as_deref(), after.days_visited),
+            (Some("2026-10-24"), 1)
+        );
+        assert_eq!(after.comments, Some(false), "and the rest did move");
+    }
+
+    /// A channel only members may read is read down to its profile.
+    #[tokio::test]
+    async fn a_members_only_channel_is_read_down_to_its_profile() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &CLOSED,
+            true,
+            "sia://m2",
+            &manifest("private", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&CLOSED, Some("private"))]);
+        let drained = read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+        assert_eq!(drained.channels, [super::ChannelRead::Profile]);
+        let sighting = held(&john, &CLOSED).await.expect("recorded");
+        assert_eq!((sighting.comments, sighting.looked_on), (None, None));
     }
 
     /// A CHANNEL ONLY MEMBERS MAY READ IS RECORDED FROM ITS PROFILE ALONE.

@@ -1,6 +1,13 @@
 //! The resolution queue: everybody this identity wants read goes in, and a reader beside the
 //! discovery loop reads them, as many at once as the process's DHT allowance leaves room for.
 //!
+//! **A read is a server read.** Reading somebody reads their directory and then every
+//! channel it names that is readable from here — its manifest and its conversations —
+//! writing each channel's sighting and queueing everybody any of it names: who they follow,
+//! the authors of what they endorse, the authors their channels repost, everybody mentioned,
+//! everybody who commented. So each read hands the queue its next reads, and the crawl goes
+//! as far as references reach.
+//!
 //! A queue rather than a loop that wakes: nothing here waits out a cadence. Whoever is asked
 //! for is read as soon as a slot is free, and the reader drains until nothing is left.
 //!
@@ -48,7 +55,8 @@ use std::time::Duration;
 use n0_future::time::Instant;
 use n0_future::StreamExt;
 
-use crate::discover::{read_person, DiscoverContext, Visit};
+use crate::discover::{read_person_reporting, DiscoverContext, Visit};
+use crate::sightings::read_channels;
 
 /// Why somebody is to be read, which decides when. See the module doc for the order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +168,10 @@ enum Place {
 #[derive(Default)]
 struct Window {
     read: usize,
+    /// Of `read`, how many were confirmed by an unmoved pointer, with no download.
+    unchanged: usize,
+    /// Channels read down in the people read, whether or not anything had moved.
+    channels: usize,
     absent: usize,
     unknown: usize,
     started: Option<Instant>,
@@ -267,8 +279,16 @@ impl State {
         Some(did)
     }
 
-    /// What reading `did` came back with at `now`.
-    fn done(&mut self, did: &str, outcome: Outcome, now: Instant) {
+    /// What reading `did` came back with at `now`: the outcome, whether their pointer had not
+    /// moved, and how many of their channels were read.
+    fn done(
+        &mut self,
+        did: &str,
+        outcome: Outcome,
+        unchanged: bool,
+        channels: usize,
+        now: Instant,
+    ) {
         let Some(Place::Reading {
             priority,
             unknown_wait,
@@ -278,6 +298,8 @@ impl State {
         };
         let window = &mut self.window;
         window.started.get_or_insert(now);
+        window.channels += channels;
+        window.unchanged += usize::from(unchanged);
         let wait = match outcome {
             Outcome::Read => {
                 window.read += 1;
@@ -325,9 +347,11 @@ impl State {
         }
         let w = std::mem::take(&mut self.window);
         Some(format!(
-            "curator queue: last {}s read {}, absent {}, unknown {}; ready {}, retrying later {}, reading {}",
+            "curator queue: last {}s read {} ({} unchanged, channels {}), absent {}, unknown {}; ready {}, retrying later {}, reading {}",
             now.duration_since(started).as_secs(),
             w.read,
+            w.unchanged,
+            w.channels,
             w.absent,
             w.unknown,
             self.ready.len(),
@@ -368,10 +392,12 @@ impl ResolutionQueue {
         self.state.lock().expect("queue").take(Instant::now())
     }
 
-    fn done(&self, did: &str, outcome: Outcome, reading: usize) {
+    fn done(&self, did: &str, read: &ServerRead, reading: usize) {
         let mut state = self.state.lock().expect("queue");
         let now = Instant::now();
-        state.done(did, outcome, now);
+        let unchanged = read.outcome == Outcome::Read
+            && read.freshness == crate::discover::Freshness::Unchanged;
+        state.done(did, read.outcome, unchanged, read.channels.len(), now);
         if let Some(line) = state.report(now, reading) {
             log::info!("{line}");
         }
@@ -414,6 +440,49 @@ impl ResolutionQueue {
     }
 }
 
+/// What reading one person's server came to.
+pub(crate) struct ServerRead {
+    pub outcome: Outcome,
+    pub freshness: crate::discover::Freshness,
+    /// What reading down each of their channels came to; empty unless they were read.
+    pub channels: Vec<crate::sightings::ChannelRead>,
+}
+
+impl ServerRead {
+    /// This identity, which local state holds and nothing reads over the network.
+    fn local() -> Self {
+        ServerRead {
+            outcome: Outcome::Read,
+            freshness: crate::discover::Freshness::Unchanged,
+            channels: Vec::new(),
+        }
+    }
+}
+
+/// Read one person's server: their directory, then every channel it names that is
+/// readable from here. The one read the reader and the tests both make.
+pub(crate) async fn read_server<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    did: &str,
+    now_iso: &str,
+) -> ServerRead {
+    let (visit, freshness) = read_person_reporting(ctx, did, now_iso).await;
+    let (outcome, channels) = match visit {
+        Visit::Read { record } => (
+            Outcome::Read,
+            read_channels(ctx, own_did, did, &record.channels, now_iso).await,
+        ),
+        Visit::Absent => (Outcome::Absent, Vec::new()),
+        Visit::Unreachable { .. } => (Outcome::Unknown, Vec::new()),
+    };
+    ServerRead {
+        outcome,
+        freshness,
+        channels,
+    }
+}
+
 /// Until something is asked for or a retry comes due.
 async fn until_more(queue: &ResolutionQueue) {
     match queue.next_due() {
@@ -446,17 +515,13 @@ pub(crate) async fn run_queue<N: crate::net::Network>(
             if did == own_did {
                 // Local state holds this identity; reading it over the network would be told,
                 // staler, what is already here.
-                queue.done(&did, Outcome::Read, reading.len());
+                queue.done(&did, &ServerRead::local(), reading.len());
                 continue;
             }
             let now = now_iso();
             reading.push(async move {
-                let outcome = match read_person(ctx, &did, &now).await {
-                    Visit::Read { .. } => Outcome::Read,
-                    Visit::Absent => Outcome::Absent,
-                    Visit::Unreachable { .. } => Outcome::Unknown,
-                };
-                (did, outcome)
+                let read = read_server(ctx, own_did, &did, &now).await;
+                (did, read)
             });
         }
         if reading.is_empty() {
@@ -468,8 +533,8 @@ pub(crate) async fn run_queue<N: crate::net::Network>(
             None
         })
         .await;
-        if let Some((did, outcome)) = finished {
-            queue.done(&did, outcome, reading.len());
+        if let Some((did, read)) = finished {
+            queue.done(&did, &read, reading.len());
         }
     }
 }
@@ -486,6 +551,8 @@ pub(crate) struct Drained {
     pub unchanged: usize,
     /// Nobody answered, or somebody answered and they publish nothing.
     pub unreachable: usize,
+    /// What reading down each person's channels came to, in order.
+    pub channels: Vec<crate::sightings::ChannelRead>,
 }
 
 /// Read everybody ready now, one at a time, including whoever those reads queue — what the
@@ -496,31 +563,23 @@ pub(crate) async fn drain_ready<N: crate::net::Network>(
     own_did: &str,
     now_iso: &str,
 ) -> Drained {
-    use crate::discover::{read_person_reporting, Freshness};
+    use crate::discover::Freshness;
     let queue = ctx.asks.queue();
     let mut drained = Drained::default();
     while let Some(did) = queue.take() {
         if did == own_did {
-            queue.done(&did, Outcome::Read, 0);
+            queue.done(&did, &ServerRead::local(), 0);
             continue;
         }
-        let (visit, freshness) = read_person_reporting(ctx, &did, now_iso).await;
-        let outcome = match visit {
-            Visit::Read { .. } => {
-                match freshness {
-                    Freshness::New => drained.new.push(did.clone()),
-                    Freshness::Moved => drained.moved += 1,
-                    Freshness::Unchanged => drained.unchanged += 1,
-                }
-                Outcome::Read
-            }
-            Visit::Absent => Outcome::Absent,
-            Visit::Unreachable { .. } => Outcome::Unknown,
-        };
-        if outcome != Outcome::Read {
-            drained.unreachable += 1;
+        let read = read_server(ctx, own_did, &did, now_iso).await;
+        match (read.outcome, read.freshness) {
+            (Outcome::Read, Freshness::New) => drained.new.push(did.clone()),
+            (Outcome::Read, Freshness::Moved) => drained.moved += 1,
+            (Outcome::Read, Freshness::Unchanged) => drained.unchanged += 1,
+            _ => drained.unreachable += 1,
         }
-        queue.done(&did, outcome, 0);
+        queue.done(&did, &read, 0);
+        drained.channels.extend(read.channels);
     }
     drained
 }
@@ -586,7 +645,7 @@ mod tests {
         assert_eq!(state.take(now).as_deref(), Some("a"));
         assert!(!state.add("a", Priority::First));
         assert_eq!(state.take(now), None);
-        state.done("a", Outcome::Read, now);
+        state.done("a", Outcome::Read, false, 0, now);
         assert!(state.add("a", Priority::Seen), "asked again once read");
     }
 
@@ -596,7 +655,7 @@ mod tests {
         let now = Instant::now();
         state.add("a", Priority::Seen);
         state.take(now);
-        state.done("a", Outcome::Read, now);
+        state.done("a", Outcome::Read, false, 0, now);
         assert!(state.dids.is_empty());
         assert!(state.later.is_empty());
         assert_eq!(state.next_due(), None);
@@ -610,7 +669,7 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..8 {
             assert_eq!(state.take(now).as_deref(), Some("a"));
-            state.done("a", Outcome::Unknown, now);
+            state.done("a", Outcome::Unknown, false, 0, now);
             let due = state.next_due().expect("retried");
             waits.push(due.duration_since(now));
             assert_eq!(
@@ -633,7 +692,13 @@ mod tests {
             for (did, after) in [("b", 1), ("a", 2)] {
                 state.add(did, Priority::Seen);
                 state.take(now);
-                state.done(did, Outcome::Read, now + Duration::from_secs(after));
+                state.done(
+                    did,
+                    Outcome::Read,
+                    false,
+                    0,
+                    now + Duration::from_secs(after),
+                );
             }
         }
         assert_eq!(
@@ -648,7 +713,7 @@ mod tests {
         let now = Instant::now();
         state.add("a", Priority::Seen);
         state.take(now);
-        state.done("a", Outcome::Absent, now);
+        state.done("a", Outcome::Absent, false, 0, now);
         assert_eq!(state.next_due(), Some(now + ABSENT_AGAIN));
         assert_eq!(
             state.take(now + ABSENT_AGAIN - Duration::from_secs(1)),
@@ -663,7 +728,7 @@ mod tests {
         let now = Instant::now();
         state.add("a", Priority::Refresh);
         state.take(now);
-        state.done("a", Outcome::Unknown, now);
+        state.done("a", Outcome::Unknown, false, 0, now);
         assert!(!state.add("a", Priority::First));
         assert_eq!(state.take(now), None, "still waiting out the retry");
         state.add("b", Priority::Seen);
@@ -677,7 +742,7 @@ mod tests {
         let now = Instant::now();
         state.add("a", Priority::Seen);
         state.take(now);
-        state.done("a", Outcome::Unknown, now);
+        state.done("a", Outcome::Unknown, false, 0, now);
         state.add("b", Priority::Seen);
         let due = state.next_due().expect("due");
         assert_eq!(drain(&mut state, due), ["b", "a"]);
