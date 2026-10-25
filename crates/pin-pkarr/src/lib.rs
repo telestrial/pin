@@ -25,7 +25,7 @@ pub struct TxtRecord {
 /// record uses, and the ~1000-byte ceiling on the whole packet is a separate limit that
 /// chunking does not lift.
 mod gate;
-pub use gate::{set_in_flight, DEFAULT_IN_FLIGHT};
+pub use gate::{in_flight, set_in_flight, DEFAULT_IN_FLIGHT};
 
 const TXT_MAX: usize = 255;
 

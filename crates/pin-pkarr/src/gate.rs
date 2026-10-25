@@ -38,6 +38,13 @@ pub fn set_in_flight(n: usize) -> bool {
     GATE.get().is_none()
 }
 
+/// How many operations run at once: the size the gate was built with, or will be.
+pub fn in_flight() -> usize {
+    GATE.get()
+        .map(|g| g.cap)
+        .unwrap_or_else(|| IN_FLIGHT.load(Ordering::Relaxed))
+}
+
 /// The process's gate, built at its first use with the chosen size.
 pub(crate) fn gate() -> &'static Gate {
     GATE.get_or_init(|| Gate::new(IN_FLIGHT.load(Ordering::Relaxed)))
