@@ -390,12 +390,6 @@ export function directory_collection(): string;
 export function directory_record_from(records_json: string, blob_json: string, now_iso: string): string | undefined;
 
 /**
- * How many identities one discovery pass will read. Exported so a simulation reports
- * against the value that actually ships rather than one written down beside it.
- */
-export function discovery_budget(): number;
-
-/**
  * Who the crawl should read next, in order.
  *
  * Exported so the decision can be exercised over whole synthetic graphs rather than only
@@ -410,11 +404,6 @@ export function discovery_budget(): number;
  * engagement crawl reads exactly that set already. `first_json` is who is read ahead of it.
  */
 export function discovery_frontier(r0_json: string, held_json: string, first_json: string): string;
-
-/**
- * How much of that budget is reserved for re-reading identities already held.
- */
-export function discovery_refresh_share(): number;
 
 /**
  * Seal a UTF-8 string under a channel key, returning the base64 blob.
@@ -1261,9 +1250,7 @@ export interface InitOutput {
     readonly derive_snapshot_key: (a: number, b: number) => [number, number];
     readonly directory_collection: () => [number, number];
     readonly directory_record_from: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-    readonly discovery_budget: () => number;
     readonly discovery_frontier: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-    readonly discovery_refresh_share: () => number;
     readonly encrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly encrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly endorse_collection: () => [number, number];
