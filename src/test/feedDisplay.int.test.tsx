@@ -103,7 +103,7 @@ describe('integration: subscriber feed display', () => {
 
     // Identity surfaces too: channel name + author handle.
     expect(screen.getByText("Alice's voice")).toBeInTheDocument()
-    expect(screen.getByText('@alice.test')).toBeInTheDocument()
+    expect(await screen.findByText('@alice.test')).toBeInTheDocument()
   })
 
   it('shows a circulated comment as its own row, saying what it was said under', async () => {
