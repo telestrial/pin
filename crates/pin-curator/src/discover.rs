@@ -543,29 +543,50 @@ pub(crate) async fn ask_about_unread<N: crate::net::Network>(
     priority: crate::Priority,
 ) {
     let own = crate::own_did(&ctx.app_key);
-    let mut unread = Vec::new();
-    let mut seen = BTreeSet::new();
-    for did in named {
-        // Never this identity, which the crawl never records, nor the owner themselves.
-        if did == owner || did == own || !seen.insert(did.clone()) {
-            continue;
-        }
-        if read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did)
-            .await
-            .is_none()
-        {
-            unread.push(did);
-        }
-    }
-    for did in &unread {
-        ctx.asks.resolve(did, priority);
-    }
+    let skip: BTreeSet<String> = [owner.to_string(), own].into();
+    let unread = queue_unread(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.asks,
+        named,
+        &skip,
+        priority,
+    )
+    .await;
     if !unread.is_empty() {
         ctx.net.ask_named(owner, &unread).await;
     }
     for did in unread.iter().filter(|did| ctx.net.has_hint(did)) {
         ctx.asks.resolve(did, crate::Priority::Hinted);
     }
+}
+
+/// Queue the people in `named` nothing here has read, but none in `skip`, at `priority`.
+/// Returns who was queued.
+pub(crate) async fn queue_unread(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    asks: &crate::Asks,
+    named: Vec<String>,
+    skip: &BTreeSet<String>,
+    priority: crate::Priority,
+) -> Vec<String> {
+    let mut unread = Vec::new();
+    let mut seen = BTreeSet::new();
+    for did in named {
+        if skip.contains(&did) || !seen.insert(did.clone()) {
+            continue;
+        }
+        if read_directory(doc, blobs, author_id, &did).await.is_none() {
+            unread.push(did);
+        }
+    }
+    for did in &unread {
+        asks.resolve(did, priority);
+    }
+    unread
 }
 
 /// What a person's read queues the people their directory names at: somebody reached

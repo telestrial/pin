@@ -797,6 +797,27 @@ async fn own_epochs<N: crate::net::Network>(
 /// Everyone this identity has a reason to read: the channels it follows, the people it
 /// follows wholesale, and the authors it subscribes to. A crawl reaches no further, and
 /// deliberately — engagement from outside the graph comes by knock.
+/// Queue everybody a graph actor's directory names that nothing here has read — who they
+/// follow and who their endorsements name — so following somebody reaches past them now,
+/// rather than at discovery's next pass. Never anybody in the graph, whom this pass reads
+/// itself, nor this identity (in the graph by construction).
+async fn queue_leads<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    record: &crate::DirectoryRecord,
+    graph: &BTreeSet<String>,
+) {
+    crate::discover::queue_unread(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.asks,
+        crate::discover::leads_of(record),
+        graph,
+        crate::discover::NAMED_BY_A_READ,
+    )
+    .await;
+}
+
 pub(crate) fn graph_actors(settings: &SettingsView) -> BTreeSet<String> {
     let mut actors = BTreeSet::new();
     for f in &settings.follows {
@@ -1380,6 +1401,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                 crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did).await
             {
                 let fresh = crate::discover::with_reach(&held, &resolved, &now_iso);
+                queue_leads(ctx, &fresh, &graph).await;
                 crate::discover::record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did, fresh)
                     .await;
             }
@@ -1396,20 +1418,17 @@ pub async fn engagement_once<N: crate::net::Network>(
                 // What this pass learned about them as an identity, from the bytes it
                 // downloaded for their endorsements. Offered, never depended on: this is
                 // a second consumer of the fold's read, and it must not be able to fail it.
+                let record = crate::DirectoryRecord {
+                    packet: resolved.packet.clone(),
+                    ..crate::discover::parse_directory(&blob, &resolved.txt, &mark.url, &now_iso)
+                };
+                queue_leads(ctx, &record, &graph).await;
                 crate::discover::record_directory(
                     &ctx.doc,
                     &ctx.blobs,
                     ctx.author_id,
                     &did,
-                    crate::DirectoryRecord {
-                        packet: resolved.packet.clone(),
-                        ..crate::discover::parse_directory(
-                            &blob,
-                            &resolved.txt,
-                            &mark.url,
-                            &now_iso,
-                        )
-                    },
+                    record,
                 )
                 .await;
                 // And any invitation it carries for us: the floor under a knock that could

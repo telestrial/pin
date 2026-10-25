@@ -1885,6 +1885,42 @@ mod visibility {
         .expect("engagement pass")
     }
 
+    /// FOLLOWING SOMEBODY REACHES PAST THEM AT ONCE. The engagement pass a follow asks for
+    /// reads the followed person and queues whoever their directory names — who they follow
+    /// and whose post they liked — with no discovery pass in between.
+    #[tokio::test]
+    async fn the_engagement_crawl_queues_who_a_graph_actor_names() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        let dave = Identity::new(&world, 4).await;
+        let mut blob = directory("alice", &[&carol.did, &john.did]);
+        blob["endorsements"] = serde_json::json!([{
+            "kind": "like", "actor": alice.did, "subject": "h", "version": "v",
+            "createdAt": "2026-10-25T00:00:00.000Z", "sig": "s",
+            "ref": {"didDht": dave.did, "channelID": "c", "publishedAt": "t"},
+        }]);
+        world.publish(&alice.did, "sia://alice-dir", blob);
+        john.follows_and_publishes(&[&alice.did]).await;
+
+        let ctx = john.engagement_ctx();
+        crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-25T00:00:00.000Z".into(),
+            true,
+            false,
+        )
+        .await
+        .expect("engagement pass");
+        let mut queued = ctx.asks.queue().ready();
+        queued.sort();
+        let mut expected = vec![carol.did.clone(), dave.did.clone()];
+        expected.sort();
+        assert_eq!(queued, expected, "never john, never alice");
+    }
+
     /// HOP ONE IS FREE, which until now was asserted and never run.
     ///
     /// The engagement crawl already resolves each graph actor's packet and downloads their
