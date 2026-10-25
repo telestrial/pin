@@ -163,4 +163,34 @@ describe('integration: a Secret link opened without an invitation', () => {
       await screen.findByRole('heading', { name: 'The back room' }),
     ).toBeInTheDocument()
   })
+
+  it('opens on a key that landed before the page was listening for it', async () => {
+    // The Curator climbed and wrote the key after the visit answered "opening" and
+    // before the page subscribed, so no write will ever arrive for the page to hear.
+    docStore.set(
+      `${membership_collection()}/${CHANNEL}`,
+      new TextEncoder().encode(
+        JSON.stringify({
+          channelKey: KEY,
+          author: AUTHOR,
+          authorEncKey: 'ZW5j',
+          leaf: 1,
+          seatId: 'seat-1',
+        }),
+      ),
+    )
+    docStore.set(
+      `${content_key_collection()}/${CHANNEL}:2;`,
+      new TextEncoder().encode(JSON.stringify({ key: 'k' })),
+    )
+    visitChannel
+      .mockResolvedValueOnce({ kind: 'opening' })
+      .mockResolvedValue({ kind: 'read', manifest: MANIFEST })
+    view()
+
+    expect(
+      await screen.findByRole('heading', { name: 'The back room' }),
+    ).toBeInTheDocument()
+    expect(visitChannel).toHaveBeenCalledTimes(2)
+  })
 })

@@ -10,7 +10,7 @@ import {
 } from '../../core/feed'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
 import type { ChannelProfile } from '../../lib/channelLocator'
-import { subscribeDocChanges } from '../../lib/docs'
+import { listRecords, subscribeDocChanges } from '../../lib/docs'
 import { useChannelClaim } from '../../lib/hooks/useChannelClaim'
 import {
   useChannelFollowerCount,
@@ -144,13 +144,29 @@ function useBrowsedChannel(
 
   // Invited and waiting on the climb: the Curator writes the key on its next pull, and
   // that write is the moment there is something new to read.
+  //
+  // A key written after the visit answered and before this subscribed reaches nobody, and
+  // nothing writes it again — so once subscribed, look for one already held. Both may
+  // fire for one key; reading twice is harmless where reading never is not.
   useEffect(() => {
     if (locked !== 'opening') return
     const collection = content_key_collection()
     const prefix = `${channelID}:`
-    return subscribeDocChanges(({ collection: c, rkey }) => {
+    let cancelled = false
+    const unsubscribe = subscribeDocChanges(({ collection: c, rkey }) => {
       if (c === collection && rkey.startsWith(prefix)) setAttempt((n) => n + 1)
     })
+    listRecords(collection)
+      .then((rkeys) => {
+        if (!cancelled && rkeys.some((r) => r.startsWith(prefix))) {
+          setAttempt((n) => n + 1)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
   }, [locked, channelID])
 
   const retry = () => setAttempt((n) => n + 1)
