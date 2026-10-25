@@ -1738,6 +1738,32 @@ mod visibility {
         );
     }
 
+    /// WHAT SOMEBODY LIKED LEADS TO WHO MADE IT: a read queues the authors of what their
+    /// directory endorses, and a pass reaches them, without anybody following anybody.
+    #[tokio::test]
+    async fn a_read_queues_the_authors_of_what_it_endorses() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        let mut blob = directory("alice", &[]);
+        blob["endorsements"] = serde_json::json!([{
+            "kind": "like", "actor": alice.did, "subject": "h", "version": "v",
+            "createdAt": "2026-10-24T00:00:00.000Z", "sig": "s",
+            "ref": {"didDht": carol.did, "channelID": "c", "publishedAt": "t"},
+        }]);
+        world.publish(&alice.did, "sia://alice-dir", blob);
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+
+        let ctx = john.discover_ctx();
+        crate::discover::read_person(&ctx, &alice.did, "2026-10-24T00:00:00.000Z").await;
+        assert_eq!(ctx.asks.queue().ready(), [carol.did.clone()]);
+
+        let drained = crate::queue::drain_ready(&ctx, &john.did, "2026-10-24T00:00:00.000Z").await;
+        assert_eq!(drained.new, [carol.did.clone()]);
+        assert!(john.held(&carol.did).await.is_some());
+    }
+
     /// AN UNCHANGED POINTER IS A READ WITH NO DOWNLOAD. Sia is content-addressed, so the
     /// held record stands; the blob it names is dropped here to prove nothing fetched it.
     #[tokio::test]

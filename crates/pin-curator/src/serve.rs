@@ -843,6 +843,7 @@ mod packet_tests {
                 bob.author_id,
                 did,
                 crate::DirectoryRecord {
+                    endorses: Vec::new(),
                     profile: None,
                     channels: Vec::new(),
                     reach: Vec::new(),

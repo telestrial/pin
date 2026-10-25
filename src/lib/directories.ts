@@ -64,6 +64,9 @@ export type DirectoryRecord = {
   reach: DirectoryReach[]
   follows: { didDht: string; channelID: string; name?: string }[]
   handleFollows: string[]
+  /** Everybody their endorsements name — leads for the crawl, never an edge of the
+   *  graph. Absent when there are none. */
+  endorses?: string[]
   /** Their published person-follow tally. */
   followers?: PersonTally
   /** Their X25519 encryption key, base64 — what an invitation to them is sealed to. */

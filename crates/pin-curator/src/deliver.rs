@@ -1906,6 +1906,7 @@ mod tests {
     /// A held record with one dialable endpoint.
     fn held() -> crate::DirectoryRecord {
         crate::DirectoryRecord {
+            endorses: Vec::new(),
             profile: None,
             channels: Vec::new(),
             reach: vec![InstanceAddr {

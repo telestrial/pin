@@ -808,6 +808,7 @@ mod packet_tests {
 
     fn record_with(packet: Vec<u8>) -> crate::DirectoryRecord {
         crate::DirectoryRecord {
+            endorses: Vec::new(),
             profile: None,
             channels: Vec::new(),
             reach: Vec::new(),

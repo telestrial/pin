@@ -33,7 +33,7 @@ use crate::{InstanceAddr, SettingsView};
 /// what an older reading of those bytes produced, and nothing about the bytes reveals that
 /// our reading of them has moved on. Without it, widening the parse would leave every
 /// already-crawled identity holding the narrower record forever.
-pub(crate) const DISCOVER_EPOCH: u32 = 1;
+pub(crate) const DISCOVER_EPOCH: u32 = 2;
 
 /// One channel an identity advertises, as its directory publishes it.
 ///
@@ -99,6 +99,12 @@ pub struct DirectoryRecord {
     /// The `did:dht`s they follow wholesale.
     #[serde(default, rename = "handleFollows")]
     pub handle_follows: Vec<String>,
+    /// Everybody their endorsements name: the authors of what they liked, pinned, reposted
+    /// or commented on, and whoever their comments mention. Sorted, never empty when
+    /// present. Leads for the crawl, never an edge of the graph: liking somebody is not
+    /// following them, so distances and the mention picker do not walk these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endorses: Vec<String>,
     /// Their person-follow tally as they publish it — how many follow them as a person, with
     /// its receipts. Opaque: it describes them rather than being an edge anybody walks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +238,7 @@ pub(crate) fn parse_directory(
                     .collect()
             })
             .unwrap_or_default(),
+        endorses: endorsed_people(blob),
         followers: match blob.get("followers") {
             None | Some(serde_json::Value::Null) => None,
             Some(v) => Some(v.clone()),
@@ -273,6 +280,49 @@ pub(crate) fn with_reach(
         fresh.packet = resolved.packet.clone();
     }
     fresh
+}
+
+/// Everybody a directory's endorsements name. Each record is read as far as it parses and
+/// no further: a sealed one, or one this crate cannot read, names nobody. Unverified, and it
+/// does not need to be — a name here only ever leads to a read of that person, which
+/// verifies itself.
+fn endorsed_people(blob: &serde_json::Value) -> Vec<String> {
+    let mut people = BTreeSet::new();
+    for value in blob
+        .get("endorsements")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let Ok(record) = serde_json::from_value::<pin_engagement::Endorsement>(value.clone())
+        else {
+            continue;
+        };
+        for subject in record.reference.iter().chain(record.post.iter()) {
+            people.insert(subject.did_dht.clone());
+        }
+        // A person-follow names its subject by did, with no reference.
+        if record.kind == pin_engagement::KIND_FOLLOW && record.reference.is_none() {
+            people.insert(record.subject.clone());
+        }
+        for facet in &record.facets {
+            for feature in &facet.features {
+                if feature.type_ == pin_engagement::FEATURE_MENTION {
+                    people.insert(feature.did.clone());
+                }
+            }
+        }
+    }
+    people.retain(|did| did.starts_with("did:"));
+    people.into_iter().collect()
+}
+
+/// Everybody a held record names that the crawl should read: who they follow, and who
+/// their endorsements name. A superset of `edges_of`, used only to decide whom to read.
+pub(crate) fn leads_of(record: &DirectoryRecord) -> Vec<String> {
+    let mut out = edges_of(record);
+    out.extend(record.endorses.iter().cloned());
+    out
 }
 
 /// The identities a held record points at: channel-follows and wholesale follows alike.
@@ -610,11 +660,13 @@ async fn standing_members<N: crate::net::Network>(
     kept
 }
 
-/// Every identity held, with the identities it points at.
+/// Every identity held, with everybody it names that the crawl should read — its follows
+/// and its endorsements (`leads_of`).
 ///
-/// The edges alone, because that is all the frontier depends on — carrying whole records
+/// Those alone, because that is all the frontier depends on — carrying whole records
 /// would hold a profile and a channel list per identity for a computation that reads
-/// neither.
+/// neither. Distances over these count an endorsement as a hop, which is right for an
+/// order of reading and would be wrong for anything shown.
 async fn held_edges<N: crate::net::Network>(ctx: &DiscoverContext<N>) -> Held {
     let mut held = Held::default();
     let Ok(dids) =
@@ -628,7 +680,7 @@ async fn held_edges<N: crate::net::Network>(ctx: &DiscoverContext<N>) -> Held {
     for did in dids {
         match read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did).await {
             Some(record) => {
-                held.edges.insert(did, edges_of(&record));
+                held.edges.insert(did, leads_of(&record));
             }
             None => held.unread += 1,
         }
@@ -733,7 +785,7 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
         };
         let fresh = with_reach(held, &resolved, now_iso);
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
-        ask_about_unread(ctx, did, edges_of(&fresh), NAMED_BY_A_READ).await;
+        ask_about_unread(ctx, did, leads_of(&fresh), NAMED_BY_A_READ).await;
         return (Visit::Read { record: fresh }, Freshness::Unchanged);
     }
     let blob = match download_directory_blob(&ctx.net, did, &url).await {
@@ -756,7 +808,7 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
     )
     .await;
     record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
-    ask_about_unread(ctx, did, edges_of(&fresh), NAMED_BY_A_READ).await;
+    ask_about_unread(ctx, did, leads_of(&fresh), NAMED_BY_A_READ).await;
     let freshness = if held.is_some() {
         Freshness::Moved
     } else {
@@ -887,6 +939,7 @@ mod tests {
 
     fn record() -> DirectoryRecord {
         DirectoryRecord {
+            endorses: Vec::new(),
             profile: Some(serde_json::json!({"username": "alice"})),
             channels: vec![DirectoryChannel {
                 channel_id: "chan-one".into(),
@@ -1468,6 +1521,46 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_names_who_its_endorsements_are_about() {
+        let base = |kind: &str, subject: &str| {
+            serde_json::json!({
+                "kind": kind, "actor": "did:dht:me", "subject": subject,
+                "version": "v", "createdAt": "2026-10-24T00:00:00.000Z", "sig": "s",
+            })
+        };
+        let mut like = base("like", "h1");
+        like["ref"] =
+            serde_json::json!({"didDht": "did:dht:liked", "channelID": "c1", "publishedAt": "t"});
+        let mut comment = base("comment", "h2");
+        comment["post"] =
+            serde_json::json!({"didDht": "did:dht:hosted", "channelID": "c2", "publishedAt": "t"});
+        comment["facets"] = serde_json::json!([{
+            "index": {"byteStart": 0, "byteEnd": 4},
+            "features": [{"$type": pin_engagement::FEATURE_MENTION, "did": "did:dht:mentioned"}],
+        }]);
+        let follow = base(pin_engagement::KIND_FOLLOW, "did:dht:followed");
+        let blob = serde_json::json!({
+            "endorsements": [like, comment, follow, {"box": "sealed"}, {"kind": "like"}],
+        });
+        let txt = pin_pkarr::chunk_txt(crate::identity::DIR_PREFIX, "sia://d");
+        let record = parse_directory(&blob, &txt, "sia://d", "now");
+        assert_eq!(
+            record.endorses,
+            [
+                "did:dht:followed",
+                "did:dht:hosted",
+                "did:dht:liked",
+                "did:dht:mentioned"
+            ],
+        );
+        assert!(
+            edges_of(&record).is_empty(),
+            "endorsing somebody is not following them"
+        );
+        assert_eq!(leads_of(&record).len(), 4);
+    }
+
+    #[test]
     fn the_serialized_shape_is_the_one_the_frontend_reads() {
         // Asserted as an exact key set rather than by round-tripping our own output: a
         // round trip agrees with itself while disagreeing with every other reader about
@@ -1660,6 +1753,7 @@ mod packet_tests {
     #[test]
     fn a_reach_refresh_carries_the_packet_it_read() {
         let mut held = crate::DirectoryRecord {
+            endorses: Vec::new(),
             profile: None,
             channels: Vec::new(),
             reach: Vec::new(),
