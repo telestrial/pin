@@ -423,8 +423,9 @@ export async function startChannelSyncLoop(
   )
 }
 
-/** The snapshot's backstop cadence, in seconds. The doc's own change stream is what
- *  normally wakes it; this only covers a signal that never arrived. */
+/** The snapshot's cadence, in seconds. The doc's own change stream normally wakes it, so
+ *  this covers a signal that never arrived — and it is when the crawl's writes, which do
+ *  not wake it, reach Sia at the latest. */
 const SNAPSHOT_CADENCE_SECS = 10 * 60
 
 /** How long to let writes settle before mirroring, in seconds. A channel pin fans out

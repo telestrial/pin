@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh_blobs::api::Store;
-use iroh_docs::{api::Doc, store::Query, AuthorId};
+use iroh_docs::{api::Doc, engine::LiveEvent, store::Query, AuthorId};
 use n0_future::StreamExt as _;
 use pin_derive::{RecordKey, PUBLISHED_SETTINGS_RKEY, SETTINGS_POINTER_PREFIX};
 
@@ -319,11 +319,55 @@ async fn read_all(ctx: &SnapshotContext) -> Result<Vec<SnapshotEntry>, String> {
     Ok(entries)
 }
 
+/// Collections whose writes do not wake the snapshot. They wait for the cadence, or for
+/// any other write, whose upload carries them too.
+///
+/// What a re-read of the network or the crawl puts back: the crawl's index and its marks,
+/// cached manifests of watched channels, caches of other people's counts and
+/// conversations, channel-doc namespaces, and what this identity has looked at — which is
+/// not re-readable, but which loses only a few minutes of "where I looked" to a crash.
+/// These are the writes that grow with how hard the Curator reads, and every upload is the
+/// WHOLE doc, so waking on them uploads the doc every few seconds while reading is busy.
+///
+/// The list names what may wait, so anything unlisted is prompt: forgetting a collection
+/// here costs an upload, never a delay to something that cannot be read back — a like,
+/// a comment, a settings change, or a stranger's knocked record, which exists nowhere else.
+const DEFERRED: [&str; 12] = [
+    pin_derive::DIRECTORY_COLLECTION,
+    pin_derive::SIGHTING_COLLECTION,
+    crate::SUB_COLLECTION,
+    pin_derive::TALLY_COLLECTION,
+    pin_derive::THREAD_COLLECTION,
+    pin_derive::DOC_CAP_COLLECTION,
+    pin_derive::CRAWL_COLLECTION,
+    pin_derive::PULL_COLLECTION,
+    pin_derive::TALLY_PULL_COLLECTION,
+    pin_derive::COMMENT_CRAWL_COLLECTION,
+    pin_derive::MENTION_SCAN_COLLECTION,
+    pin_derive::MENTION_SWEEP_COLLECTION,
+];
+
+/// Whether a doc event should bring the next snapshot forward: a write, local or synced
+/// in from another instance, to a collection not in [`DEFERRED`].
+fn wakes_snapshot(event: &LiveEvent) -> bool {
+    let key = match event {
+        LiveEvent::InsertLocal { entry } => entry.key(),
+        LiveEvent::InsertRemote { entry, .. } => entry.key(),
+        _ => return false,
+    };
+    let key = String::from_utf8_lossy(key);
+    !DEFERRED
+        .iter()
+        .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
+}
+
 /// Snapshot when the doc moves, and on a cadence regardless — forever.
 ///
 /// Woken by the doc's own change stream so a write is mirrored promptly, then held for
 /// `settle` so a burst (a channel pin fans out one write per item) costs one upload
-/// rather than one each. The cadence is the backstop for a signal that never arrives.
+/// rather than one each. Writes to [`DEFERRED`] collections do not wake it; they ride the
+/// next upload, which the cadence brings at the latest. The cadence is also the backstop
+/// for a signal that never arrives.
 ///
 /// Returned rather than spawned, for the same reason the other loops are: the caller
 /// owns the executor.
@@ -351,9 +395,22 @@ pub async fn run_snapshot_loop(
             // never wrong.
             match events.as_mut() {
                 Some(stream) => {
+                    // Events that do not wake it are read and passed over without restarting
+                    // the cadence, so a deferred write waits at most one cadence.
                     let woken = async {
-                        if let Some(Err(e)) = stream.next().await {
-                            log::warn!("curator snapshot: a doc event arrived as an error: {e}");
+                        loop {
+                            match stream.next().await {
+                                Some(Ok(event)) if wakes_snapshot(&event) => break,
+                                Some(Ok(_)) => continue,
+                                Some(Err(e)) => {
+                                    log::warn!(
+                                        "curator snapshot: a doc event arrived as an error: {e}"
+                                    );
+                                    break;
+                                }
+                                // No more events: only the cadence wakes it from here.
+                                None => std::future::pending::<()>().await,
+                            }
                         }
                         n0_future::time::sleep(settle).await;
                     };
@@ -370,6 +427,69 @@ pub async fn run_snapshot_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testnet::{synced, wrote};
+
+    /// WHAT THE CRAWL READS WAITS FOR THE CADENCE; WHAT CANNOT BE READ BACK DOES NOT.
+    ///
+    /// Every upload is the whole doc, so waking on the writes that grow with reading
+    /// uploads it every few seconds while reading is busy. Those wait; this identity's own
+    /// acts, and records strangers knocked in, which exist nowhere else, still go out at once.
+    #[test]
+    fn reading_waits_for_the_cadence_and_acting_does_not() {
+        for deferred in [
+            "directory/did:dht:x",
+            "sighting/channel:abc",
+            "sub/abc",
+            "tally/abc:def",
+            "thread/abc:def",
+            "doc-cap/abc",
+            "crawl/did:dht:x",
+            "pull/abc",
+            "tally-pull/abc",
+            "comment-crawl/did:dht:x",
+            "mention-scan/abc",
+            "mention-sweep/self",
+        ] {
+            assert!(!wakes_snapshot(&wrote(deferred)), "{deferred} waits");
+            assert!(
+                !wakes_snapshot(&synced(deferred)),
+                "{deferred} waits when synced"
+            );
+        }
+        for prompt in [
+            "settings/self",
+            "endorse/like:abc",
+            "comment/abc:1",
+            "channel/abc",
+            "membership/abc",
+            "engagement-log/abc:like:did:dht:x",
+            "comment-log/abc:1:did:dht:x",
+            "receipt/engagement-log:abc",
+            "mention-pending/abc",
+            "published/directory",
+        ] {
+            assert!(wakes_snapshot(&wrote(prompt)), "{prompt} is prompt");
+            assert!(
+                wakes_snapshot(&synced(prompt)),
+                "{prompt} is prompt when synced"
+            );
+        }
+    }
+
+    /// A deferred collection's name is matched with its separator, so a collection whose
+    /// name merely starts like one is not deferred with it.
+    #[test]
+    fn only_the_deferred_collection_itself_waits() {
+        assert!(wakes_snapshot(&wrote("subscriber/abc")));
+        assert!(wakes_snapshot(&wrote("tallying/abc")));
+    }
+
+    /// Swarm churn is no write.
+    #[test]
+    fn events_that_are_not_writes_do_not_wake_it() {
+        let peer = iroh::PublicKey::from_bytes(&[0u8; 32]).unwrap();
+        assert!(!wakes_snapshot(&LiveEvent::NeighborUp(peer)));
+    }
 
     #[test]
     fn the_entry_shape_is_the_one_the_frontend_reads() {

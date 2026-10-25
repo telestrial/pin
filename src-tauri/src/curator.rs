@@ -1391,8 +1391,9 @@ pub async fn curator_start_channel_sync(
     Ok(())
 }
 
-/// The snapshot's backstop cadence — the doc's own change stream is what normally
-/// wakes it, so this only covers a signal that never arrived.
+/// The snapshot's cadence. The doc's own change stream normally wakes it, so this covers a
+/// signal that never arrived — and it is when the crawl's writes, which do not wake it,
+/// reach Sia at the latest (`pin_curator` snapshot's `DEFERRED`).
 const SNAPSHOT_CADENCE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// How long to let writes settle before mirroring. A channel pin fans out one write per

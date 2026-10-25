@@ -1014,6 +1014,83 @@ mod loops {
         assert!(reported.len() >= 2, "two passes were reported");
     }
 
+    /// READING DOES NOT BRING THE SNAPSHOT FORWARD; ACTING DOES.
+    ///
+    /// Writes the crawl makes — a directory record, a sighting, a cached thread — wait for
+    /// the cadence, which is set past the test window here, so a second pass can only come
+    /// from a wake. Then a settings write, which must wake it: the proof that the silence
+    /// before it was the filter, not a loop that had stopped listening. The pass itself
+    /// fails (no Sia session), which is fine: what is counted is that it ran.
+    #[tokio::test]
+    async fn reading_does_not_bring_the_snapshot_forward_and_acting_does() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let (doc, author) = (me.doc.clone(), me.author_id);
+        let passes = Arc::new(Mutex::new(Vec::new()));
+        let recorder = passes.clone();
+        let spinning = crate::run_snapshot_loop(
+            crate::SnapshotContext {
+                doc: me.doc.clone(),
+                blobs: me.blobs.clone(),
+                author_id: me.author_id,
+                sia: Arc::new(pin_sia::Session::new()),
+                app_key: me.app_key,
+            },
+            NEVER,
+            SETTLE,
+            move |outcome| recorder.lock().unwrap().push(outcome.is_ok()),
+        );
+        let reached = |n: usize, within: Duration| {
+            let passes = passes.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + within;
+                while tokio::time::Instant::now() < deadline {
+                    if passes.lock().unwrap().len() >= n {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                passes.lock().unwrap().len() >= n
+            }
+        };
+        let drive = async {
+            assert!(
+                reached(1, Duration::from_secs(5)).await,
+                "a pass runs before it ever waits"
+            );
+            for (collection, rkey) in [
+                (pin_derive::DIRECTORY_COLLECTION, "did:dht:somebody"),
+                (pin_derive::SIGHTING_COLLECTION, "channel:abc"),
+                (pin_derive::THREAD_COLLECTION, "abc:def"),
+            ] {
+                crate::write_record(&doc, author, collection, rkey, b"x".to_vec())
+                    .await
+                    .expect("write");
+            }
+            assert!(
+                !reached(2, Duration::from_millis(300)).await,
+                "what the crawl reads waits for the cadence"
+            );
+            crate::write_record(
+                &doc,
+                author,
+                crate::SETTINGS_COLLECTION,
+                "self",
+                b"x".to_vec(),
+            )
+            .await
+            .expect("write settings");
+            assert!(
+                reached(2, Duration::from_secs(5)).await,
+                "an own change still wakes it, so the loop was listening all along"
+            );
+        };
+        tokio::select! {
+            _ = spinning => unreachable!("the loop never returns"),
+            () = drive => {}
+        }
+    }
+
     /// The spin guard, and the half that makes it mean anything is the END.
     ///
     /// "No second pass" is satisfied just as well by a loop that died, so this writes
