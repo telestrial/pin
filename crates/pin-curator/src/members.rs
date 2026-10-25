@@ -126,7 +126,7 @@ pub async fn invite(
     seated(asks);
     // `get` tells a member's devices from a stranger's by the reach the crawl holds for
     // them, so somebody just seated is read now rather than at discovery's next pass.
-    asks.read_person(did);
+    asks.resolve(did, crate::Priority::First);
     Ok(seat)
 }
 
@@ -515,7 +515,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(asks.taken(), (true, true, true), "seated");
-        assert!(asks.people().holds(&did), "and the member read");
+        assert!(asks.queue().holds(&did), "and the member read");
         invite(
             &me.doc,
             &me.blobs,

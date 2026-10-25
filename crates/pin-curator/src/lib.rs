@@ -91,7 +91,7 @@ pub mod net;
 mod own_manifest;
 mod peer;
 pub mod people;
-mod person_reads;
+mod queue;
 mod reading;
 mod receipts;
 mod rendezvous;
@@ -134,6 +134,7 @@ pub use keepalive::{
 };
 pub use own_manifest::{after_publish_json, commit_own_manifest, OwnManifestContext};
 pub use peer::ReadEndpoints;
+pub use queue::{Priority, ResolutionQueue};
 #[cfg(test)]
 use reading::reading;
 pub use reading::{reading_json, ReadChannel, Reading};

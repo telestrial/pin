@@ -721,7 +721,7 @@ fn refresh_order(
 /// Returns what it recorded so the caller can see the edges it revealed, which is what
 /// keeps somebody read this pass off the frontier it recomputes later in the same pass.
 ///
-/// Shared by both read phases and by the person queue, so all of them record through one
+/// Shared by both read phases and by the resolution queue, so all of them record through one
 /// read.
 pub(crate) async fn read_new<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
@@ -760,7 +760,7 @@ pub enum Visit {
 
 /// Read one person and record what came back: the crawl's read, shared by its passes and by
 /// a visit, so `directory/<did>` has one writer however the read was asked for.
-async fn read_person<N: crate::net::Network>(
+pub(crate) async fn read_person<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     did: &str,
     now_iso: &str,
@@ -799,7 +799,7 @@ async fn read_person<N: crate::net::Network>(
 
 /// A screen landing on somebody: read them now, record what was read, and answer with it.
 ///
-/// Read directly rather than through the person queue or a discovery pass, because the page
+/// Read directly rather than through the resolution queue or a discovery pass, because the page
 /// waits on it. Through the crawl's network, so their own instances are asked first.
 ///
 /// This identity is answered from nothing: local state holds it, and the crawl never
@@ -1021,11 +1021,7 @@ pub async fn run_discover_loop<N: crate::net::Network>(
     };
     // Whoever is asked for is read beside the passes, in this task, so an ask never waits
     // out the cadence above.
-    n0_future::future::race(
-        passes,
-        crate::person_reads::run_person_reads(&ctx, &own_did, &now_iso),
-    )
-    .await;
+    n0_future::future::race(passes, crate::queue::run_queue(&ctx, &own_did, &now_iso)).await;
     unreachable!("neither the passes nor the reader ever returns")
 }
 

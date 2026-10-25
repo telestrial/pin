@@ -27,7 +27,7 @@ pub struct Asks {
     deliver: (async_channel::Sender<()>, async_channel::Receiver<()>),
     engagement: (async_channel::Sender<()>, async_channel::Receiver<()>),
     pull: (async_channel::Sender<()>, async_channel::Receiver<()>),
-    people: crate::person_reads::PersonReads,
+    queue: crate::queue::ResolutionQueue,
 }
 
 impl Default for Asks {
@@ -37,7 +37,7 @@ impl Default for Asks {
             deliver: async_channel::bounded(1),
             engagement: async_channel::bounded(1),
             pull: async_channel::bounded(1),
-            people: Default::default(),
+            queue: Default::default(),
         }
     }
 }
@@ -79,15 +79,15 @@ impl Asks {
         let _ = self.pull.0.try_send(());
     }
 
-    /// Ask for somebody to be read now and recorded in the crawl's index. Returns at once;
-    /// the reader beside the discovery loop does the reading.
-    pub fn read_person(&self, did: &str) {
-        self.people.read(did);
+    /// Ask for somebody to be read and recorded in the crawl's index, as soon as `priority`
+    /// says. Returns at once; the reader beside the discovery loop does the reading.
+    pub fn resolve(&self, did: &str, priority: crate::Priority) {
+        self.queue.add(did, priority);
     }
 
-    /// The queue `read_person` puts people on.
-    pub(crate) fn people(&self) -> crate::person_reads::PersonReads {
-        self.people.clone()
+    /// The queue `resolve` puts people on.
+    pub(crate) fn queue(&self) -> crate::queue::ResolutionQueue {
+        self.queue.clone()
     }
 
     /// What the identity loop waits on.

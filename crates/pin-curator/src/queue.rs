@@ -1,43 +1,116 @@
-//! People to read now: a did goes in, and a reader beside the discovery loop reads their
-//! directory and records it — without the producer waiting, and without a pass.
+//! The resolution queue: everybody this identity wants read goes in, and a reader beside the
+//! discovery loop reads them, as many at once as the process's DHT allowance leaves room for.
 //!
-//! Something here knows it wants somebody read the moment it happens (a member seated in an
-//! own channel is a stranger to `get` until their reach is held), and before this it could
-//! only wait out discovery's cadence. Memory only: everything that must survive a restart is
-//! derived from the doc by the next discovery pass anyway (a standing member with no record
-//! is at the front of it), so a queue lost with its process costs a cadence and nothing else.
+//! A queue rather than a loop that wakes: nothing here waits out a cadence. Whoever is asked
+//! for is read as soon as a slot is free, and the reader drains until nothing is left.
+//!
+//! **The order, when more is asked for than can be read at once** — scheduling, never a lens:
+//! it is never shown to anyone, never ranks people by anything they did, and everything asked
+//! for is read eventually. Highest first:
+//!
+//! 1. [`Priority::First`] — what something here is waiting on now: a standing member of this
+//!    identity's own channels, whose devices `get` cannot tell from a stranger's until their
+//!    reach is held.
+//! 2. [`Priority::Hinted`] — somebody another instance just handed us a signed packet for.
+//!    The hint is a cheap direct read now and is held in memory only, so it will not stay
+//!    cheap: this is a cost term, not a judgement of the person.
+//! 3. [`Priority::Seen`] — named by something this identity looked at.
+//! 4. [`Priority::Graph`] — reached through follows, nearest first, then the most-pointed-at
+//!    (a landmark many held records name), then first asked.
+//! 5. [`Priority::Refresh`] — somebody already held, read again to keep them current. Last,
+//!    so keeping the known network true never delays widening it. Oldest first, which is the
+//!    order the asker puts them in.
+//!
+//! Within a tier, first asked is first read.
+//!
+//! **What a read's outcome does.** Only a read that found them writes anything (the crawl's
+//! one writer, `directory/<did>`). Neither of the others writes anything negative — no
+//! withdrawal, no forgetting — they only decide when to try again:
+//!
+//! - **Unknown** (nobody answered, or the directory would not download) is usually our
+//!   network or theirs and passes: retried after [`UNKNOWN_FIRST`], doubling to
+//!   [`UNKNOWN_MOST`].
+//! - **Absent** (somebody answered and they publish nothing) is usually somebody offline
+//!   long enough for their record to lapse: retried after [`ABSENT_AGAIN`].
+//!
+//! Memory only. What is outstanding is derivable from the doc — the next discovery pass puts
+//! it back — so a queue lost with its process costs a pass and nothing else, and a restart
+//! retries everybody once.
 //!
 //! Only this identity's own commands and passes put anybody here. A knock never does, so a
 //! stranger cannot spend our reads.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use n0_future::time::Instant;
 use n0_future::StreamExt;
 
-use crate::discover::{read_new, Candidate, DiscoverContext};
+use crate::discover::{read_person, DiscoverContext, Visit};
 
-/// How many people are read at once. A read is a DHT lookup and a download, both mostly
-/// waiting, so a few overlap cheaply; more would be a burst nobody asked for.
-const MAX_READING: usize = 4;
+/// Why somebody is to be read, which decides when. See the module doc for the order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    First,
+    Hinted,
+    Seen,
+    Graph { distance: u32, references: usize },
+    Refresh,
+}
+
+impl Priority {
+    /// The sort key: tier, then nearest, then most-pointed-at. First-asked breaks the rest.
+    fn key(self) -> (u8, u32, Reverse<usize>) {
+        match self {
+            Priority::First => (0, 0, Reverse(0)),
+            Priority::Hinted => (1, 0, Reverse(0)),
+            Priority::Seen => (2, 0, Reverse(0)),
+            Priority::Graph {
+                distance,
+                references,
+            } => (3, distance, Reverse(references)),
+            Priority::Refresh => (4, 0, Reverse(0)),
+        }
+    }
+}
+
+/// How long after an Unknown somebody is tried again the first time. PROVISIONAL: a minute
+/// is long enough for a dropped relay or a gateway briefly full to recover, and short enough
+/// that somebody whose read failed by bad luck is not left behind.
+pub(crate) const UNKNOWN_FIRST: Duration = Duration::from_secs(60);
+
+/// The longest wait after repeated Unknowns. PROVISIONAL: half an hour keeps somebody
+/// unreachable for a while costing two tries an hour.
+pub(crate) const UNKNOWN_MOST: Duration = Duration::from_secs(30 * 60);
+
+/// How long after an Absent somebody is tried again. Two hours is how long a Mainline record
+/// lives once nobody republishes it, so somebody offline long enough to have lapsed has had
+/// that long to come back. PROVISIONAL beyond that.
+pub(crate) const ABSENT_AGAIN: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// DHT slots this queue leaves free for reads a screen is waiting on, which go straight to
+/// the network rather than through here. PROVISIONAL: a page landing reads a person and a
+/// handful of their channels.
+const KEPT_FOR_SCREENS: usize = 4;
+
+/// What one read came back with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Read,
+    Absent,
+    Unknown,
+}
 
 /// The queue. Cloned into whatever may ask; every clone is the same queue.
 #[derive(Clone)]
-pub struct PersonReads {
+pub struct ResolutionQueue {
     state: Arc<Mutex<State>>,
     arrived: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
-#[derive(Default)]
-struct State {
-    /// Waiting to be read, oldest first.
-    waiting: VecDeque<String>,
-    /// Waiting or being read. A did here is not added again: a second ask for somebody
-    /// already on their way is answered by the read already coming.
-    known: BTreeSet<String>,
-}
-
-impl Default for PersonReads {
+impl Default for ResolutionQueue {
     fn default() -> Self {
         Self {
             state: Arc::default(),
@@ -46,22 +119,261 @@ impl Default for PersonReads {
     }
 }
 
-impl PersonReads {
+/// The sort key a waiting did is filed under.
+type Key = (u8, u32, Reverse<usize>, u64);
+
+#[derive(Default)]
+struct State {
+    /// Ready to be read, best first.
+    ready: BTreeMap<Key, String>,
+    /// Waiting out a retry, soonest first.
+    later: BTreeMap<(Instant, u64), String>,
+    /// Every did here, and where it is.
+    dids: BTreeMap<String, Place>,
+    /// Hands out first-asked order.
+    next_seq: u64,
+    /// What this window's reads came back with, for the log.
+    window: Window,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Ready {
+        key: Key,
+        unknown_wait: Duration,
+    },
+    Later {
+        at: (Instant, u64),
+        priority: Priority,
+        unknown_wait: Duration,
+    },
+    Reading {
+        priority: Priority,
+        unknown_wait: Duration,
+    },
+}
+
+#[derive(Default)]
+struct Window {
+    read: usize,
+    absent: usize,
+    unknown: usize,
+    started: Option<Instant>,
+}
+
+/// How long a window runs before it is logged.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+impl State {
+    fn seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    /// Ask for `did`. Somebody already here keeps their place unless this asks sooner, which
+    /// moves them up; somebody being read is left to the read already coming.
+    fn add(&mut self, did: &str, priority: Priority) -> bool {
+        match self.dids.get(did).copied() {
+            None => {
+                let seq = self.seq();
+                let key = with_seq(priority, seq);
+                self.ready.insert(key, did.to_string());
+                self.dids.insert(
+                    did.to_string(),
+                    Place::Ready {
+                        key,
+                        unknown_wait: Duration::ZERO,
+                    },
+                );
+                true
+            }
+            Some(Place::Ready { key, unknown_wait }) => {
+                let (t, d, r) = priority.key();
+                if (t, d, r) < (key.0, key.1, key.2) {
+                    self.ready.remove(&key);
+                    let better = (t, d, r, key.3);
+                    self.ready.insert(better, did.to_string());
+                    self.dids.insert(
+                        did.to_string(),
+                        Place::Ready {
+                            key: better,
+                            unknown_wait,
+                        },
+                    );
+                    return true;
+                }
+                false
+            }
+            Some(Place::Later {
+                at,
+                priority: held,
+                unknown_wait,
+            }) => {
+                // Waiting out a retry keeps waiting: asking again is not new evidence they
+                // will answer. It only remembers the sooner reason for when they do.
+                if priority.key() < held.key() {
+                    self.dids.insert(
+                        did.to_string(),
+                        Place::Later {
+                            at,
+                            priority,
+                            unknown_wait,
+                        },
+                    );
+                }
+                false
+            }
+            Some(Place::Reading { .. }) => false,
+        }
+    }
+
+    /// The best did ready at `now`, marked as being read.
+    fn take(&mut self, now: Instant) -> Option<String> {
+        while let Some((&at, _)) = self.later.first_key_value() {
+            if at.0 > now {
+                break;
+            }
+            let did = self.later.remove(&at).expect("first key");
+            let Some(Place::Later {
+                priority,
+                unknown_wait,
+                ..
+            }) = self.dids.get(&did).copied()
+            else {
+                continue;
+            };
+            let seq = self.seq();
+            let key = with_seq(priority, seq);
+            self.ready.insert(key, did.clone());
+            self.dids.insert(did, Place::Ready { key, unknown_wait });
+        }
+        let (key, did) = self.ready.pop_first()?;
+        let unknown_wait = match self.dids.get(&did) {
+            Some(Place::Ready { unknown_wait, .. }) => *unknown_wait,
+            _ => Duration::ZERO,
+        };
+        let priority = priority_of(key);
+        self.dids.insert(
+            did.clone(),
+            Place::Reading {
+                priority,
+                unknown_wait,
+            },
+        );
+        Some(did)
+    }
+
+    /// What reading `did` came back with at `now`.
+    fn done(&mut self, did: &str, outcome: Outcome, now: Instant) {
+        let Some(Place::Reading {
+            priority,
+            unknown_wait,
+        }) = self.dids.get(did).copied()
+        else {
+            return;
+        };
+        let window = &mut self.window;
+        window.started.get_or_insert(now);
+        let wait = match outcome {
+            Outcome::Read => {
+                window.read += 1;
+                self.dids.remove(did);
+                return;
+            }
+            Outcome::Absent => {
+                window.absent += 1;
+                (ABSENT_AGAIN, unknown_wait)
+            }
+            Outcome::Unknown => {
+                window.unknown += 1;
+                let next = if unknown_wait.is_zero() {
+                    UNKNOWN_FIRST
+                } else {
+                    (unknown_wait * 2).min(UNKNOWN_MOST)
+                };
+                (next, next)
+            }
+        };
+        let seq = self.seq();
+        let at = (now + wait.0, seq);
+        self.later.insert(at, did.to_string());
+        self.dids.insert(
+            did.to_string(),
+            Place::Later {
+                at,
+                priority,
+                unknown_wait: wait.1,
+            },
+        );
+    }
+
+    /// When the soonest retry comes due.
+    fn next_due(&self) -> Option<Instant> {
+        self.later.first_key_value().map(|(at, _)| at.0)
+    }
+
+    /// The window's line, when it has run its course at `now`, and a fresh window.
+    fn report(&mut self, now: Instant, reading: usize) -> Option<String> {
+        let started = self.window.started?;
+        if now.duration_since(started) < REPORT_EVERY {
+            return None;
+        }
+        let w = std::mem::take(&mut self.window);
+        Some(format!(
+            "curator queue: last {}s read {}, absent {}, unknown {}; ready {}, retrying later {}, reading {}",
+            now.duration_since(started).as_secs(),
+            w.read,
+            w.absent,
+            w.unknown,
+            self.ready.len(),
+            self.later.len(),
+            reading,
+        ))
+    }
+}
+
+fn with_seq(priority: Priority, seq: u64) -> Key {
+    let (t, d, r) = priority.key();
+    (t, d, r, seq)
+}
+
+fn priority_of(key: Key) -> Priority {
+    match key.0 {
+        0 => Priority::First,
+        1 => Priority::Hinted,
+        2 => Priority::Seen,
+        3 => Priority::Graph {
+            distance: key.1,
+            references: key.2 .0,
+        },
+        _ => Priority::Refresh,
+    }
+}
+
+impl ResolutionQueue {
     /// Ask for `did` to be read. Returns at once.
-    pub fn read(&self, did: &str) {
-        let mut state = self.state.lock().expect("person reads");
-        if state.known.insert(did.to_string()) {
-            state.waiting.push_back(did.to_string());
+    pub fn add(&self, did: &str, priority: Priority) {
+        let added = self.state.lock().expect("queue").add(did, priority);
+        if added {
             let _ = self.arrived.0.try_send(());
         }
     }
 
-    fn next(&self) -> Option<String> {
-        self.state.lock().expect("person reads").waiting.pop_front()
+    fn take(&self) -> Option<String> {
+        self.state.lock().expect("queue").take(Instant::now())
     }
 
-    fn done(&self, did: &str) {
-        self.state.lock().expect("person reads").known.remove(did);
+    fn done(&self, did: &str, outcome: Outcome, reading: usize) {
+        let mut state = self.state.lock().expect("queue");
+        let now = Instant::now();
+        state.done(did, outcome, now);
+        if let Some(line) = state.report(now, reading) {
+            log::info!("{line}");
+        }
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.state.lock().expect("queue").next_due()
     }
 
     async fn arrival(&self) {
@@ -70,63 +382,69 @@ impl PersonReads {
         }
     }
 
-    /// Whether `did` is waiting or being read.
+    /// Whether `did` is ready, being read, or waiting out a retry.
     #[cfg(test)]
     pub(crate) fn holds(&self, did: &str) -> bool {
-        self.state.lock().expect("person reads").known.contains(did)
+        self.state.lock().expect("queue").dids.contains_key(did)
     }
 }
 
-/// Read whoever is asked for, forever, a few at a time.
+/// Until something is asked for or a retry comes due.
+async fn until_more(queue: &ResolutionQueue) {
+    match queue.next_due() {
+        Some(at) => {
+            let wait = at.saturating_duration_since(Instant::now());
+            n0_future::future::race(queue.arrival(), n0_future::time::sleep(wait)).await;
+        }
+        None => queue.arrival().await,
+    }
+}
+
+/// Read whoever is asked for, forever, as many at once as the DHT allowance leaves room for.
 ///
 /// Raced beside the discovery loop in its task rather than spawned, as a drain pump is: it
 /// shares that loop's context, ends with it, and needs no `Send`, which a browser's futures
 /// are not.
-pub(crate) async fn run_person_reads<N: crate::net::Network>(
+pub(crate) async fn run_queue<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     own_did: &str,
     now_iso: &impl Fn() -> String,
 ) {
-    let queue = ctx.asks.people();
+    let queue = ctx.asks.queue();
+    let limit = pin_pkarr::in_flight()
+        .saturating_sub(KEPT_FOR_SCREENS)
+        .max(1);
     let mut reading = n0_future::FuturesUnordered::new();
     loop {
-        while reading.len() < MAX_READING {
-            let Some(did) = queue.next() else { break };
+        while reading.len() < limit {
+            let Some(did) = queue.take() else { break };
             if did == own_did {
                 // Local state holds this identity; reading it over the network would be told,
                 // staler, what is already here.
-                queue.done(&did);
+                queue.done(&did, Outcome::Read, reading.len());
                 continue;
             }
             let now = now_iso();
             reading.push(async move {
-                let candidate = Candidate {
-                    did: did.clone(),
-                    distance: 0,
-                    references: 0,
-                    first: false,
+                let outcome = match read_person(ctx, &did, &now).await {
+                    Visit::Read { .. } => Outcome::Read,
+                    Visit::Absent => Outcome::Absent,
+                    Visit::Unreachable { .. } => Outcome::Unknown,
                 };
-                let read = read_new(ctx, &candidate, &now).await.is_some();
-                (did, read)
+                (did, outcome)
             });
         }
         if reading.is_empty() {
-            queue.arrival().await;
+            until_more(&queue).await;
             continue;
         }
         let finished = n0_future::future::race(async { reading.next().await }, async {
-            queue.arrival().await;
+            until_more(&queue).await;
             None
         })
         .await;
-        if let Some((did, read)) = finished {
-            queue.done(&did);
-            let short = did.get(did.len().saturating_sub(8)..).unwrap_or(&did);
-            if read {
-                log::info!("curator people: read …{short}");
-            } else {
-                log::info!("curator people: could not read …{short}; discovery will try again");
-            }
+        if let Some((did, outcome)) = finished {
+            queue.done(&did, outcome, reading.len());
         }
     }
 }
@@ -135,26 +453,139 @@ pub(crate) async fn run_person_reads<N: crate::net::Network>(
 mod tests {
     use super::*;
 
+    fn graph(distance: u32, references: usize) -> Priority {
+        Priority::Graph {
+            distance,
+            references,
+        }
+    }
+
+    fn drain(state: &mut State, now: Instant) -> Vec<String> {
+        std::iter::from_fn(|| state.take(now)).collect()
+    }
+
     #[test]
-    fn a_second_ask_for_somebody_on_their_way_adds_nothing() {
-        let reads = PersonReads::default();
-        reads.read("did:dht:a");
-        reads.read("did:dht:a");
-        reads.read("did:dht:b");
-        assert_eq!(reads.next().as_deref(), Some("did:dht:a"));
-        reads.read("did:dht:a");
+    fn reads_in_tier_order_then_nearest_then_most_named_then_first_asked() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("refresh", Priority::Refresh);
+        state.add("far", graph(3, 9));
+        state.add("near-few", graph(1, 1));
+        state.add("near-many", graph(1, 5));
+        state.add("seen-a", Priority::Seen);
+        state.add("seen-b", Priority::Seen);
+        state.add("hinted", Priority::Hinted);
+        state.add("member", Priority::First);
         assert_eq!(
-            reads.next().as_deref(),
-            Some("did:dht:b"),
-            "a is being read"
+            drain(&mut state, now),
+            [
+                "member",
+                "hinted",
+                "seen-a",
+                "seen-b",
+                "near-many",
+                "near-few",
+                "far",
+                "refresh"
+            ]
         );
-        assert_eq!(reads.next(), None);
-        reads.done("did:dht:a");
-        reads.read("did:dht:a");
+    }
+
+    #[test]
+    fn a_second_ask_moves_somebody_up_and_never_down() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", graph(2, 0));
+        state.add("b", Priority::Seen);
+        state.add("a", Priority::First);
+        state.add("b", Priority::Refresh);
+        assert_eq!(drain(&mut state, now), ["a", "b"]);
+    }
+
+    #[test]
+    fn somebody_being_read_is_not_asked_for_again() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Seen);
+        assert_eq!(state.take(now).as_deref(), Some("a"));
+        assert!(!state.add("a", Priority::First));
+        assert_eq!(state.take(now), None);
+        state.done("a", Outcome::Read, now);
+        assert!(state.add("a", Priority::Seen), "asked again once read");
+    }
+
+    #[test]
+    fn a_found_read_leaves_nothing_behind() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Seen);
+        state.take(now);
+        state.done("a", Outcome::Read, now);
+        assert!(state.dids.is_empty());
+        assert!(state.later.is_empty());
+        assert_eq!(state.next_due(), None);
+    }
+
+    #[test]
+    fn unknown_retries_soon_and_backs_off_to_a_ceiling() {
+        let mut state = State::default();
+        let mut now = Instant::now();
+        state.add("a", Priority::Seen);
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            assert_eq!(state.take(now).as_deref(), Some("a"));
+            state.done("a", Outcome::Unknown, now);
+            let due = state.next_due().expect("retried");
+            waits.push(due.duration_since(now));
+            assert_eq!(
+                state.take(due - Duration::from_millis(1)),
+                None,
+                "not before"
+            );
+            now = due;
+        }
+        let mins: Vec<u64> = waits.iter().map(|w| w.as_secs() / 60).collect();
+        assert_eq!(mins, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn absent_waits_hours() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Seen);
+        state.take(now);
+        state.done("a", Outcome::Absent, now);
+        assert_eq!(state.next_due(), Some(now + ABSENT_AGAIN));
         assert_eq!(
-            reads.next().as_deref(),
-            Some("did:dht:a"),
-            "read again once done"
+            state.take(now + ABSENT_AGAIN - Duration::from_secs(1)),
+            None
         );
+        assert_eq!(state.take(now + ABSENT_AGAIN).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_retry_keeps_waiting_when_asked_again_and_returns_with_the_sooner_reason() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Refresh);
+        state.take(now);
+        state.done("a", Outcome::Unknown, now);
+        assert!(!state.add("a", Priority::First));
+        assert_eq!(state.take(now), None, "still waiting out the retry");
+        state.add("b", Priority::Seen);
+        let due = state.next_due().expect("due");
+        assert_eq!(drain(&mut state, due), ["a", "b"], "back as First");
+    }
+
+    #[test]
+    fn a_retry_due_returns_behind_what_its_tier_already_holds() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Seen);
+        state.take(now);
+        state.done("a", Outcome::Unknown, now);
+        state.add("b", Priority::Seen);
+        let due = state.next_due().expect("due");
+        assert_eq!(drain(&mut state, due), ["b", "a"]);
     }
 }
