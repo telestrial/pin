@@ -1201,6 +1201,7 @@ pub async fn start_discover_loop(
                         "frontier": o.frontier,
                         "first": o.first,
                         "refresh": o.refresh,
+                        "sighted": o.sighted,
                         "unread": o.unread,
                     })
                     .to_string(),

@@ -604,6 +604,9 @@ pub struct DiscoverOutcome {
     pub first: usize,
     /// Held identities queued to be read again, oldest read first.
     pub refresh: usize,
+    /// People a held channel sighting names whom nothing here has read, queued: what a
+    /// channel read revealed, put back after a restart lost the queue it went on.
+    pub sighted: usize,
     /// Records listed and not readable this pass. Their edges are missing from the frontier
     /// this pass computed, which is why the number is reported: nonzero means part of the
     /// held network was invisible to it.
@@ -886,6 +889,26 @@ pub async fn discover_once<N: crate::net::Network>(
         ctx.asks.resolve(&c.did, priority);
     }
 
+    // Everybody a channel this identity read names, and nothing here has read. At `Seen`
+    // when a screen opened the channel, which is attention; at the place a read would have
+    // queued them otherwise.
+    let mut sighted = BTreeSet::new();
+    for (opened, named) in sighted_people(ctx).await {
+        for did in named {
+            if did == own_did || covered.contains(&did) || held.edges.contains_key(&did) {
+                continue;
+            }
+            let priority = if opened {
+                crate::Priority::Seen
+            } else {
+                NAMED_BY_A_READ
+            };
+            ctx.asks.resolve(&did, priority);
+            sighted.insert(did);
+        }
+    }
+    outcome.sighted = sighted.len();
+
     let queue = ctx.asks.queue();
     let refresh = queue.oldest_read_first(
         held.edges
@@ -899,6 +922,28 @@ pub async fn discover_once<N: crate::net::Network>(
         ctx.asks.resolve(did, crate::Priority::Refresh);
     }
     Ok(outcome)
+}
+
+/// Every held channel sighting: whether a screen ever opened it, and everybody it names.
+async fn sighted_people<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+) -> Vec<(bool, Vec<String>)> {
+    let Ok(rkeys) =
+        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::SIGHTING_COLLECTION).await
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for channel_id in rkeys.iter().filter_map(|r| r.strip_prefix("channel:")) {
+        if let Some(sighting) =
+            crate::sightings::channel_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, channel_id)
+                .await
+        {
+            let named = sighting.people.into_iter().map(|n| n.did).collect();
+            out.push((sighting.looked_on.is_some(), named));
+        }
+    }
+    out
 }
 
 /// Fill the queue, wait, repeat — forever — with the queue drained beside it.

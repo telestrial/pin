@@ -1665,6 +1665,46 @@ mod visibility {
         assert_eq!(again.resolved + again.refreshed, 0);
     }
 
+    /// WHO A CHANNEL NAMED SURVIVES A RESTART. A sighting is in the doc and the queue is not,
+    /// so a pass queues the people a held sighting names whom nothing here has read — and
+    /// only them.
+    #[tokio::test]
+    async fn a_pass_queues_who_a_held_sighting_names() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = Identity::new(&world, 3).await;
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+        john.follows(&[]).await;
+        john.hop_one(&carol.did).await;
+        let sighting = serde_json::json!({
+            "channelKey": pin_crypto::channel_key_to_base64(&[7u8; 32]),
+            "name": "theirs",
+            "author": carol.did,
+            "people": [
+                {"did": carol.did, "how": ["author"]},
+                {"did": "did:dht:commenter", "how": ["commented"]},
+                {"did": john.did, "how": ["mentioned"]},
+            ],
+        });
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::SIGHTING_COLLECTION,
+            &pin_derive::sighting_channel_rkey("chan"),
+            serde_json::to_vec(&sighting).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let ctx = john.discover_ctx();
+        let out = crate::discover_once(&ctx, &john.did).await.expect("pass");
+        assert_eq!(
+            out.sighted, 1,
+            "the commenter; carol is held and john is himself"
+        );
+        assert!(ctx.asks.queue().holds("did:dht:commenter"));
+    }
+
     /// THE scenario: john follows alice, alice follows carol, and carol is a stranger.
     ///
     /// Nobody has to hand john anything. Alice's published record names carol, the frontier

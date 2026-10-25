@@ -1892,13 +1892,14 @@ pub async fn curator_start_discover(
                     // `unread` is reported because a nonzero one means part of the held
                     // network was invisible to this pass, which is worth seeing if it never
                     // stops.
-                    if o.held > 0 || o.frontier > 0 || o.unread > 0 {
+                    if o.held > 0 || o.frontier > 0 || o.sighted > 0 || o.unread > 0 {
                         log::info!(
-                            "curator discover: held {} frontier {} first {} refresh {} unread {}",
+                            "curator discover: held {} frontier {} first {} refresh {} sighted {} unread {}",
                             o.held,
                             o.frontier,
                             o.first,
                             o.refresh,
+                            o.sighted,
                             o.unread
                         );
                     }
