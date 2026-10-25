@@ -758,6 +758,17 @@ pub enum Visit {
     Unreachable { reason: String },
 }
 
+/// What a successful read of somebody found about what was held before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Freshness {
+    /// Nothing was held for them.
+    New,
+    /// Their pointer had moved, so the directory was downloaded again.
+    Moved,
+    /// Their pointer had not moved, so the held record stands and nothing was downloaded.
+    Unchanged,
+}
+
 /// Read one person and record what came back: the crawl's read, shared by its passes and by
 /// a visit, so `directory/<did>` has one writer however the read was asked for.
 pub(crate) async fn read_person<N: crate::net::Network>(
@@ -765,20 +776,50 @@ pub(crate) async fn read_person<N: crate::net::Network>(
     did: &str,
     now_iso: &str,
 ) -> Visit {
+    read_person_reporting(ctx, did, now_iso).await.0
+}
+
+/// `read_person`, saying also how what it found compares with what was held.
+///
+/// A held record whose pointer has not moved is confirmed without a download: Sia is
+/// content-addressed, so an unchanged share URL proves the bytes are identical, and only the
+/// packet — already in hand — can have moved. So keeping somebody current costs one lookup.
+/// A record read by an older parse is downloaded again whatever its pointer says, since
+/// nothing about the bytes reveals that our reading of them has moved on.
+pub(crate) async fn read_person_reporting<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    did: &str,
+    now_iso: &str,
+) -> (Visit, Freshness) {
     let txt = match ctx.net.resolve(did).await {
         Ok(txt) => txt,
-        Err(reason) => return Visit::Unreachable { reason },
+        Err(reason) => return (Visit::Unreachable { reason }, Freshness::New),
     };
     let url = pin_pkarr::rejoin_txt(&txt, crate::identity::DIR_PREFIX);
     if url.is_empty() {
-        return Visit::Absent;
+        return (Visit::Absent, Freshness::New);
+    }
+    let held = read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did).await;
+    if let Some(held) = held
+        .as_ref()
+        .filter(|h| h.epoch == DISCOVER_EPOCH && confirmed_by_pointer(h, &url))
+    {
+        let resolved = Resolved {
+            url,
+            txt,
+            packet: signed_packet(&ctx.net, did),
+        };
+        let fresh = with_reach(held, &resolved, now_iso);
+        record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
+        ask_about_unread(ctx, did, edges_of(&fresh)).await;
+        return (Visit::Read { record: fresh }, Freshness::Unchanged);
     }
     let blob = match download_directory_blob(&ctx.net, did, &url).await {
         Ok(blob) => blob,
-        Err(reason) => return Visit::Unreachable { reason },
+        Err(reason) => return (Visit::Unreachable { reason }, Freshness::New),
     };
     let Some(mut fresh) = directory_record(&txt, &blob, now_iso) else {
-        return Visit::Absent;
+        return (Visit::Absent, Freshness::New);
     };
     fresh.packet = signed_packet(&ctx.net, did);
     // An invitation to us among this identity's boxes is recorded as we pass: a stranger
@@ -794,7 +835,12 @@ pub(crate) async fn read_person<N: crate::net::Network>(
     .await;
     record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
     ask_about_unread(ctx, did, edges_of(&fresh)).await;
-    Visit::Read { record: fresh }
+    let freshness = if held.is_some() {
+        Freshness::Moved
+    } else {
+        Freshness::New
+    };
+    (Visit::Read { record: fresh }, freshness)
 }
 
 /// A screen landing on somebody: read them now, record what was read, and answer with it.

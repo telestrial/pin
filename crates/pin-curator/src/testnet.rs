@@ -1649,6 +1649,72 @@ mod visibility {
         );
     }
 
+    /// AN UNCHANGED POINTER IS A READ WITH NO DOWNLOAD. Sia is content-addressed, so the
+    /// held record stands; the blob it names is dropped here to prove nothing fetched it.
+    #[tokio::test]
+    async fn a_read_stops_at_an_unchanged_pointer() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = Identity::new(&world, 3).await;
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+        john.hop_one(&carol.did).await;
+        world.drop_blob("sia://carol-dir");
+
+        let (visit, freshness) = crate::discover::read_person_reporting(
+            &john.discover_ctx(),
+            &carol.did,
+            "2026-09-13T00:00:00.000Z",
+        )
+        .await;
+        assert!(matches!(visit, crate::Visit::Read { .. }), "{visit:?}");
+        assert_eq!(freshness, crate::discover::Freshness::Unchanged);
+
+        // A pointer that moved is downloaded, and its blob is what the record now says.
+        world.publish(&carol.did, "sia://carol-dir-2", directory("carol2", &[]));
+        let (_, freshness) = crate::discover::read_person_reporting(
+            &john.discover_ctx(),
+            &carol.did,
+            "2026-09-13T00:00:00.000Z",
+        )
+        .await;
+        assert_eq!(freshness, crate::discover::Freshness::Moved);
+        let held = john.held(&carol.did).await.expect("held");
+        assert_eq!(held.url, "sia://carol-dir-2");
+    }
+
+    /// A record from an older parse is downloaded again whatever its pointer says.
+    #[tokio::test]
+    async fn a_read_downloads_a_record_from_an_older_parse() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = Identity::new(&world, 3).await;
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+        john.hop_one(&carol.did).await;
+        let mut old = john.held(&carol.did).await.expect("held");
+        old.epoch = 0;
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::DIRECTORY_COLLECTION,
+            &carol.did,
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .await
+        .unwrap();
+        world.drop_blob("sia://carol-dir");
+
+        let (visit, _) = crate::discover::read_person_reporting(
+            &john.discover_ctx(),
+            &carol.did,
+            "2026-09-13T00:00:00.000Z",
+        )
+        .await;
+        assert!(
+            matches!(visit, crate::Visit::Unreachable { .. }),
+            "went for the blob: {visit:?}"
+        );
+    }
+
     /// Run one ENGAGEMENT pass, crawling, and return what it did.
     ///
     /// The pass that reads the graph — and, as a byproduct, records who it read.
