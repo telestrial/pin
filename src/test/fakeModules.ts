@@ -752,6 +752,11 @@ export function fakeDocsModule() {
         if (i <= 0 || i === k.length - 1) return []
         return [{ collection: k.slice(0, i), rkey: k.slice(i + 1) }]
       }),
+    // The rule `lib/docs` exports, spelled here because a mock factory must not import the
+    // module it replaces. Without it every consumer that filters the feed threw, and that
+    // path went untested.
+    isRemoteChange: (kind: string) =>
+      kind === 'insert-remote' || kind === 'content-ready',
     subscribeDocChanges: (onChange: (change: DocChange) => void) => {
       docWatchers.add(onChange)
       return () => docWatchers.delete(onChange)
