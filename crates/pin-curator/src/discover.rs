@@ -862,6 +862,9 @@ pub async fn visit_person<N: crate::net::Network>(
     let visit = read_person(ctx, did, now_iso).await;
     if let Visit::Read { .. } = visit {
         crate::sightings::record_person(&ctx.doc, &ctx.blobs, ctx.author_id, did, now_iso).await;
+        // The page has what it waits on; the rest of their server — every channel, and
+        // everybody those name — is read by the queue, soon, since they were looked at.
+        ctx.asks.resolve(did, crate::Priority::Seen);
     }
     visit
 }

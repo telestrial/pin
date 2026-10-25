@@ -1804,6 +1804,21 @@ mod visibility {
         assert!(john.held(&carol.did).await.is_some());
     }
 
+    /// A profile visit answers the page with their directory and queues the rest of their
+    /// server.
+    #[tokio::test]
+    async fn a_profile_visit_queues_the_rest_of_their_server() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let carol = Identity::new(&world, 3).await;
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+        let ctx = john.discover_ctx();
+        let visit =
+            crate::visit_person(&ctx, &john.did, &carol.did, "2026-10-25T00:00:00.000Z").await;
+        assert!(matches!(visit, crate::Visit::Read { .. }));
+        assert_eq!(ctx.asks.queue().ready(), [carol.did.clone()]);
+    }
+
     /// AN UNCHANGED POINTER IS A READ WITH NO DOWNLOAD. Sia is content-addressed, so the
     /// held record stands; the blob it names is dropped here to prove nothing fetched it.
     #[tokio::test]

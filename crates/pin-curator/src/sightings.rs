@@ -234,6 +234,17 @@ pub async fn visit_channel<N: crate::net::Network>(
         }
         Opened::Failed(reason) => ChannelVisit::Unreachable { reason },
     };
+    // Whoever's channel this is was looked at too: their whole server — profile, every other
+    // channel, everybody those name — goes on the queue at `Seen`. Read even when held, since
+    // a read of an unmoved server costs lookups and nothing else.
+    if !own
+        && matches!(
+            visit,
+            ChannelVisit::Read { .. } | ChannelVisit::MembersOnly { .. }
+        )
+    {
+        ctx.asks.resolve(author, crate::Priority::Seen);
+    }
     log::info!(
         "curator visit: {} {}",
         channel_id.chars().take(8).collect::<String>(),
@@ -1164,6 +1175,49 @@ mod tests {
             (Some("2026-10-24"), 1)
         );
         assert_eq!(after.comments, Some(false), "and the rest did move");
+    }
+
+    /// VISITING A CHANNEL READS DOWN ITS AUTHOR. Opening one of their channels queues them,
+    /// and their server read reaches their other channel too — the one just opened costing
+    /// nothing, since nothing in it has moved.
+    #[tokio::test]
+    async fn a_channel_visit_reads_down_its_author() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        const OTHER: [u8; 32] = [8u8; 32];
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish(
+            &world,
+            &OTHER,
+            false,
+            "sia://m3",
+            &manifest("public", true, REPOSTED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, None), (&OTHER, None)]);
+
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-25T10:00:00.000Z").await;
+        assert!(ctx.asks.queue().holds(&author), "the author is queued");
+
+        let drained = crate::queue::drain_ready(&ctx, &john.did, "2026-10-25T10:00:01.000Z").await;
+        assert_eq!(
+            drained.channels,
+            [super::ChannelRead::Unchanged, super::ChannelRead::Read],
+            "the one just opened unchanged, the other read"
+        );
+        let other = held(&john, &OTHER)
+            .await
+            .expect("their other channel recorded");
+        assert_eq!(other.looked_on, None, "and not as looked at");
     }
 
     /// A channel only members may read is read down to its profile.
