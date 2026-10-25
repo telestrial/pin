@@ -50,6 +50,13 @@ pub trait Network {
         async { 0 }
     }
 
+    /// Whether another instance has handed this network a packet for `did` it still holds —
+    /// a way to reach them directly that will not last. None by default.
+    fn has_hint(&self, did: &str) -> bool {
+        let _ = did;
+        false
+    }
+
     /// A pointer `owner` publishes under `key`, and the object it names when one of the
     /// owner's own instances served it beside the packet. `named` asks as this identity
     /// rather than under the unpublished key, for what is served only to a member.
@@ -244,6 +251,10 @@ impl Network for LiveNetwork {
         let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, owner).await;
         // Under the unpublished key: a packet is no secret, so asking needs no identity.
         crate::peer::ask_packets(&route.readers.anyone, &addrs, dids).await
+    }
+
+    fn has_hint(&self, did: &str) -> bool {
+        crate::peer::has_hint(did)
     }
 }
 

@@ -502,14 +502,18 @@ pub(crate) async fn record_directory(
     let _ = crate::write_record(doc, author_id, pin_derive::DIRECTORY_COLLECTION, did, bytes).await;
 }
 
-/// Ask `owner` for the packets they hold for the people in `named` this identity has never
-/// read — never itself, nor `owner` — so reading those people next can go to them directly rather than through the DHT.
+/// Queue the people in `named` this identity has never read — never itself, nor `owner` —
+/// at `priority`, and ask `owner` for the packets they hold for them, so reading them can go
+/// to them directly rather than through the DHT. Whoever a packet came back for moves up to
+/// [`crate::Priority::Hinted`], since that way in will not last.
+///
 /// Every one of them, in as many pages as that takes; the network asks only when `owner`
 /// just answered in person.
 pub(crate) async fn ask_about_unread<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     owner: &str,
     named: Vec<String>,
+    priority: crate::Priority,
 ) {
     let own = crate::own_did(&ctx.app_key);
     let mut unread = Vec::new();
@@ -526,10 +530,24 @@ pub(crate) async fn ask_about_unread<N: crate::net::Network>(
             unread.push(did);
         }
     }
+    for did in &unread {
+        ctx.asks.resolve(did, priority);
+    }
     if !unread.is_empty() {
         ctx.net.ask_named(owner, &unread).await;
     }
+    for did in unread.iter().filter(|did| ctx.net.has_hint(did)) {
+        ctx.asks.resolve(did, crate::Priority::Hinted);
+    }
 }
+
+/// What a person's read queues the people their directory names at: somebody reached
+/// through follows, at no known distance yet. The next discovery pass ranks them properly,
+/// which only ever moves them up.
+pub(crate) const NAMED_BY_A_READ: crate::Priority = crate::Priority::Graph {
+    distance: UNREACHED,
+    references: 1,
+};
 
 /// Everything a discovery pass needs.
 pub struct DiscoverContext<N: crate::net::Network> {
@@ -811,7 +829,7 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
         };
         let fresh = with_reach(held, &resolved, now_iso);
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
-        ask_about_unread(ctx, did, edges_of(&fresh)).await;
+        ask_about_unread(ctx, did, edges_of(&fresh), NAMED_BY_A_READ).await;
         return (Visit::Read { record: fresh }, Freshness::Unchanged);
     }
     let blob = match download_directory_blob(&ctx.net, did, &url).await {
@@ -834,7 +852,7 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
     )
     .await;
     record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
-    ask_about_unread(ctx, did, edges_of(&fresh)).await;
+    ask_about_unread(ctx, did, edges_of(&fresh), NAMED_BY_A_READ).await;
     let freshness = if held.is_some() {
         Freshness::Moved
     } else {
@@ -990,7 +1008,7 @@ pub async fn discover_once<N: crate::net::Network>(
             .any(|t| !held.edges.contains_key(t) && !covered.contains(t));
         held.edges.insert(did.clone(), edges.clone());
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh).await;
-        ask_about_unread(ctx, did, edges).await;
+        ask_about_unread(ctx, did, edges, NAMED_BY_A_READ).await;
         outcome.refreshed += 1;
     }
 

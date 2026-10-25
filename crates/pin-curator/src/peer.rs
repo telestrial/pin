@@ -291,6 +291,14 @@ fn remember_hint(did: &str, records: Vec<TxtRecord>, signed_at: u64) {
     hints.by_did.insert(did.to_string(), (records, signed_at));
 }
 
+/// Whether a handed-on packet for `did` is held. Any held one counts: a packet somebody is
+/// still serving is republished at least every couple of hours, so what is held is recent.
+pub(crate) fn has_hint(did: &str) -> bool {
+    HINTS
+        .lock()
+        .is_ok_and(|hints| hints.by_did.contains_key(did))
+}
+
 /// Where a handed-on packet says `did` can be dialed.
 fn hint_addrs(did: &str) -> Vec<EndpointAddr> {
     let Ok(hints) = HINTS.lock() else {

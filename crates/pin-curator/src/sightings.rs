@@ -179,7 +179,13 @@ pub async fn visit_channel<N: crate::net::Network>(
                 };
                 record_channel(ctx, channel_key, author, own_did, seen, now_iso).await;
                 let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
-                crate::discover::ask_about_unread(ctx, author, named.into_keys().collect()).await;
+                crate::discover::ask_about_unread(
+                    ctx,
+                    author,
+                    named.into_keys().collect(),
+                    crate::Priority::Seen,
+                )
+                .await;
             }
             ChannelVisit::Read { manifest: value }
         }

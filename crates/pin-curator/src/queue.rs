@@ -382,6 +382,18 @@ impl ResolutionQueue {
         }
     }
 
+    /// Who is ready, best first, without taking anybody.
+    #[cfg(test)]
+    pub(crate) fn ready(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .expect("queue")
+            .ready
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// Whether `did` is ready, being read, or waiting out a retry.
     #[cfg(test)]
     pub(crate) fn holds(&self, did: &str) -> bool {

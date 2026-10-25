@@ -81,6 +81,8 @@ pub struct World {
     signed: Mutex<HashMap<String, Vec<u8>>>,
     /// Every `ask_named`, in order: whom was asked, about whom.
     pub asked: Mutex<Vec<(String, Vec<String>)>>,
+    /// Keys an `ask_named` hands back a packet for.
+    hinted: Mutex<Vec<String>>,
 }
 
 impl World {
@@ -141,6 +143,11 @@ impl World {
     /// Take this key off the air without unpublishing it — the network cannot answer.
     pub fn make_unreachable(self: &Arc<Self>, did: &str) {
         self.unreachable.lock().unwrap().push(did.to_string());
+    }
+
+    /// Have the next `ask_named` that names this key hand back a packet for it.
+    pub fn hint(self: &Arc<Self>, did: &str) {
+        self.hinted.lock().unwrap().push(did.to_string());
     }
 
     /// Put this key back on the air.
@@ -225,7 +232,12 @@ impl crate::net::Network for FakeNetwork {
             .lock()
             .unwrap()
             .push((owner.to_string(), dids.to_vec()));
-        0
+        let hinted = self.world.hinted.lock().unwrap();
+        dids.iter().filter(|d| hinted.contains(d)).count()
+    }
+
+    fn has_hint(&self, did: &str) -> bool {
+        self.world.hinted.lock().unwrap().iter().any(|d| d == did)
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -1646,6 +1658,36 @@ mod visibility {
                 .and_then(|u| u.as_str()),
             Some("carol"),
             "and john knows who she is",
+        );
+    }
+
+    /// A READ QUEUES WHO IT REVEALS: everybody the directory names that nothing here has read,
+    /// with anybody a packet came back for ahead of the rest.
+    #[tokio::test]
+    async fn a_read_queues_who_it_reveals_hinted_first() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        let dave = Identity::new(&world, 4).await;
+        let erin = Identity::new(&world, 5).await;
+        world.publish(
+            &alice.did,
+            "sia://alice-dir",
+            directory("alice", &[&carol.did, &dave.did, &erin.did, &john.did]),
+        );
+        world.publish(&erin.did, "sia://erin-dir", directory("erin", &[]));
+        john.hop_one(&erin.did).await;
+        world.hint(&dave.did);
+
+        let ctx = john.discover_ctx();
+        let visit =
+            crate::discover::read_person(&ctx, &alice.did, "2026-09-13T00:00:00.000Z").await;
+        assert!(matches!(visit, crate::Visit::Read { .. }));
+        assert_eq!(
+            ctx.asks.queue().ready(),
+            [dave.did.clone(), carol.did.clone()],
+            "dave hinted first; erin is held and john is never read",
         );
     }
 
