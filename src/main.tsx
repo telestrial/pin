@@ -817,8 +817,9 @@ if (import.meta.env.DEV || inTauri()) {
     // The real ordering function, over the real records.
     const { ensureWasm } = await import('./core/wasm')
     await ensureWasm()
-    const { discovery_frontier, discovery_budget, discovery_refresh_share } =
-      await import('../crates/pin-core/pkg/pin_core.js')
+    const { discovery_frontier } = await import(
+      '../crates/pin-core/pkg/pin_core.js'
+    )
     const edges: Record<string, string[]> = {}
     for (const { didDht, record } of held) {
       edges[didDht] = [
@@ -836,11 +837,8 @@ if (import.meta.env.DEV || inTauri()) {
       // view does not walk, so the order here is the graph's alone.
       discovery_frontier(JSON.stringify([...r0]), JSON.stringify(edges), '[]'),
     )
-    const budget = discovery_budget()
-    const reserved = discovery_refresh_share()
-    out.push(`frontier: ${candidates.length} known to exist and never read`)
     out.push(
-      `budget: ${budget} resolves a pass, ${reserved} reserved for re-reading held records`,
+      `frontier: ${candidates.length} known to exist and never read, all of it queued`,
     )
     // Why each sits where it does, which is the half a count cannot answer. UNREACHED is
     // u32::MAX — held some other way (a portal, a knock) with no distance from the graph.

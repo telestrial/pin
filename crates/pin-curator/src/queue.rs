@@ -134,6 +134,10 @@ struct State {
     next_seq: u64,
     /// What this window's reads came back with, for the log.
     window: Window,
+    /// When each did was last read and found, so a refresh goes to whoever has waited
+    /// longest. Memory only: after a restart nobody has been read, so the first refresh
+    /// round goes in the order it was asked for.
+    read_at: BTreeMap<String, Instant>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -278,6 +282,7 @@ impl State {
             Outcome::Read => {
                 window.read += 1;
                 self.dids.remove(did);
+                self.read_at.insert(did.to_string(), now);
                 return;
             }
             Outcome::Absent => {
@@ -376,6 +381,14 @@ impl ResolutionQueue {
         self.state.lock().expect("queue").next_due()
     }
 
+    /// `dids` in the order a refresh should read them: never read by this process first, in
+    /// the order given, then longest since they were read.
+    pub(crate) fn oldest_read_first(&self, mut dids: Vec<String>) -> Vec<String> {
+        let state = self.state.lock().expect("queue");
+        dids.sort_by_key(|did| state.read_at.get(did).copied());
+        dids
+    }
+
     async fn arrival(&self) {
         if self.arrived.1.recv().await.is_err() {
             std::future::pending::<()>().await;
@@ -459,6 +472,57 @@ pub(crate) async fn run_queue<N: crate::net::Network>(
             queue.done(&did, outcome, reading.len());
         }
     }
+}
+
+/// What draining the queue read, by how it came back.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Drained {
+    /// Read for the first time.
+    pub new: Vec<String>,
+    /// Held, and their pointer had moved.
+    pub moved: usize,
+    /// Held, and their pointer had not moved.
+    pub unchanged: usize,
+    /// Nobody answered, or somebody answered and they publish nothing.
+    pub unreachable: usize,
+}
+
+/// Read everybody ready now, one at a time, including whoever those reads queue — what the
+/// reader does, in an order a test can follow. Retries are left waiting.
+#[cfg(test)]
+pub(crate) async fn drain_ready<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    now_iso: &str,
+) -> Drained {
+    use crate::discover::{read_person_reporting, Freshness};
+    let queue = ctx.asks.queue();
+    let mut drained = Drained::default();
+    while let Some(did) = queue.take() {
+        if did == own_did {
+            queue.done(&did, Outcome::Read, 0);
+            continue;
+        }
+        let (visit, freshness) = read_person_reporting(ctx, &did, now_iso).await;
+        let outcome = match visit {
+            Visit::Read { .. } => {
+                match freshness {
+                    Freshness::New => drained.new.push(did.clone()),
+                    Freshness::Moved => drained.moved += 1,
+                    Freshness::Unchanged => drained.unchanged += 1,
+                }
+                Outcome::Read
+            }
+            Visit::Absent => Outcome::Absent,
+            Visit::Unreachable { .. } => Outcome::Unknown,
+        };
+        if outcome != Outcome::Read {
+            drained.unreachable += 1;
+        }
+        queue.done(&did, outcome, 0);
+    }
+    drained
 }
 
 #[cfg(test)]
@@ -558,6 +622,24 @@ mod tests {
         }
         let mins: Vec<u64> = waits.iter().map(|w| w.as_secs() / 60).collect();
         assert_eq!(mins, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn a_refresh_goes_to_whoever_has_waited_longest() {
+        let queue = ResolutionQueue::default();
+        let now = Instant::now();
+        {
+            let mut state = queue.state.lock().unwrap();
+            for (did, after) in [("b", 1), ("a", 2)] {
+                state.add(did, Priority::Seen);
+                state.take(now);
+                state.done(did, Outcome::Read, now + Duration::from_secs(after));
+            }
+        }
+        assert_eq!(
+            queue.oldest_read_first(vec!["a".into(), "c".into(), "b".into()]),
+            ["c", "b", "a"],
+        );
     }
 
     #[test]

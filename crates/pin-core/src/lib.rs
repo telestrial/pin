@@ -1199,12 +1199,8 @@ pub async fn start_discover_loop(
                     Ok(o) => serde_json::json!({
                         "held": o.held,
                         "frontier": o.frontier,
-                        "revealed": o.revealed,
                         "first": o.first,
-                        "resolved": o.resolved,
-                        "refreshed": o.refreshed,
-                        "unchanged": o.unchanged,
-                        "unreachable": o.unreachable,
+                        "refresh": o.refresh,
                         "unread": o.unread,
                     })
                     .to_string(),
@@ -2957,19 +2953,6 @@ pub fn membership_collection() -> String {
 #[wasm_bindgen]
 pub fn content_key_collection() -> String {
     pin_derive::CONTENT_KEY_COLLECTION.to_string()
-}
-
-/// How many identities one discovery pass will read. Exported so a simulation reports
-/// against the value that actually ships rather than one written down beside it.
-#[wasm_bindgen]
-pub fn discovery_budget() -> usize {
-    pin_curator::MAX_RESOLVES_PER_PASS
-}
-
-/// How much of that budget is reserved for re-reading identities already held.
-#[wasm_bindgen]
-pub fn discovery_refresh_share() -> usize {
-    pin_curator::REFRESH_PER_PASS
 }
 
 /// Where one subject's conversation is cached. From Rust for the reason `tally_rkey` is:

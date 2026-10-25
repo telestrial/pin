@@ -1605,17 +1605,64 @@ mod visibility {
         )
     }
 
-    /// Run one discovery pass and return what it did.
-    async fn pass(who: &Identity) -> crate::DiscoverOutcome {
-        crate::discover_once(
-            &who.discover_ctx(),
-            &who.did,
-            "2026-09-12T00:00:00.000Z".to_string(),
-            "",
-        )
-        .await
-        .expect("pass")
-        .0
+    /// What one discovery pass queued and what draining the queue then read.
+    #[derive(Debug)]
+    struct Passed {
+        /// Read for the first time.
+        resolved: usize,
+        /// Held, re-read, pointer moved.
+        refreshed: usize,
+        unreachable: usize,
+        /// Held identities the pass queued to be read again.
+        refresh: usize,
+        /// Held, re-read, pointer unmoved.
+        unchanged: usize,
+        /// Read for the first time without the pass having queued them: revealed by a read.
+        revealed: usize,
+    }
+
+    /// Run one discovery pass, then drain the queue it filled, and return what both did.
+    async fn pass(who: &Identity) -> Passed {
+        let ctx = who.discover_ctx();
+        let out = crate::discover_once(&ctx, &who.did).await.expect("pass");
+        let queued: std::collections::BTreeSet<String> =
+            ctx.asks.queue().ready().into_iter().collect();
+        let drained = crate::queue::drain_ready(&ctx, &who.did, "2026-09-12T00:00:00.000Z").await;
+        Passed {
+            refresh: out.refresh,
+            unchanged: drained.unchanged,
+            resolved: drained.new.len(),
+            refreshed: drained.moved,
+            unreachable: drained.unreachable,
+            revealed: drained.new.iter().filter(|d| !queued.contains(*d)).count(),
+        }
+    }
+
+    /// A PASS RE-READS WHO IS HELD OUTSIDE THE GRAPH, and an unmoved pointer costs no
+    /// download. Alice is john's own graph, so the engagement crawl keeps her and the pass
+    /// leaves her alone.
+    #[tokio::test]
+    async fn a_pass_re_reads_who_is_held_outside_the_graph() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        let carol = Identity::new(&world, 3).await;
+        world.publish(
+            &alice.did,
+            "sia://alice-dir",
+            directory("alice", &[&carol.did]),
+        );
+        world.publish(&carol.did, "sia://carol-dir", directory("carol", &[]));
+        john.follows(&[&alice.did]).await;
+        john.hop_one(&alice.did).await;
+
+        let first = pass(&john).await;
+        assert_eq!(first.resolved, 1, "carol is read");
+
+        let again = pass(&john).await;
+        assert_eq!(again.refresh, 1, "carol, and not alice");
+        assert_eq!(again.unchanged, 1, "her pointer has not moved");
+        assert_eq!(again.resolved + again.refreshed, 0);
     }
 
     /// THE scenario: john follows alice, alice follows carol, and carol is a stranger.
@@ -5152,14 +5199,9 @@ mod visibility {
         .await
         .unwrap();
 
-        crate::discover_once(
-            &owner.discover_ctx(),
-            &owner.did,
-            "2026-10-19T00:00:00.000Z".to_string(),
-            "",
-        )
-        .await
-        .expect("pass");
+        let ctx = owner.discover_ctx();
+        crate::discover_once(&ctx, &owner.did).await.expect("pass");
+        crate::queue::drain_ready(&ctx, &owner.did, "2026-10-19T00:00:00.000Z").await;
 
         assert!(owner.held(member).await.is_some(), "the member was read");
     }
@@ -5406,75 +5448,6 @@ mod visibility {
         );
         assert_eq!(denser.revealed, 0, "dave was never news");
         assert_eq!(denser.resolved, 0, "so nothing was read for him again");
-    }
-
-    /// The recompute does not offer back somebody this pass has already read.
-    ///
-    /// The frontier is computed from the edge set as it stood at the top of the pass, so a
-    /// recompute working from that same set would hand back everybody phase one just read —
-    /// and being the nearest candidates, they would sort to the top and take the remaining
-    /// budget re-reading themselves. What the pass actually found would go unread, which is
-    /// the widening this whole recompute exists to pick up.
-    ///
-    /// Needs a frontier LARGER than one pass can read (six behind a budget of five) so that
-    /// some of it is still outstanding when the recompute runs, plus a re-read that widens
-    /// in the same pass. That combination is the only place the bug can surface, and it is
-    /// why the other two scenarios cannot reach it.
-    #[tokio::test]
-    async fn the_recompute_does_not_re_offer_what_this_pass_read() {
-        let world = World::new();
-        let john = Identity::new(&world, 1).await;
-        let alice = Identity::new(&world, 2).await;
-
-        // Six people alice already points at — one more than a pass reads — and three more
-        // she has not published yet, so the recompute is left with more than it can read.
-        let ring: Vec<String> = (1..=6).map(|i| format!("did:dht:p{i}")).collect();
-        let later: Vec<String> = (7..=9).map(|i| format!("did:dht:p{i}")).collect();
-        for did in ring.iter().chain(later.iter()) {
-            world.publish(did, &format!("sia://{did}"), directory(did, &[]));
-        }
-
-        let refs: Vec<&str> = ring.iter().map(String::as_str).collect();
-        world.publish(&alice.did, "sia://alice-v1", directory("alice", &refs));
-        john.follows(&[&alice.did]).await;
-        john.hop_one(&alice.did).await;
-
-        // Alice follows the three and republishes, so the re-read below downloads her.
-        let mut widened: Vec<&str> = refs.clone();
-        widened.extend(later.iter().map(String::as_str));
-        world.publish(&alice.did, "sia://alice-v2", directory("alice", &widened));
-
-        let out = pass(&john).await;
-
-        // Five of the ring read up front, alice re-read, and the budget that is left spent
-        // on what is genuinely outstanding.
-        assert!(
-            out.refreshed >= 1,
-            "alice's pointer moved, so she was re-read"
-        );
-        assert_eq!(out.revealed, 3, "the three are what the re-read turned up");
-        let unread_up_front = &ring[5];
-        assert!(
-            john.held(unread_up_front).await.is_some(),
-            "the one the first phase had no budget for is read — the recomputed frontier is              read from the top, so a nearer candidate already waiting is not jumped by              somebody just revealed",
-        );
-        assert!(
-            john.held(&later[0]).await.is_some(),
-            "and the first of the revealed, in this pass rather than the next",
-        );
-        assert!(
-            john.held(&later[2]).await.is_none(),
-            "while the budget still cuts the pass off — the rest come round next time",
-        );
-        // And the second phase draws from the SAME allowance as the first two, counted by
-        // what was actually spent rather than by the reservation. Every resolve this pass
-        // made is one of these four: a new read, a re-read that downloaded, a re-read the
-        // pointer settled, or an attempt that got no answer.
-        assert_eq!(
-            out.resolved + out.refreshed + out.unchanged + out.unreachable,
-            crate::MAX_RESOLVES_PER_PASS,
-            "the pass spends its budget and does not exceed it",
-        );
     }
 }
 

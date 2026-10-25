@@ -1772,12 +1772,11 @@ pub async fn curator_start_engagement(
     Ok(())
 }
 
-/// How often the crawl widens the circle.
+/// How often a discovery pass puts everybody outstanding on the resolution queue.
 ///
-/// Minutes, and the budget rather than this is what bounds the work: a pass reads at most
-/// `MAX_RESOLVES_PER_PASS` identities, each a DHT resolve and a Sia download. Nothing here
-/// is latency-sensitive — discovery is how the network becomes visible over days, not how
-/// a count arrives — so this is paced to be unnoticeable rather than prompt.
+/// The pass reads nobody — the queue beside it does, as many at once as the DHT allowance
+/// leaves room for — so this only decides how soon somebody the doc names but nothing asked
+/// for is noticed, and how often the held network is queued to be read again.
 const DISCOVER_CADENCE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// A page landing on somebody: read them now through the crawl's network, record them, and
@@ -1880,40 +1879,26 @@ pub async fn curator_start_discover(
     // startup rather than per pass, so it stays a fact about this process rather than a
     // heartbeat.
     log::info!(
-        "curator discover: loop started (cadence {}s, {} resolves a pass, {} reserved for re-reads; a pass that finds nothing logs nothing)",
+        "curator discover: loop started (cadence {}s; the queue reads up to {} at once and logs `curator queue:` while busy)",
         DISCOVER_CADENCE.as_secs(),
-        pin_curator::MAX_RESOLVES_PER_PASS,
-        pin_curator::REFRESH_PER_PASS,
+        pin_pkarr::in_flight(),
     );
     let loop_handle = sia.detach(async move {
-        pin_curator::run_discover_loop(
-            ctx,
-            own_did,
-            DISCOVER_CADENCE,
-            now_iso,
-            |result| {
+        pin_curator::run_discover_loop(ctx, own_did, DISCOVER_CADENCE, now_iso, |result| {
             match result {
                 Ok(o) => {
-                    // Quiet when a settled graph has nothing left to read. The frontier is
-                    // reported whenever anything happened, because it is the number that
-                    // says whether the crawl is keeping up with what it is finding — and
-                    // `unread` because a nonzero one means part of the held network was
-                    // invisible to this pass, which is worth seeing if it never stops.
-                    if o.resolved > 0
-                        || o.refreshed > 0
-                        || o.unreachable > 0
-                        || o.unread > 0
-                    {
+                    // What the pass queued; what the queue read is its own `curator queue:`
+                    // line. Quiet when nothing is held and nothing is waiting to be read.
+                    // `unread` is reported because a nonzero one means part of the held
+                    // network was invisible to this pass, which is worth seeing if it never
+                    // stops.
+                    if o.held > 0 || o.frontier > 0 || o.unread > 0 {
                         log::info!(
-                            "curator discover: held {} frontier {} revealed {} first {} resolved {} refreshed {} unchanged {} unreachable {} unread {}",
+                            "curator discover: held {} frontier {} first {} refresh {} unread {}",
                             o.held,
                             o.frontier,
-                            o.revealed,
                             o.first,
-                            o.resolved,
-                            o.refreshed,
-                            o.unchanged,
-                            o.unreachable,
+                            o.refresh,
                             o.unread
                         );
                     }

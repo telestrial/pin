@@ -13,11 +13,7 @@
 // itself.
 
 import { beforeAll, describe, expect, it } from 'vitest'
-import {
-  discovery_budget,
-  discovery_frontier,
-  discovery_refresh_share,
-} from '../../crates/pin-core/pkg/pin_core.js'
+import { discovery_frontier } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import {
   HUGE_GRAPH,
@@ -128,11 +124,9 @@ describe('the discovery crawl over synthetic graphs', () => {
 
   it('converges on everyone reachable, checked against the oracle', () => {
     const viewer = 'did:test:alice'
-    const { held } = crawl(
-      STANDARD_GRAPH,
-      viewer,
-      discovery_budget() - discovery_refresh_share(),
-    )
+    // The whole frontier each round, which is what the resolution queue does: everybody
+    // a pass finds is queued, and every read queues who it reveals.
+    const { held } = crawl(STANDARD_GRAPH, viewer, Number.POSITIVE_INFINITY)
 
     // Not "the crawl agrees with itself": `reachablePeople` walks the same graph by a
     // different route, so agreeing with it is evidence rather than a tautology.
@@ -159,10 +153,9 @@ describe('the discovery crawl over synthetic graphs', () => {
   })
 
   it('spends a bigger budget on fewer passes, and both finish', () => {
-    // How the budget constant gets chosen from evidence rather than taste. The work is
-    // the same either way — every reachable identity is read exactly once — so what a
-    // budget buys is wall-clock, and what it costs is DHT resolves and Sia downloads
-    // bunched into one pass.
+    // The work is the same either way — every reachable identity is read exactly once —
+    // so what reading more at once buys is wall-clock, and what it costs is DHT resolves
+    // and Sia downloads bunched together.
     const viewer = 'did:test:user0'
     const reachable = everyoneReachable(LARGE_GRAPH, viewer)
 
@@ -186,8 +179,8 @@ describe('the discovery crawl over synthetic graphs', () => {
     // Disagreeing would have each resolving what the other did not, which is not a
     // division of labour — it is the same work done twice on two schedules.
     const viewer = 'did:test:user0'
-    const first = crawl(MEDIUM_GRAPH, viewer, discovery_budget())
-    const again = crawl(MEDIUM_GRAPH, viewer, discovery_budget())
+    const first = crawl(MEDIUM_GRAPH, viewer, Number.POSITIVE_INFINITY)
+    const again = crawl(MEDIUM_GRAPH, viewer, Number.POSITIVE_INFINITY)
     expect(first.order).toEqual(again.order)
   })
 
@@ -207,64 +200,6 @@ describe('the discovery crawl over synthetic graphs', () => {
     const put = nextToRead(r0, held, [last])
     expect(put[0].did).toBe(last)
     expect(put[0].first).toBe(true)
-  })
-
-  // SCALES is declared further down; the describe body finishes before any test callback
-  // runs, so referencing it here is fine and keeps the tripwire beside the cases it uses.
-  it('reports what the shipped constants cost at each scale', () => {
-    // The numbers behind the two tuning choices, measured rather than guessed: how long the
-    // refresh rotation takes to come back round to anybody held, and how long a cold start
-    // takes to see everybody. All of it
-    // falls out of constants the Curator actually uses, so changing one moves this table.
-    //
-    // Coverage is SIMULATED up to LARGE and projected for HUGE, because ten thousand
-    // identities at five a pass is two thousand passes and this tier has to stay quick.
-    // The projection is `reachable / perPass`, and it is checked against the simulation on
-    // every scale where both are affordable — so the one projected number rests on a model
-    // that was verified rather than assumed.
-    const cadenceMins = 10
-    const perPass = discovery_budget() - discovery_refresh_share()
-    const days = (passes: number) =>
-      +((passes * cadenceMins) / 60 / 24).toFixed(1)
-
-    const rows = SCALES.map((c) => {
-      const reachable = everyoneReachable(c.graph, c.viewer).size
-      const projected = Math.ceil(reachable / perPass)
-      const simulate = c.graph !== HUGE_GRAPH
-      const passes = simulate
-        ? crawl(c.graph, c.viewer, perPass).coverage.length
-        : projected
-
-      // The model, checked wherever simulating is affordable. A frontier that stays wider
-      // than the budget means every pass spends all of it, so coverage is just division —
-      // and if that stops being true, the projection below stops meaning anything.
-      if (simulate) expect(Math.abs(passes - projected)).toBeLessThanOrEqual(2)
-
-      // Everybody reached is held, and everybody held is in the rotation.
-      return {
-        scale: c.name,
-        reachable,
-        'days to cover': days(passes) + (simulate ? '' : ' (projected)'),
-        'refresh period (days)': days(
-          Math.ceil(reachable / discovery_refresh_share()),
-        ),
-      }
-    })
-    // Printed for whoever is tuning the constants. The runner swallows console output on a
-    // passing test, so the ASSERTIONS below are what actually holds the line — this is a
-    // convenience for a person changing `MAX_RESOLVES_PER_PASS` or `REFRESH_PER_PASS` and wanting to see
-    // what it did.
-    console.table(rows)
-
-    // Gated, so this is a measurement rather than a print statement: every scale has
-    // somebody to find, and the rotation comes round inside a month or a held profile could
-    // be a season out of date.
-    for (const r of rows) {
-      expect(r.reachable).toBeGreaterThan(0)
-      expect(
-        Number.parseFloat(r['refresh period (days)'] as never),
-      ).toBeLessThan(30)
-    }
   })
 
   // One case per scale, each with its own budget — a merged assertion would hide which

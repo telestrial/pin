@@ -637,8 +637,8 @@ export async function startEngagementLoop(
  *  count arrives. Matches the native Curator's cadence. */
 const DISCOVER_CADENCE_SECS = 10 * 60
 
-/** Start the discovery loop — go and read some of the identities this one knows about and
- *  has never looked at, and record what they publish.
+/** Start the discovery loop — put everybody this identity knows about and has not read on
+ *  the resolution queue, which reads them and records what they publish.
  *
  *  The same loop on both platforms. A tab that reads a few and closes has genuinely widened
  *  the circle, because what it recorded is in the doc every instance of this identity syncs.

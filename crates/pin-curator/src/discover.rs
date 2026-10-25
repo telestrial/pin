@@ -26,29 +26,6 @@ use iroh_docs::{api::Doc, AuthorId};
 
 use crate::{InstanceAddr, SettingsView};
 
-/// How many identities one pass will go and read.
-///
-/// A cap on work per wake rather than a loop that runs until the frontier is empty, which
-/// is the shape `repack` settled on for the same reason: a pass moves real bytes over the
-/// network, and the frontier is unbounded by construction while an evening is not. The
-/// crawl is never finished, so what matters is that it advances every pass and stops.
-///
-/// Each one costs a DHT resolve and a Sia download — the slow, QUIC-flaky half — so this
-/// is small on purpose. The measured question it answers is "how many passes to cover a
-/// graph", and `discovery.test.ts` is where that gets answered rather than guessed.
-pub const MAX_RESOLVES_PER_PASS: usize = 8;
-
-/// How much of that budget is reserved for re-reading identities already held.
-///
-/// A reservation rather than a ranking, because widening the circle and keeping it true are
-/// not comparable jobs: scored against each other, whichever scored higher would starve the
-/// other outright — and both failures are silent. Discovery stalling looks like a settled
-/// network; refresh stalling looks like one where nobody ever changes their name.
-///
-/// Neither side loses what it does not use: what discovery leaves unspent goes to refresh
-/// on the same pass, and the reservation only binds when both have work.
-pub const REFRESH_PER_PASS: usize = 3;
-
 /// Bumped when what we EXTRACT from a directory changes — a new field, a schema move, a
 /// fix to the parse.
 ///
@@ -565,35 +542,22 @@ pub struct DiscoverContext<N: crate::net::Network> {
 /// What one pass did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DiscoverOutcome {
-    /// Identities held after this pass.
+    /// Identities held at the start of this pass.
     pub held: usize,
-    /// Identities known to exist and not yet read, before this pass spent its budget. The
-    /// number that says whether the crawl is keeping up: it shrinks toward zero on a
-    /// settled graph and grows on one that is opening up.
+    /// Identities known to exist and not yet read — every one of them queued. The number
+    /// that says whether the crawl is keeping up: it shrinks toward zero on a settled graph
+    /// and grows on one that is opening up.
     pub frontier: usize,
-    /// Read for the first time this pass.
-    pub resolved: usize,
-    /// Tried and couldn't be read. They stay on the frontier and come round again — an
-    /// unreachable identity is somebody asleep, not somebody gone.
-    pub unreachable: usize,
-    /// Standing members of this identity's own channels with no record, read ahead of
-    /// everything the graph suggests. A number that stays high means members are not being
-    /// reached, and their devices go on looking like strangers' to `get`.
+    /// Standing members of this identity's own channels with no record, queued ahead of
+    /// everything else. A number that stays high means members are not being reached, and
+    /// their devices go on looking like strangers' to `get`.
     pub first: usize,
-    /// Held identities re-read whose pointer had moved, so the blob was downloaded again.
-    pub refreshed: usize,
-    /// Held identities re-read whose pointer had NOT moved. The number this loop most wants
-    /// to be large: a settled graph confirmed for one DHT resolve each and no downloads.
-    pub unchanged: usize,
+    /// Held identities queued to be read again, oldest read first.
+    pub refresh: usize,
     /// Records listed and not readable this pass. Their edges are missing from the frontier
     /// this pass computed, which is why the number is reported: nonzero means part of the
     /// held network was invisible to it.
     pub unread: usize,
-    /// Identities a re-read turned up that the frontier at the top of this pass could not
-    /// have offered. Reported because the ordering it stands for is otherwise legible only
-    /// by comparing two consecutive passes: before this was read within the pass, every one
-    /// of these waited out another full cadence.
-    pub revealed: usize,
 }
 
 /// The identities the engagement crawl already covers, and which discovery therefore
@@ -690,66 +654,6 @@ struct Held {
 /// else.
 fn confirmed_by_pointer(record: &DirectoryRecord, url: &str) -> bool {
     record.url == url
-}
-
-/// Which held records this pass re-reads, and in what order.
-///
-/// Round-robin in did order from wherever the last pass stopped, rather than by a
-/// last-checked timestamp. A timestamp would have to advance on every check whether or not
-/// anything moved, and a field that moves on a timer re-mirrors the whole doc to Sia on the
-/// snapshot's next wake — the instance-heartbeat bug of 2026-08-29. The cursor lives in the
-/// loop instead, so a restart resumes from the top and costs nothing.
-///
-/// Everybody held is in the rotation. Nothing is held in part, so there is nobody it would
-/// be right to leave unmaintained.
-fn refresh_rotation(
-    held: &BTreeMap<String, Vec<String>>,
-    after: &str,
-    budget: usize,
-) -> Vec<String> {
-    let all: Vec<&String> = held.keys().collect();
-    all.iter()
-        .filter(|did| did.as_str() > after)
-        .chain(all.iter())
-        .take(budget.min(all.len()))
-        .map(|did| (*did).clone())
-        .collect()
-}
-
-/// Which held records this pass re-reads, and where the rotation stopped.
-fn refresh_order(
-    held: &BTreeMap<String, Vec<String>>,
-    after: &str,
-    budget: usize,
-) -> (Vec<String>, String) {
-    let rotation = refresh_rotation(held, after, budget);
-    let cursor = rotation
-        .last()
-        .cloned()
-        .unwrap_or_else(|| after.to_string());
-    (rotation, cursor)
-}
-
-/// Read one identity nobody here has looked at yet, and record what came back.
-///
-/// `None` when it could not be read — asleep, or a relay that didn't answer. They stay on
-/// the frontier and come round again, and an inability to read is never turned into a
-/// record saying they have nothing.
-///
-/// Returns what it recorded so the caller can see the edges it revealed, which is what
-/// keeps somebody read this pass off the frontier it recomputes later in the same pass.
-///
-/// Shared by both read phases and by the resolution queue, so all of them record through one
-/// read.
-pub(crate) async fn read_new<N: crate::net::Network>(
-    ctx: &DiscoverContext<N>,
-    candidate: &Candidate,
-    now_iso: &str,
-) -> Option<DirectoryRecord> {
-    match read_person(ctx, &candidate.did, now_iso).await {
-        Visit::Read { record } => Some(record),
-        _ => None,
-    }
 }
 
 /// The record a packet and the directory blob it names make, or `None` when the packet
@@ -886,30 +790,29 @@ pub async fn visit_person<N: crate::net::Network>(
     visit
 }
 
-/// Go and read some of the identities this one knows about and has never looked at.
+/// Put everybody outstanding on the resolution queue: everyone known to exist and never
+/// read, at their place in the graph, and everyone held outside this identity's own graph,
+/// to be read again. The queue does the reading.
 ///
-/// The only part of discovery that spends anything. Everything else — hop one, and every
-/// edge the frontier is derived from — falls out of reads the engagement crawl was making
-/// anyway; this is the loop that widens the circle, and it is budgeted because the frontier
-/// is unbounded by construction.
+/// What is outstanding is derived from the doc rather than remembered, so this is also what
+/// refills the queue after a restart. Somebody already queued keeps their place unless this
+/// ranks them sooner, and somebody waiting out a retry keeps waiting.
+///
+/// This identity's own graph is left to the engagement crawl, which reads it on its own
+/// cadence: two loops resolving one key would race to write one record and pay the lookup
+/// twice.
 pub async fn discover_once<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     own_did: &str,
-    now_iso: String,
-    resume_after: &str,
-) -> Result<(DiscoverOutcome, String), String> {
+) -> Result<DiscoverOutcome, String> {
     let mut outcome = DiscoverOutcome::default();
     let settings = crate::read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
 
     let covered = covered_elsewhere(&settings, own_did);
-    // Updated as this pass reads, because it stops describing the edge set the moment
-    // anything is read and the recompute at the end needs the current one.
-    let mut held = held_edges(ctx).await;
+    let held = held_edges(ctx).await;
     outcome.held = held.edges.len();
     outcome.unread = held.unread;
 
-    // A member with no record is read at the front. One already held is kept current by
-    // the rotation, like everybody else held.
     let first: BTreeSet<String> = standing_members(ctx, &settings, &covered)
         .await
         .into_iter()
@@ -919,145 +822,39 @@ pub async fn discover_once<N: crate::net::Network>(
 
     let candidates = frontier(&covered, &held.edges, &first);
     outcome.frontier = candidates.len();
+    for c in &candidates {
+        let priority = if c.first {
+            crate::Priority::First
+        } else {
+            crate::Priority::Graph {
+                distance: c.distance,
+                references: c.references,
+            }
+        };
+        ctx.asks.resolve(&c.did, priority);
+    }
 
-    // Two jobs out of one budget, with a reservation rather than a ranking. Reading
-    // somebody new and re-reading somebody held are not comparable — one widens the circle
-    // and the other keeps it true — so scoring them against each other would let whichever
-    // scored higher starve the other outright. A reservation cannot, and what neither uses
-    // the other takes.
-    let refresh_share = REFRESH_PER_PASS.min(MAX_RESOLVES_PER_PASS);
-    let read_now: Vec<&Candidate> = candidates
-        .iter()
-        .take(MAX_RESOLVES_PER_PASS - refresh_share)
-        .collect();
-    let (refresh_now, cursor) = refresh_order(
-        &held.edges,
-        resume_after,
-        MAX_RESOLVES_PER_PASS - read_now.len(),
+    let queue = ctx.asks.queue();
+    let refresh = queue.oldest_read_first(
+        held.edges
+            .keys()
+            .filter(|did| !covered.contains(did.as_str()))
+            .cloned()
+            .collect(),
     );
-
-    // What the budget has actually gone on, counted rather than assumed: a resolve is spent
-    // whether or not it answered, and both phases below draw from the same allowance.
-    let mut spent = 0usize;
-    for candidate in read_now {
-        spent += 1;
-        match read_new(ctx, candidate, &now_iso).await {
-            // Held now, so the recompute at the end of this pass does not offer them
-            // again — and their own edges widen it, exactly as a re-read's do.
-            Some(fresh) => {
-                held.edges.insert(candidate.did.clone(), edges_of(&fresh));
-                outcome.resolved += 1;
-            }
-            None => outcome.unreachable += 1,
-        }
+    outcome.refresh = refresh.len();
+    for did in &refresh {
+        ctx.asks.resolve(did, crate::Priority::Refresh);
     }
-
-    // Re-read what is already held, stopping at the pointer wherever nothing has moved.
-    // Sia is content-addressed, so an unchanged share URL is proof the bytes are identical
-    // rather than a hint — which makes the common case one DHT resolve and no download.
-    //
-    // Whether a re-read turned up somebody the frontier above could not have offered. See
-    // the recompute below for why that is worth tracking rather than assuming.
-    let mut widened = false;
-    for did in &refresh_now {
-        let Some(record) = read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did).await else {
-            continue;
-        };
-        spent += 1;
-        let Ok(resolved) = resolve_directory(&ctx.net, did).await else {
-            outcome.unreachable += 1;
-            continue;
-        };
-        if confirmed_by_pointer(&record, &resolved.url) {
-            // Only the packet can have changed, and it is already in hand.
-            // `record_directory` compares substance, so an endpoint that has not moved
-            // writes nothing at all.
-            record_directory(
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                did,
-                with_reach(&record, &resolved, &now_iso),
-            )
-            .await;
-            outcome.unchanged += 1;
-            continue;
-        }
-        let Ok(blob) = download_directory_blob(&ctx.net, did, &resolved.url).await else {
-            outcome.unreachable += 1;
-            continue;
-        };
-        let mut fresh = parse_directory(&blob, &resolved.txt, &resolved.url, &now_iso);
-        fresh.packet = resolved.packet.clone();
-        crate::membership::take_from_directory(
-            &ctx.doc,
-            &ctx.blobs,
-            ctx.author_id,
-            &ctx.app_key,
-            &blob,
-            &Default::default(),
-        )
-        .await;
-        // A new edge only WIDENS anything if it points at somebody neither held nor covered
-        // elsewhere, which is the same pair `frontier` itself skips. Asking here is what
-        // keeps an unfollow — or a follow of somebody already known — from paying for a
-        // re-rank that could only ever find nothing.
-        let edges = edges_of(&fresh);
-        widened |= edges
-            .iter()
-            .any(|t| !held.edges.contains_key(t) && !covered.contains(t));
-        held.edges.insert(did.clone(), edges.clone());
-        record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh).await;
-        ask_about_unread(ctx, did, edges, NAMED_BY_A_READ).await;
-        outcome.refreshed += 1;
-    }
-
-    // Read what the re-reads just revealed, instead of leaving it to the next pass.
-    //
-    // The frontier above is computed from `held` as it stood at the TOP of this pass, and
-    // the re-reads run after it — so an edge learned from one of them cannot appear in it.
-    // That made revealing somebody by re-read cost a guaranteed extra full cadence before
-    // anything went and read them, every time rather than occasionally, and it is only
-    // visible in a log by reading two consecutive passes.
-    //
-    // Recomputed ONLY when a re-read actually turned somebody up, because ranking the
-    // frontier is the expensive part of a pass at scale — ~600ms at 10,000 held — and
-    // paying it twice on every pass to catch a widening that usually did not happen is the
-    // wrong trade.
-    //
-    // Ordered, not prepended: the recomputed frontier is read from the top under the same
-    // rule as the first phase, so somebody just revealed does not outrank a nearer
-    // candidate that was already waiting. Resolve order is scheduling, and recency is not
-    // one of its terms.
-    if widened {
-        let already: BTreeSet<&str> = candidates.iter().map(|c| c.did.as_str()).collect();
-        let widened_frontier = frontier(&covered, &held.edges, &first);
-        outcome.revealed = widened_frontier
-            .iter()
-            .filter(|c| !already.contains(c.did.as_str()))
-            .count();
-        for candidate in widened_frontier
-            .iter()
-            .take(MAX_RESOLVES_PER_PASS.saturating_sub(spent))
-        {
-            match read_new(ctx, candidate, &now_iso).await {
-                Some(fresh) => {
-                    held.edges.insert(candidate.did.clone(), edges_of(&fresh));
-                    outcome.resolved += 1;
-                }
-                None => outcome.unreachable += 1,
-            }
-        }
-    }
-    Ok((outcome, cursor))
+    Ok(outcome)
 }
 
-/// Pass, wait, repeat — forever.
+/// Fill the queue, wait, repeat — forever — with the queue drained beside it.
 ///
 /// Timer-driven, with no wake source, and that is deliberate: every input this reads is a
-/// record in this doc, so waking on doc changes would have the loop's own writes wake it —
-/// the shape `deliver` calls "a loop feeding itself". Nothing here is latency-sensitive
-/// either. Discovery is how the network becomes visible over days, not how a count arrives.
+/// record in this doc, so waking on doc changes would have the reads it queues wake it — the
+/// shape `deliver` calls "a loop feeding itself". What has to be prompt is asked of the
+/// queue directly by whatever knows about it.
 pub async fn run_discover_loop<N: crate::net::Network>(
     ctx: DiscoverContext<N>,
     own_did: String,
@@ -1065,26 +862,12 @@ pub async fn run_discover_loop<N: crate::net::Network>(
     now_iso: impl Fn() -> String,
     on_pass: impl Fn(Result<DiscoverOutcome, String>),
 ) -> ! {
-    // Where the refresh rotation resumes, kept here rather than in the doc. A last-checked
-    // timestamp per record would advance whether or not anything moved, and a field that
-    // moves on a timer re-mirrors the whole doc to Sia every time the snapshot loop wakes —
-    // which is the instance-heartbeat bug of 2026-08-29. A restart resumes from the top and
-    // costs one extra look at whoever sorts first.
-    let mut cursor = String::new();
     let passes = async {
         loop {
-            match discover_once(&ctx, &own_did, now_iso(), &cursor).await {
-                Ok((outcome, next)) => {
-                    cursor = next;
-                    on_pass(Ok(outcome));
-                }
-                Err(e) => on_pass(Err(e)),
-            }
+            on_pass(discover_once(&ctx, &own_did).await);
             n0_future::time::sleep(cadence).await;
         }
     };
-    // Whoever is asked for is read beside the passes, in this task, so an ask never waits
-    // out the cadence above.
     n0_future::future::race(passes, crate::queue::run_queue(&ctx, &own_did, &now_iso)).await;
     unreachable!("neither the passes nor the reader ever returns")
 }
@@ -1505,30 +1288,6 @@ mod tests {
         assert_eq!(dids(&f), ["from-my-graph", "from-a-stranger"]);
         assert_eq!(f[0].distance, 1);
         assert_eq!(f[1].distance, UNREACHED);
-    }
-
-    #[test]
-    fn the_rotation_resumes_where_the_last_pass_stopped() {
-        // Round-robin rather than a last-checked timestamp, because a timestamp advancing
-        // on every check is a field moving on a timer — which re-mirrors the whole doc to
-        // Sia on the snapshot's next wake.
-        let held = graph(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])]);
-
-        assert_eq!(refresh_rotation(&held, "", 2), ["a", "b"]);
-        assert_eq!(refresh_rotation(&held, "b", 2), ["c", "d"]);
-        // And wraps, so the last of them is followed by the first rather than by nothing.
-        assert_eq!(refresh_rotation(&held, "d", 2), ["a", "b"]);
-    }
-
-    #[test]
-    fn the_rotation_never_offers_the_same_identity_twice_in_one_pass() {
-        // Wrapping is what makes that possible: with fewer held than budget, chaining the
-        // list to itself hands the pass the same did more than once and spends the budget
-        // re-reading one person.
-        let held = graph(&[("a", &[]), ("b", &[])]);
-        let rotation = refresh_rotation(&held, "", 8);
-        assert_eq!(rotation.len(), 2);
-        assert_eq!(rotation.iter().collect::<BTreeSet<_>>().len(), 2);
     }
 
     #[test]
