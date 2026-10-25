@@ -4719,15 +4719,18 @@ dependencies = [
 name = "pin-pkarr"
 version = "0.1.0"
 dependencies = [
+ "async-lock",
  "ed25519-dalek 2.2.0",
  "futures-buffered",
  "futures-lite",
  "gloo-timers",
+ "log",
  "pin-crypto",
  "pkarr",
  "reqwest 0.12.28",
  "serde",
  "tokio",
+ "web-time",
 ]
 
 [[package]]

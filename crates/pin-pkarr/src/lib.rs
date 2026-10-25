@@ -24,6 +24,9 @@ pub struct TxtRecord {
 /// Chunking stays mandatory regardless: it is the convention every already-published
 /// record uses, and the ~1000-byte ceiling on the whole packet is a separate limit that
 /// chunking does not lift.
+mod gate;
+pub use gate::{set_in_flight, DEFAULT_IN_FLIGHT};
+
 const TXT_MAX: usize = 255;
 
 /// Split a value into indexed TXT records so a long pointer fits under the per-string
@@ -528,6 +531,15 @@ const RESOLVE_TIMEOUT_MS: u64 = 12000;
 /// or keep-alive re-fans it; we only retry the whole fan-out when every relay failed.
 #[cfg(target_arch = "wasm32")]
 pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let published = publish_inner(seed, records).await;
+    gate.published(published.is_ok());
+    published
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn publish_inner(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
     let packet = build_packet(seed, records)?;
     let clients = relay_clients(PUBLISH_TIMEOUT_MS)?;
     let mut last_err = String::new();
@@ -568,6 +580,15 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
 /// is the ordinary case behind a cache.
 #[cfg(target_arch = "wasm32")]
 pub async fn lookup(did_or_key: &str) -> Result<Lookup, String> {
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let outcome = lookup_inner(did_or_key).await;
+    gate.looked_up(&outcome);
+    outcome
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn lookup_inner(did_or_key: &str) -> Result<Lookup, String> {
     let public_key = parse_key(did_or_key)?;
     let http = reqwest::Client::new();
     // Ask every relay at once — the timeout is a GATHER WINDOW, so asking them in
@@ -659,6 +680,15 @@ pub fn warm_up() {
 /// Publish straight to the Mainline DHT — no relay, so no relay cache to lag behind.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let published = publish_inner(seed, records).await;
+    gate.published(published.is_ok());
+    published
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn publish_inner(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
     let packet = build_packet(seed, records)?;
     let client = dht_client()?;
     let mut last_err = String::new();
@@ -685,6 +715,15 @@ pub async fn publish(seed: &[u8], records: &[TxtRecord]) -> Result<(), String> {
 /// 70 times in 70, so asking again would spend an attempt on the answer just given.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn lookup(did_or_key: &str) -> Result<Lookup, String> {
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let outcome = lookup_inner(did_or_key).await;
+    gate.looked_up(&outcome);
+    outcome
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn lookup_inner(did_or_key: &str) -> Result<Lookup, String> {
     let public_key = parse_key(did_or_key)?;
     let client = dht_client()?;
     let dht = client

@@ -36,6 +36,12 @@ serde = { version = "1", features = ["derive"] }
 ed25519-dalek = "2"
 # The base64 a signature travels in, shared with every other bytes-in-JSON field.
 pin-crypto = { path = "../pin-crypto" }
+# The one cap on DHT operations in flight (`gate.rs`): a semaphore tied to no executor, so
+# the same gate serves the native node and the browser's relays. Already in the tree.
+async-lock = "3"
+# A clock that works in a browser, where `std::time::Instant` panics. Already in the tree.
+web-time = "1"
+log = "0.4"
 
 # Retries need to wait, and the timer is the other thing that differs by target.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
