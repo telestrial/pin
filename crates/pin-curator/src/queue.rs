@@ -339,10 +339,13 @@ impl State {
         self.later.first_key_value().map(|(at, _)| at.0)
     }
 
-    /// The window's line, when it has run its course at `now`, and a fresh window.
+    /// The window's line when it has run its course at `now`, or when the queue has just gone
+    /// idle — nothing being read and nothing ready — so a lone read is reported rather than
+    /// held until a later one; and a fresh window.
     fn report(&mut self, now: Instant, reading: usize) -> Option<String> {
         let started = self.window.started?;
-        if now.duration_since(started) < REPORT_EVERY {
+        let idle = reading == 0 && self.ready.is_empty();
+        if !idle && now.duration_since(started) < REPORT_EVERY {
             return None;
         }
         let w = std::mem::take(&mut self.window);
@@ -705,6 +708,22 @@ mod tests {
             queue.oldest_read_first(vec!["a".into(), "c".into(), "b".into()]),
             ["c", "b", "a"],
         );
+    }
+
+    #[test]
+    fn a_lone_read_is_reported_once_the_queue_goes_idle() {
+        let mut state = State::default();
+        let now = Instant::now();
+        state.add("a", Priority::Seen);
+        state.add("b", Priority::Seen);
+        state.take(now);
+        state.done("a", Outcome::Read, false, 0, now);
+        assert_eq!(state.report(now, 0), None, "b is still ready");
+        state.take(now);
+        state.done("b", Outcome::Read, true, 2, now);
+        let line = state.report(now, 0).expect("idle now");
+        assert!(line.contains("read 2 (1 unchanged, channels 2)"), "{line}");
+        assert_eq!(state.report(now, 0), None, "and the window starts afresh");
     }
 
     #[test]
