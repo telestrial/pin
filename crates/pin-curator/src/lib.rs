@@ -1548,6 +1548,7 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
                 {
                     Ok(_) => {
                         outcome.cached += 1;
+                        queue_named_in_manifest(ctx, &manifest_json, author).await;
                         // After the write, never before: a mark recorded on a cache that
                         // didn't land would skip this channel until the author republished.
                         // Re-read rather than reusing the hash from above, because what we
@@ -1583,6 +1584,27 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         drop_tallies_for_gone_channels(ctx, &settings, &wanted).await;
     }
     Ok(outcome)
+}
+
+/// Queue everybody a manifest just cached names that nothing here has read: its author, the
+/// authors it reposts, everybody its posts mention. A channel this identity reads is a
+/// channel whose references it should follow.
+async fn queue_named_in_manifest(ctx: &PullContext, manifest_json: &str, author: &str) {
+    let Ok(manifest) = serde_json::from_str::<pin_manifest::ChannelManifest>(manifest_json) else {
+        return;
+    };
+    let own = own_did(&ctx.app_key);
+    let named = sightings::people_named(Some(&manifest), None, author, &own);
+    discover::queue_unread(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.asks,
+        named.into_keys().collect(),
+        &[own].into(),
+        discover::NAMED_BY_A_READ,
+    )
+    .await;
 }
 
 /// The channels whose cached tallies are still wanted.

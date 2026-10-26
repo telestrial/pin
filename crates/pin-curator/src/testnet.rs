@@ -2133,6 +2133,46 @@ mod visibility {
         );
     }
 
+    /// A MANIFEST THE PULL LOOP CACHES QUEUES WHO IT NAMES: its author, whom it reposts,
+    /// whom its posts mention — never this identity, and nobody already held. (The call
+    /// after the cache write needs a connected Sia session, so only this half is reached.)
+    #[tokio::test]
+    async fn a_cached_manifest_queues_who_it_names() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let held = Identity::new(&world, 2).await;
+        world.publish(&held.did, "sia://held-dir", directory("held", &[]));
+        me.hop_one(&held.did).await;
+        let ctx = crate::PullContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            sia: std::sync::Arc::new(pin_sia::Session::new()),
+            app_key: me.app_key,
+            asks: Default::default(),
+            readers: None,
+        };
+        let manifest = serde_json::json!({
+            "version": 1, "name": "theirs", "description": "", "authorPubkey": "",
+            "publishedAt": "2026-10-01T00:00:00.000Z",
+            "items": [{
+                "id": "obj-1", "itemURL": "sia://post-1", "type": "text", "title": "",
+                "summary": "@x", "publishedAt": "2026-10-01T00:00:01.000Z",
+                "mimeType": "text/plain", "byteSize": 2,
+                "facets": [{"index": {"byteStart": 0, "byteEnd": 2}, "features": [
+                    {"$type": "pin.mention", "did": "did:dht:mentioned"},
+                    {"$type": "pin.mention", "did": me.did},
+                ]}],
+            }],
+            "reposts": [{"didDht": held.did, "channelID": "c", "publishedAt": "t", "repostedAt": "t"}],
+        })
+        .to_string();
+        crate::queue_named_in_manifest(&ctx, &manifest, "did:dht:author").await;
+        let mut queued = ctx.asks.queue().ready();
+        queued.sort();
+        assert_eq!(queued, ["did:dht:author", "did:dht:mentioned"]);
+    }
+
     /// BEING FOLLOWED TELLS YOU NOTHING. The graph is directed, and reading it is
     /// something you do from your own end of the arrow.
     ///
