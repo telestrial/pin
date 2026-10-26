@@ -1356,6 +1356,7 @@ pub async fn curator_start_channel_sync(
         author_id: engine.author_id,
         docs: engine.docs.api().clone(),
         app_key,
+        asks: engine.asks.clone(),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_channel_sync_loop(

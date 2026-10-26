@@ -389,18 +389,35 @@ pub fn people_named(
         }
     }
     for conversation in conversations.into_iter().flat_map(|c| c.values()) {
-        for comment in &conversation.comments {
-            add(&comment.actor, How::Commented);
-            for facet in &comment.facets {
-                for feature in &facet.features {
-                    if feature.type_ == pin_engagement::FEATURE_MENTION {
-                        add(&feature.did, How::Mentioned);
-                    }
+        for (did, how) in in_conversation(conversation) {
+            add(&did, how);
+        }
+    }
+    people
+}
+
+/// Everybody in one conversation: who commented, and whom their comments mention.
+fn in_conversation(conversation: &Conversation) -> Vec<(String, How)> {
+    let mut out = Vec::new();
+    for comment in &conversation.comments {
+        out.push((comment.actor.clone(), How::Commented));
+        for facet in &comment.facets {
+            for feature in &facet.features {
+                if feature.type_ == pin_engagement::FEATURE_MENTION {
+                    out.push((feature.did.clone(), How::Mentioned));
                 }
             }
         }
     }
-    people
+    out
+}
+
+/// The dids in one conversation, as `in_conversation` finds them.
+pub(crate) fn people_in_conversation(conversation: &Conversation) -> Vec<String> {
+    in_conversation(conversation)
+        .into_iter()
+        .map(|(did, _)| did)
+        .collect()
 }
 
 fn into_list(people: BTreeMap<String, BTreeSet<How>>) -> Vec<Named> {

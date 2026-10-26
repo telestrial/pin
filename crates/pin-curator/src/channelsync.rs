@@ -63,6 +63,8 @@ pub struct ChannelSyncContext {
     /// The Sia AppKey, for the settings key. Each channel's own key comes from the
     /// subscription entry.
     pub app_key: [u8; 32],
+    /// The resolution queue, for the people a cached conversation names.
+    pub asks: crate::Asks,
 }
 
 /// What one reconcile pass did. Reported when the loop re-checks its subscriptions, not
@@ -518,6 +520,7 @@ async fn push_conversation(
         channel_id,
         subject,
         &conversation,
+        &ctx.asks,
     )
     .await
     {
@@ -1003,6 +1006,7 @@ mod tests {
             author_id: bob.author_id,
             docs: bob.docs.clone(),
             app_key: bob.app_key,
+            asks: Default::default(),
         };
         let watched = Watched {
             key: k,
@@ -1051,6 +1055,7 @@ mod tests {
             author_id: bob.author_id,
             docs: bob.docs.clone(),
             app_key: bob.app_key,
+            asks: Default::default(),
         };
         let channel_id = "yuq7aw4ke7u4pngi";
         let namespace = iroh_docs::NamespaceSecret::from_bytes(&[9u8; 32]).id();

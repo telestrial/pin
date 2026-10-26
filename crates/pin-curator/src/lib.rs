@@ -372,7 +372,8 @@ pub(crate) fn thread_is_older(
     held.is_some_and(|h| fresh.updated_at < h.updated_at)
 }
 
-/// Cache one subject's published conversation where this identity's screens read it.
+/// Cache one subject's published conversation where this identity's screens read it, and
+/// queue everybody in it nothing here has read — who commented, and whom they mention.
 ///
 /// Written only when the comments have changed. This doc syncs to every instance of the
 /// identity and is snapshotted whole to Sia against a fingerprint of its contents, so a
@@ -386,6 +387,7 @@ pub(crate) async fn cache_thread(
     channel_id: &str,
     subject: &str,
     conversation: &pin_engagement::Conversation,
+    asks: &Asks,
 ) -> bool {
     let rkey = pin_derive::thread_rkey(channel_id, subject);
     let held = read_record(doc, blobs, author_id, pin_derive::THREAD_COLLECTION, &rkey)
@@ -401,9 +403,24 @@ pub(crate) async fn cache_thread(
     let Ok(bytes) = serde_json::to_vec(conversation) else {
         return false;
     };
-    write_record(doc, author_id, pin_derive::THREAD_COLLECTION, &rkey, bytes)
+    let written = write_record(doc, author_id, pin_derive::THREAD_COLLECTION, &rkey, bytes)
         .await
-        .is_ok()
+        .is_ok();
+    if written {
+        // This identity may be among them; the queue's reader skips it.
+        let named = sightings::people_in_conversation(conversation);
+        discover::queue_unread(
+            doc,
+            blobs,
+            author_id,
+            asks,
+            named,
+            &Default::default(),
+            discover::NAMED_BY_A_READ,
+        )
+        .await;
+    }
+    written
 }
 
 /// Drop a cached conversation, for a subject nobody comments on any more.
@@ -2185,7 +2202,8 @@ mod tests {
                 me.author_id,
                 "ch1",
                 THREAD_SUBJECT,
-                &first
+                &first,
+                &Default::default(),
             )
             .await,
             "a subject's first conversation has to land"
@@ -2200,10 +2218,50 @@ mod tests {
                 me.author_id,
                 "ch1",
                 THREAD_SUBJECT,
-                &again
+                &again,
+                &Default::default(),
             )
             .await,
             "an unchanged conversation must not be rewritten"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_conversation_queues_who_commented_and_only_when_it_moves() {
+        let world = crate::testnet::World::new();
+        let me = crate::testnet::Identity::new(&world, 1).await;
+        let comment = a_comment("2026-09-20T12:00:00.000Z", "hello");
+        let asks = Asks::default();
+        let first = conversation(&[comment.clone()], "2026-09-20T12:00:00.000Z");
+        assert!(
+            cache_thread(
+                &me.doc,
+                &me.blobs,
+                me.author_id,
+                "ch1",
+                THREAD_SUBJECT,
+                &first,
+                &asks
+            )
+            .await
+        );
+        assert_eq!(asks.queue().ready(), [comment.actor.clone()]);
+
+        let other = Asks::default();
+        let again = conversation(&[comment], "2026-09-20T12:10:00.000Z");
+        cache_thread(
+            &me.doc,
+            &me.blobs,
+            me.author_id,
+            "ch1",
+            THREAD_SUBJECT,
+            &again,
+            &other,
+        )
+        .await;
+        assert!(
+            other.queue().ready().is_empty(),
+            "an unchanged conversation queues nobody"
         );
     }
 
@@ -2223,6 +2281,7 @@ mod tests {
             "ch1",
             THREAD_SUBJECT,
             &first,
+            &Default::default(),
         )
         .await;
 
@@ -2234,7 +2293,8 @@ mod tests {
                 me.author_id,
                 "ch1",
                 THREAD_SUBJECT,
-                &grown
+                &grown,
+                &Default::default(),
             )
             .await
         );

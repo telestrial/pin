@@ -2490,6 +2490,7 @@ async fn fold_subject<N: crate::net::Network>(
             channel_id,
             subject,
             &conversation,
+            &ctx.asks,
         )
         .await;
     }

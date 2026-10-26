@@ -742,6 +742,7 @@ pub async fn start_channel_sync_loop(
         author_id: eng.author_id,
         docs: eng.docs.api().clone(),
         app_key,
+        asks: eng.asks.clone(),
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_channel_sync_loop(
