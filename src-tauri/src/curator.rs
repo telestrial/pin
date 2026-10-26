@@ -1512,7 +1512,8 @@ pub async fn curator_start_instance(
 /// `ENTRY_TTL_SECS`, and it also re-mints the ticket — the first one a fresh node makes
 /// carries no relay address at all, so re-minting is what makes it dialable.
 const RENDEZVOUS_CADENCE: std::time::Duration = std::time::Duration::from_secs(4 * 60);
-/// How often to look again while there is nobody to sync with, so a device that comes
+/// How often to look again while a sooner pass could change something — this instance not
+/// yet findable or dialable, or a live peer not yet reached — so a device that comes
 /// online seconds after this one isn't waited out for the full cadence.
 const RENDEZVOUS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1549,10 +1550,10 @@ pub async fn curator_start_rendezvous(
             |result| match result {
                 Ok(o) => {
                     // Quiet in the steady state: advertised, peers reached, nothing new.
-                    if o.reached > 0 || o.unreachable > 0 || !o.advertised {
+                    if o.reached > 0 || o.unreachable > 0 || !o.advertised || !o.dialable {
                         log::info!(
-                            "curator rendezvous: advertised {} peers {} reached {} syncing {} unreachable {}",
-                            o.advertised, o.peers, o.reached, o.syncing, o.unreachable
+                            "curator rendezvous: advertised {} dialable {} peers {} reached {} syncing {} unreachable {}",
+                            o.advertised, o.dialable, o.peers, o.reached, o.syncing, o.unreachable
                         );
                     }
                 }

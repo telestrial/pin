@@ -513,8 +513,8 @@ export async function startInstanceLoop(
   )
 }
 
-/** How often this instance refreshes its rendezvous entry once it has a peer, and how
- *  often it looks again while it doesn't. The refresh is well under the entry TTL, and
+/** How often this instance refreshes its rendezvous entry, and how often it looks again
+ *  while a sooner pass could change something (see `wait_after` in the Rust loop). The refresh is well under the entry TTL, and
  *  it re-mints the ticket too — the first ticket a fresh node makes carries no relay
  *  address at all, so re-minting is what makes it dialable. */
 const RENDEZVOUS_CADENCE_SECS = 4 * 60
@@ -523,6 +523,8 @@ const RENDEZVOUS_RETRY_SECS = 30
 /** What one rendezvous pass did — the status behind "are my devices in parity". */
 export type RendezvousReport = {
   advertised?: boolean
+  /** Whether the ticket it published names a relay, so another device can dial it. */
+  dialable?: boolean
   peers?: number
   reached?: number
   syncing?: number

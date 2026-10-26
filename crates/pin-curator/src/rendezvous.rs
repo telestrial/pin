@@ -80,6 +80,9 @@ pub struct RendezvousContext {
 pub struct RendezvousOutcome {
     /// Whether this instance's coordinates were published this pass.
     pub advertised: bool,
+    /// Whether the ticket published names a relay. The first one a freshly started node
+    /// mints carries none, and another device cannot dial it until a later pass re-mints.
+    pub dialable: bool,
     /// Live peers in the directory, excluding this instance.
     pub peers: usize,
     /// Peers whose ticket resolved and whose sync was started this pass.
@@ -170,12 +173,13 @@ pub fn parse_directory(json: &str) -> Vec<Entry> {
 
 // ── I/O ─────────────────────────────────────────────────────────────────────
 
-/// Publish this instance's ticket, then upsert its entry into the directory.
+/// Publish this instance's ticket, then upsert its entry into the directory. Returns the
+/// directory and whether the ticket names a relay.
 async fn advertise(
     ctx: &RendezvousContext,
     rv_seed: &[u8; 32],
     now_secs: u64,
-) -> Result<Vec<Entry>, String> {
+) -> Result<(Vec<Entry>, bool), String> {
     // The ticket first: an entry pointing at a ticket that isn't published yet is an
     // invitation to dial nothing.
     let ticket = ctx
@@ -183,6 +187,10 @@ async fn advertise(
         .share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
         .await
         .map_err(|e| format!("share: {e}"))?;
+    let dialable = ticket
+        .nodes
+        .iter()
+        .any(|node| node.relay_urls().next().is_some());
     let inst_seed = pin_derive::rendezvous_instance_seed(rv_seed, &ctx.instance_id);
     pin_pkarr::publish(
         &inst_seed,
@@ -208,7 +216,7 @@ async fn advertise(
     .map_err(|e| format!("encode directory: {e}"))?;
     pin_pkarr::publish(rv_seed, &pin_pkarr::chunk_txt(DIR_PREFIX, &json)).await?;
 
-    Ok(merged)
+    Ok((merged, dialable))
 }
 
 /// The directory as currently published: empty when the network answered that none is,
@@ -258,8 +266,9 @@ pub async fn rendezvous_once(
     // A failure to advertise must not stop us connecting: being findable and finding
     // are independent, and the pass is worth more with one of them than neither.
     let dir = match advertise(ctx, &rv_seed, now_secs).await {
-        Ok(dir) => {
+        Ok((dir, dialable)) => {
             outcome.advertised = true;
+            outcome.dialable = dialable;
             dir
         }
         Err(e) => {
@@ -295,10 +304,30 @@ pub async fn rendezvous_once(
     Ok(outcome)
 }
 
+/// How long to wait after a pass: `retry` only while coming back sooner can change
+/// something — this instance's coordinates did not publish, or published without a relay
+/// (re-minting is what adds one), or a live peer is advertised that it could not reach —
+/// and `cadence` otherwise.
+///
+/// Notably `cadence` when there is nobody else at all, which is every identity on one
+/// device, forever. Retrying then republishes two packets every `retry` for nothing: a
+/// device that comes online later reads the directory, finds this one, and dials it
+/// itself.
+fn wait_after(
+    result: &Result<RendezvousOutcome, String>,
+    cadence: Duration,
+    retry: Duration,
+) -> Duration {
+    match result {
+        Ok(o) if o.advertised && o.dialable && o.unreachable == 0 => cadence,
+        _ => retry,
+    }
+}
+
 /// Pass, wait, repeat — forever.
 ///
-/// Two cadences: `cadence` once this instance is advertised and has a peer, `retry`
-/// while it has neither. Advertising has to repeat regardless (a directory entry ages
+/// Two cadences, chosen by `wait_after`: `retry` while a sooner pass could reach
+/// somebody or finish advertising, `cadence` otherwise. Advertising has to repeat regardless (a directory entry ages
 /// out, and a ticket minted before this node reached a relay is undialable), so the slow
 /// cadence is set by the TTL; the fast one exists so a device that comes online seconds
 /// after us isn't waited out.
@@ -319,12 +348,7 @@ pub async fn run_rendezvous_loop(
     let mut reached: HashSet<String> = HashSet::new();
     loop {
         let result = rendezvous_once(&ctx, &mut reached, now_secs()).await;
-        // Come back sooner while there is nobody to sync with — either because no other
-        // instance is up yet, or because one is and we haven't reached it.
-        let wait = match &result {
-            Ok(o) if o.advertised && o.syncing > 0 => cadence,
-            _ => retry,
-        };
+        let wait = wait_after(&result, cadence, retry);
         on_pass(result);
         n0_future::time::sleep(wait).await;
     }
@@ -343,6 +367,56 @@ mod tests {
     }
 
     const NOW: u64 = 1_000_000;
+
+    #[test]
+    fn retries_soon_only_when_a_sooner_pass_could_change_something() {
+        let (cadence, retry) = (Duration::from_secs(240), Duration::from_secs(30));
+        let wait = |o: RendezvousOutcome| wait_after(&Ok(o), cadence, retry);
+        let alone = RendezvousOutcome {
+            advertised: true,
+            dialable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            wait(alone.clone()),
+            cadence,
+            "nobody else: nothing to come back for"
+        );
+        assert_eq!(
+            wait(RendezvousOutcome {
+                peers: 1,
+                syncing: 1,
+                ..alone.clone()
+            }),
+            cadence
+        );
+        assert_eq!(
+            wait(RendezvousOutcome {
+                peers: 1,
+                unreachable: 1,
+                ..alone.clone()
+            }),
+            retry,
+            "a live peer not yet reached"
+        );
+        assert_eq!(
+            wait(RendezvousOutcome {
+                dialable: false,
+                ..alone.clone()
+            }),
+            retry,
+            "a ticket nobody could dial yet"
+        );
+        assert_eq!(
+            wait(RendezvousOutcome {
+                advertised: false,
+                ..alone
+            }),
+            retry,
+            "not findable yet"
+        );
+        assert_eq!(wait_after(&Err("x".into()), cadence, retry), retry);
+    }
 
     #[test]
     fn advertising_replaces_my_entry_and_leaves_everyone_elses() {

@@ -967,6 +967,7 @@ pub async fn start_rendezvous_loop(
                 let report = match &result {
                     Ok(o) => serde_json::json!({
                         "advertised": o.advertised,
+                        "dialable": o.dialable,
                         "peers": o.peers,
                         "reached": o.reached,
                         "syncing": o.syncing,
