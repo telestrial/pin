@@ -83,6 +83,9 @@ pub struct World {
     pub asked: Mutex<Vec<(String, Vec<String>)>>,
     /// Keys an `ask_named` hands back a packet for.
     hinted: Mutex<Vec<String>>,
+    /// Every `read_owned`, in order: the key, whose it is, and whether it asked as this
+    /// identity.
+    pub owned_reads: Mutex<Vec<(String, String, bool)>>,
 }
 
 impl World {
@@ -238,6 +241,20 @@ impl crate::net::Network for FakeNetwork {
 
     fn has_hint(&self, did: &str) -> bool {
         self.world.hinted.lock().unwrap().iter().any(|d| d == did)
+    }
+
+    async fn read_owned(
+        &self,
+        key: &str,
+        owner: &str,
+        named: bool,
+    ) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String> {
+        self.world
+            .owned_reads
+            .lock()
+            .unwrap()
+            .push((key.to_string(), owner.to_string(), named));
+        self.resolve(key).await.map(|records| (records, None))
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

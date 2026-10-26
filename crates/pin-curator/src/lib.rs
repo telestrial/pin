@@ -1496,8 +1496,17 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
     // Climb every membership first, so a rotation lands before this pass reads anything
     // sealed under the new key. A climb that cannot run costs the members-only channels
     // this pass and nothing else, so it never stops the pull.
+    let climb_net = match &ctx.readers {
+        Some(readers) => net::LiveNetwork::new(ctx.sia.clone()).with_peers(net::PeerRoute {
+            readers: readers.clone(),
+            doc: ctx.doc.clone(),
+            blobs: ctx.blobs.clone(),
+            author_id: ctx.author_id,
+        }),
+        None => net::LiveNetwork::new(ctx.sia.clone()),
+    };
     if let Ok(climb) = membership::climb_once(
-        &net::LiveNetwork::new(ctx.sia.clone()),
+        &climb_net,
         &ctx.doc,
         &ctx.blobs,
         ctx.author_id,

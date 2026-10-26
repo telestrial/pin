@@ -356,8 +356,10 @@ async fn climb<N: Network>(
         .ok_or_else(|| Failure::Refused("membership's channel key is malformed".into()))?;
     let locator = pin_channel::members_locator_key(&channel_key)
         .map_err(|e| Failure::Refused(format!("member-tree locator: {e}")))?;
-    let records = net
-        .resolve(&locator)
+    // Asked of the author's own instances first, as a member — a seat is what they serve the
+    // pointer to — and the DHT otherwise.
+    let (records, _) = net
+        .read_owned(&locator, &membership.author, true)
         .await
         .map_err(|e| Failure::Unreachable(format!("resolve member-tree pointer: {e}")))?;
     let Some(top_url) = pin_channel::members_url_in(&records) else {
@@ -761,6 +763,14 @@ mod tests {
         channel.unseat(&carol).await;
         channel.publish().await;
         pass(&bob).await;
+        assert!(
+            world.owned_reads.lock().unwrap().contains(&(
+                locator.clone(),
+                channel.author.did.clone(),
+                true
+            )),
+            "the pointer is asked of the author's instances, as a member"
+        );
 
         // A K-holder puts the old pointer back: a genuine, author-signed tree, one epoch old.
         world.put_packet(&locator, old);
