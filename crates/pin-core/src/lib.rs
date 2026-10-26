@@ -1281,6 +1281,8 @@ pub async fn start_deliver_loop(
                         "mentionsRecallFailed": o.mentions_recall_failed,
                         "invitations": o.invitations,
                         "invitationsUnreachable": o.invitations_unreachable,
+                        "moved": o.moved,
+                        "movedUnreachable": o.moved_unreachable,
                     })
                     .to_string(),
                     Err(e) => serde_json::json!({ "error": e }).to_string(),

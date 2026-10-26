@@ -2004,9 +2004,11 @@ pub async fn curator_start_deliver(
                         || o.mentions_unreachable > 0
                         || o.mentions_recalled > 0
                         || o.mentions_recall_failed > 0
+                        || o.moved > 0
+                        || o.moved_unreachable > 0
                     {
                         log::info!(
-                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | mentions: withheld {} unconfirmed {} | post mentions: pointed {} unreachable {} recalled {} recall-failed {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {}",
+                            "curator deliver: delivered {} already {} unreachable {} no-target {} own {} | mentions: withheld {} unconfirmed {} | post mentions: pointed {} unreachable {} recalled {} recall-failed {} | withdrawn: told {} unreachable {} forgotten {} | invitations: delivered {} unreachable {} | requests: delivered {} unreachable {} | denials: delivered {} unreachable {} | moved: told {} unreachable {}",
                             o.delivered,
                             o.already,
                             o.unreachable,
@@ -2026,7 +2028,9 @@ pub async fn curator_start_deliver(
                             o.requests,
                             o.requests_unreachable,
                             o.denials,
-                            o.denials_unreachable
+                            o.denials_unreachable,
+                            o.moved,
+                            o.moved_unreachable
                         );
                         let stranded: Vec<&str> = o
                             .steps

@@ -931,6 +931,73 @@ mod loops {
         }
     }
 
+    /// A MOVED DIRECTORY IS TOLD TO WHOEVER FOLLOWS: the actors of follow records held
+    /// about this identity as a person or about one of its channels — not a liker, not a
+    /// follower of somebody else's channel — and only once a directory is published. Nobody
+    /// here can be dialed, so each one told shows as unreachable.
+    #[tokio::test]
+    async fn a_moved_directory_is_told_to_followers_only() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let own_channel = "ownchannel000001";
+        me.set_settings(serde_json::json!({
+            "myChannels": [{"channelID": own_channel, "channelKey": "AAAA", "name": "mine"}],
+        }))
+        .await;
+        for (subject, kind, actor) in [
+            (me.did.as_str(), "follow", "did:dht:person-follower"),
+            (own_channel, "follow", "did:dht:channel-follower"),
+            (own_channel, "like", "did:dht:liker"),
+            ("theirchannel0001", "follow", "did:dht:elsewhere"),
+        ] {
+            crate::write_record(
+                &me.doc,
+                me.author_id,
+                pin_derive::ENGAGEMENT_LOG_COLLECTION,
+                &pin_derive::engagement_log_rkey(subject, kind, actor),
+                b"{}".to_vec(),
+            )
+            .await
+            .unwrap();
+        }
+        let ctx = crate::DeliverContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: me.app_key,
+            sia: None,
+        };
+        let now = "2026-10-26T00:00:00.000Z";
+        let out = crate::deliver_once(&ctx, &me.did, now).await.unwrap();
+        assert_eq!(
+            out.moved + out.moved_unreachable,
+            0,
+            "nothing published yet"
+        );
+
+        crate::write_published(
+            &me.doc,
+            me.author_id,
+            &pin_derive::published_key(&me.app_key),
+            crate::identity::DIRECTORY_RKEY,
+            &crate::PublishedState {
+                id: "dir".into(),
+                url: Some("sia://dir-1".into()),
+                older_id: None,
+                fp: None,
+            },
+        )
+        .await;
+        let out = crate::deliver_once(&ctx, &me.did, now).await.unwrap();
+        assert_eq!(
+            out.moved_unreachable, 2,
+            "the person follower and the channel follower"
+        );
+    }
+
     #[tokio::test]
     async fn delivery_runs_when_asked() {
         let world = World::new();

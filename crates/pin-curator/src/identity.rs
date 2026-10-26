@@ -1195,6 +1195,8 @@ pub async fn publish_identity_once(
         },
     )
     .await;
+    // Followers are told it moved, by delivery, which knocks only where the URL is new.
+    ctx.asks.deliver();
 
     if let Some(state) = &comments.state {
         crate::write_published(

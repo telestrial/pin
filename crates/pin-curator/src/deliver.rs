@@ -33,7 +33,7 @@
 //! with nothing behind it IS the withdrawal, and it carries the target because by then the
 //! record that named one is gone.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use iroh::Endpoint;
@@ -203,6 +203,10 @@ pub struct DeliverOutcome {
     /// Delivery marks forgotten without telling anyone: written before marks recorded a
     /// target, so there is nobody to tell.
     pub dropped: usize,
+    /// Followers told this identity's directory moved.
+    pub moved: usize,
+    /// Followers who could not be told. Tried again next pass.
+    pub moved_unreachable: usize,
     /// Invitations knocked through to their invitee this pass.
     pub invitations: usize,
     /// Invitations whose invitee could not be reached. Retried next pass; meanwhile the
@@ -732,6 +736,7 @@ pub async fn deliver_once(
     }
     deliver_mentions(ctx, own_did, &settings, &mut outcome).await;
     deliver_invitations(ctx, own_did, &mut outcome).await;
+    deliver_moves(ctx, own_did, &settings, &mut outcome).await;
     deliver_requests(ctx, &mut outcome).await;
     deliver_denials(ctx, &mut outcome).await;
     Ok(outcome)
@@ -1006,6 +1011,92 @@ async fn deliver_invitations(ctx: &DeliverContext, own_did: &str, outcome: &mut 
             outcome.invitations += 1;
         } else {
             outcome.invitations_unreachable += 1;
+        }
+    }
+}
+
+/// The directory URL last told to each follower, by (this identity, follower). In memory:
+/// a moved knock is a hint, and a follower not told reads this identity anyway at their
+/// next refresh — so a restart that forgets costs one knock each, and keeping it in the doc
+/// would cost a write per follower on every like.
+static TOLD: std::sync::Mutex<BTreeMap<(String, String), String>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The knock that tells a follower this identity's directory moved: re-read me.
+pub(crate) fn moved_knock(own_did: &str) -> serde_json::Value {
+    serde_json::json!({ "moved": own_did })
+}
+
+/// Everybody known to follow this identity: the actors of the follow records held about it
+/// as a person, or about one of its own channels.
+async fn followers(
+    ctx: &DeliverContext,
+    own_did: &str,
+    settings: &SettingsView,
+) -> BTreeSet<String> {
+    let channels: HashSet<&str> = settings
+        .my_channels
+        .iter()
+        .map(|c| c.channel_id.as_str())
+        .collect();
+    let mut out = BTreeSet::new();
+    let Ok(rkeys) = crate::list_rkeys(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::ENGAGEMENT_LOG_COLLECTION,
+    )
+    .await
+    else {
+        return out;
+    };
+    for rkey in &rkeys {
+        let Some((subject, kind, actor)) = pin_derive::parse_engagement_log_rkey(rkey) else {
+            continue;
+        };
+        if kind == pin_engagement::KIND_FOLLOW
+            && actor != own_did
+            && (subject == own_did || channels.contains(subject))
+        {
+            out.insert(actor.to_string());
+        }
+    }
+    out
+}
+
+/// Tell every follower this identity's directory moved, once per move: a knock naming this
+/// identity, which a follower answers by reading it now rather than at its next refresh.
+async fn deliver_moves(
+    ctx: &DeliverContext,
+    own_did: &str,
+    settings: &SettingsView,
+    outcome: &mut DeliverOutcome,
+) {
+    let published_key = pin_derive::published_key(&ctx.app_key);
+    let Some(url) = crate::read_published(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &published_key,
+        crate::identity::DIRECTORY_RKEY,
+    )
+    .await
+    .and_then(|state| state.url) else {
+        return;
+    };
+    let knock = moved_knock(own_did);
+    for follower in followers(ctx, own_did, settings).await {
+        let key = (own_did.to_string(), follower.clone());
+        let told = TOLD.lock().ok().and_then(|t| t.get(&key).cloned());
+        if told.as_deref() == Some(url.as_str()) {
+            continue;
+        }
+        if reach_target(ctx, &follower, &knock).await.sent {
+            if let Ok(mut t) = TOLD.lock() {
+                t.insert(key, url.clone());
+            }
+            outcome.moved += 1;
+        } else {
+            outcome.moved_unreachable += 1;
         }
     }
 }
