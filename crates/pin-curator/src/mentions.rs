@@ -277,26 +277,16 @@ async fn open<N: crate::net::Network>(
     key_b64: &str,
     author: &str,
 ) -> Option<pin_manifest::ChannelManifest> {
-    let k = pin_crypto::channel_key_from_base64(key_b64)?;
-    let sealed = read_record(
+    crate::open_cached_manifest(
         &ctx.doc,
         &ctx.blobs,
         ctx.author_id,
-        SUB_COLLECTION,
+        &ctx.app_key,
         channel_id,
+        key_b64,
+        author,
     )
     .await
-    .ok()??;
-    let blob = String::from_utf8(sealed).ok()?;
-    let holdings = crate::Holdings {
-        doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
-        app_key: Some(&ctx.app_key),
-    };
-    let (json, _) =
-        crate::open_channel_object(&holdings, &k, &blob, pin_channel::Kind::Manifest, author)
-            .await
-            .ok()?;
-    serde_json::from_str(&json).ok()
 }
 
 /// Whether a knock is a pointer to a post said to mention its receiver.

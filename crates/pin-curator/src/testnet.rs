@@ -1705,6 +1705,45 @@ mod visibility {
         assert!(ctx.asks.queue().holds("did:dht:commenter"));
     }
 
+    /// WHO COMMENTED ON WHAT YOU READ SURVIVES A RESTART: a pass queues the unread people
+    /// a cached conversation names.
+    #[tokio::test]
+    async fn a_pass_queues_who_a_cached_conversation_names() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        john.follows(&[]).await;
+        let comment = pin_engagement::Endorsement::sign_comment(
+            &[5u8; 32],
+            "subject",
+            "bafkreiabc",
+            "2026-10-25T00:00:00.000Z",
+            None,
+            "hi",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let conversation = pin_engagement::Conversation {
+            comments: vec![comment.clone()],
+            updated_at: "2026-10-25T00:00:00.000Z".into(),
+            withheld: Vec::new(),
+        };
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::THREAD_COLLECTION,
+            &pin_derive::thread_rkey("chan", "subject"),
+            serde_json::to_vec(&conversation).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let ctx = john.discover_ctx();
+        let out = crate::discover_once(&ctx, &john.did).await.expect("pass");
+        assert_eq!(out.cached, 1);
+        assert!(ctx.asks.queue().holds(&comment.actor));
+    }
+
     /// THE scenario: john follows alice, alice follows carol, and carol is a stranger.
     ///
     /// Nobody has to hand john anything. Alice's published record names carol, the frontier

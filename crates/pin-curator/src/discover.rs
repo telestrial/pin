@@ -628,6 +628,9 @@ pub struct DiscoverOutcome {
     /// People a held channel sighting names whom nothing here has read, queued: what a
     /// channel read revealed, put back after a restart lost the queue it went on.
     pub sighted: usize,
+    /// People the channels this identity reads name — in their cached manifests and
+    /// conversations — whom nothing here has read, queued, for the same reason.
+    pub cached: usize,
     /// Records listed and not readable this pass. Their edges are missing from the frontier
     /// this pass computed, which is why the number is reported: nonzero means part of the
     /// held network was invisible to it.
@@ -933,6 +936,16 @@ pub async fn discover_once<N: crate::net::Network>(
     }
     outcome.sighted = sighted.len();
 
+    let mut cached = BTreeSet::new();
+    for did in cached_people(ctx, &settings).await {
+        if did == own_did || covered.contains(&did) || held.edges.contains_key(&did) {
+            continue;
+        }
+        ctx.asks.resolve(&did, NAMED_BY_A_READ);
+        cached.insert(did);
+    }
+    outcome.cached = cached.len();
+
     let queue = ctx.asks.queue();
     let refresh = queue.oldest_read_first(
         held.edges
@@ -946,6 +959,57 @@ pub async fn discover_once<N: crate::net::Network>(
         ctx.asks.resolve(did, crate::Priority::Refresh);
     }
     Ok(outcome)
+}
+
+/// Everybody the channels this identity reads name, from what is cached of them: each
+/// manifest in `sub/` (its author, whom it reposts, whom it mentions) and each conversation
+/// in `thread/` (who commented, whom they mention).
+async fn cached_people<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    settings: &SettingsView,
+) -> BTreeSet<String> {
+    let mut people = BTreeSet::new();
+    let reading = crate::reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, settings).await;
+    for channel in &reading.channels {
+        let author = channel.did_dht.as_deref().unwrap_or_default();
+        if let Some(manifest) = crate::open_cached_manifest(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            &channel.channel_id,
+            &channel.channel_key,
+            author,
+        )
+        .await
+        {
+            people.extend(
+                crate::sightings::people_named(Some(&manifest), None, author, "").into_keys(),
+            );
+        }
+    }
+    if let Ok(rkeys) =
+        crate::list_rkeys(&ctx.doc, ctx.author_id, pin_derive::THREAD_COLLECTION).await
+    {
+        for rkey in rkeys {
+            let conversation = crate::read_record(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                pin_derive::THREAD_COLLECTION,
+                &rkey,
+            )
+            .await
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<pin_engagement::Conversation>(&b).ok());
+            if let Some(conversation) = conversation {
+                people.extend(crate::sightings::people_in_conversation(&conversation));
+            }
+        }
+    }
+    people.retain(|did| !did.is_empty());
+    people
 }
 
 /// Every held channel sighting: whether a screen ever opened it, and everybody it names.

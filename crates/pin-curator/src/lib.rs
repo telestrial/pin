@@ -423,6 +423,32 @@ pub(crate) async fn cache_thread(
     written
 }
 
+/// One manifest the pull loop cached in `sub/`, opened with whatever this identity holds.
+/// `None` for anything that will not read.
+pub(crate) async fn open_cached_manifest(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    channel_id: &str,
+    key_b64: &str,
+    author: &str,
+) -> Option<pin_manifest::ChannelManifest> {
+    let k = pin_crypto::channel_key_from_base64(key_b64)?;
+    let sealed = read_record(doc, blobs, author_id, SUB_COLLECTION, channel_id)
+        .await
+        .ok()??;
+    let blob = String::from_utf8(sealed).ok()?;
+    let holdings = Holdings {
+        doc: Some((doc, blobs, author_id)),
+        app_key: Some(app_key),
+    };
+    let (json, _) = open_channel_object(&holdings, &k, &blob, pin_channel::Kind::Manifest, author)
+        .await
+        .ok()?;
+    serde_json::from_str(&json).ok()
+}
+
 /// Drop a cached conversation, for a subject nobody comments on any more.
 pub(crate) async fn clear_cached_thread(
     doc: &Doc,
