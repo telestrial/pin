@@ -180,6 +180,8 @@ pub struct EngagementOutcome {
     pub owed_left: usize,
     /// Whether this report is from taking knocks rather than from a pass.
     pub knocks_taken: bool,
+    /// Moved knocks from somebody this identity follows, queued to be read now.
+    pub moved: usize,
     /// Channels whose floor was checked: those whose subjects folded, and every owned one on
     /// a crawling pass. What a pass read to decide whether to upload, where `published` is
     /// what it uploaded.
@@ -816,6 +818,31 @@ async fn queue_leads<N: crate::net::Network>(
         crate::discover::NAMED_BY_A_READ,
     )
     .await;
+}
+
+/// Whether a knock says its sender's directory moved.
+pub(crate) fn is_moved_knock(value: &serde_json::Value) -> bool {
+    value.get("moved").is_some()
+}
+
+/// Queue, at `Hinted`, whoever a moved knock names — only somebody this identity follows.
+/// A knock about anybody else is dropped, so a stranger cannot spend this identity's reads;
+/// the worst a forged one does is re-read somebody followed, once. Returns how many.
+fn take_moved(
+    settings: &SettingsView,
+    own_did: &str,
+    knocks: &[serde_json::Value],
+    asks: &crate::Asks,
+) -> usize {
+    let followed = graph_actors(settings);
+    let mut queued = 0;
+    for did in knocks.iter().filter_map(|k| k["moved"].as_str()) {
+        if did != own_did && followed.contains(did) {
+            asks.resolve(did, crate::Priority::Hinted);
+            queued += 1;
+        }
+    }
+    queued
 }
 
 pub(crate) fn graph_actors(settings: &SettingsView) -> BTreeSet<String> {
@@ -1762,6 +1789,8 @@ pub async fn take_knocks<N: crate::net::Network>(
     let (mention_knocks, knocks): (Vec<_>, Vec<_>) = knocks
         .into_iter()
         .partition(crate::mentions::is_mention_knock);
+    let (moved_knocks, knocks): (Vec<_>, Vec<_>) = knocks.into_iter().partition(is_moved_knock);
+    outcome.moved = take_moved(&settings, own_did, &moved_knocks, &ctx.asks);
     let (comment_knocks, knocks): (Vec<_>, Vec<_>) =
         knocks.into_iter().partition(crate::comments::is_comment);
     outcome.requests += crate::access::take_requests(
@@ -3122,6 +3151,22 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_moved_knock_queues_only_somebody_followed() {
+        let settings: SettingsView =
+            serde_json::from_value(serde_json::json!({ "handleFollows": ["did:dht:followed"] }))
+                .unwrap();
+        let asks = crate::Asks::default();
+        let knocks = [
+            crate::deliver::moved_knock("did:dht:followed"),
+            crate::deliver::moved_knock("did:dht:stranger"),
+            crate::deliver::moved_knock("did:dht:me"),
+            serde_json::json!({ "moved": 7 }),
+        ];
+        assert_eq!(take_moved(&settings, "did:dht:me", &knocks, &asks), 1);
+        assert_eq!(asks.queue().ready(), ["did:dht:followed"]);
+    }
+
     /// One holder at a time: a second fold waits until the first lets go.
     #[tokio::test]
     async fn the_fold_lock_admits_one_holder_at_a_time() {

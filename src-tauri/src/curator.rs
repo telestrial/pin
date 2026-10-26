@@ -1739,6 +1739,7 @@ pub async fn curator_start_engagement(
                         || o.requests > 0
                         || o.denials > 0
                         || o.members_left > 0
+                        || o.moved > 0
                         || comments > 0
                         || comment_withdrawals > 0
                         || !o.problems.is_empty()
@@ -1747,14 +1748,14 @@ pub async fn curator_start_engagement(
                         // separately, and which one did the work is half of reading the line.
                         let what = if o.knocks_taken { "knocks" } else { "engagement" };
                         log::info!(
-                            "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} floors {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
+                            "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} floors {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} moved {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
                             o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.owed,
                             o.owed_left, o.floors, o.tallies,
                             o.cleared, o.rejected, o.not_ours, o.published,
                             o.publish_failed, o.members_published, o.members_failed,
                             o.invitations, o.requests, o.denials, o.members_left, held_back,
                             o.knocked, o.knocks_rejected,
-                            o.knocks_not_ours, o.stale_knocks, o.knocks_refused,
+                            o.knocks_not_ours, o.stale_knocks, o.knocks_refused, o.moved,
                             o.retractions_applied,
                             o.retractions_rejected, o.retractions_not_ours,
                             o.retractions_ignored, comment_section,
