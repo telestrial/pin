@@ -373,6 +373,17 @@ async fn servable(ctx: &ServeContext, key: &str) -> Option<Servable> {
                 });
             }
         }
+        // The member tree's pointer, to members only on every tier: it is what a member
+        // climbs to the channel's key by, and nobody else has any use for it. Served as the
+        // packet alone — the bands are not held here — which is the part a member was
+        // otherwise waiting on the DHT for.
+        if found.is_none() && pin_channel::members_locator_key(&k).as_deref() == Ok(key) {
+            found = Some(Servable {
+                rkey: pin_derive::published_members_rkey(&owned.channel_id),
+                url_in: pin_channel::members_url_in,
+                members_of: Some(owned.channel_id.clone()),
+            });
+        }
     }
     found
 }
@@ -596,6 +607,38 @@ mod tests {
             .expect("served to the member");
         assert!(served.with_object, "a member is handed the object too");
         assert_eq!(answer(&ctx, &key, &node(2)).await, Err("not a member"));
+    }
+
+    #[tokio::test]
+    async fn a_member_tree_pointer_is_served_to_a_standing_member_alone() {
+        let (_bob, ctx, keys) = owner(24).await;
+        // A public channel, so only the member rule can be what refuses the stranger.
+        let k = &keys[0];
+        let seed = pin_derive::members_locator_seed(k);
+        let packet =
+            pin_pkarr::build_packet(&seed, &pin_channel::members_records("sia://top")).unwrap();
+        pin_pkarr::remember_published(&packet);
+        let key = pin_pkarr::public_key_from_seed(&seed).unwrap();
+        current(
+            &ctx,
+            &pin_derive::published_members_rkey(&pin_crypto::channel_id(k)),
+            "sia://top",
+        )
+        .await;
+        seat(&ctx, k, "seat-1", "did:dht:member", false).await;
+        reached_at(&ctx, "did:dht:member", &node(3)).await;
+
+        let served = answer(&ctx, &key, &node(3))
+            .await
+            .expect("served to the member");
+        assert!(!served.with_object, "the packet alone");
+        let reply = pin_rpc::decode_pointer_reply(&served.bytes).unwrap();
+        let (records, _) = pin_pkarr::verify_relay_payload(&key, &reply.packet).unwrap();
+        assert_eq!(
+            pin_channel::members_url_in(&records).as_deref(),
+            Some("sia://top")
+        );
+        assert_eq!(answer(&ctx, &key, STRANGER).await, Err("not a member"));
     }
 
     #[tokio::test]
