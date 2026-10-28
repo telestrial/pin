@@ -2764,7 +2764,7 @@ pub async fn publish_channel_conversations<N: crate::net::Network>(
     // Keep-2, as the manifest and the tallies do: a pointer takes seconds to propagate, so
     // the generation just superseded may still be what a reader mid-resolve is holding.
     if let Some(old) = reclaimable(previous.as_ref(), &published.object_id) {
-        let _ = ctx.sia.delete_object(&old).await;
+        crate::reclaim(&ctx.sia, vec![old], "conversations").await;
     }
     Ok(true)
 }
@@ -2855,7 +2855,7 @@ pub async fn publish_channel_tallies<N: crate::net::Network>(
     .await;
 
     if let Some(stale) = reclaimable(previous.as_ref(), &published.object_id) {
-        let _ = ctx.sia.delete_object(&stale).await;
+        crate::reclaim(&ctx.sia, vec![stale], "tallies").await;
     }
     Ok(true)
 }

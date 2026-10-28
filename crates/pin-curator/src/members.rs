@@ -300,8 +300,8 @@ pub trait MembersSink {
         objects: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Vec<(String, String)>, String>>;
 
-    /// Give back one object.
-    fn delete(&self, object_id: &str) -> impl Future<Output = Result<(), String>>;
+    /// Give objects back, releasing the slabs they leave empty.
+    fn reclaim(&self, object_ids: Vec<String>) -> impl Future<Output = ()>;
 
     /// Point the channel's `_m` key at its top band.
     fn point(
@@ -329,8 +329,8 @@ impl MembersSink for LiveMembersSink {
         Ok(uploaded.into_iter().map(|u| (u.id, u.item_url)).collect())
     }
 
-    async fn delete(&self, object_id: &str) -> Result<(), String> {
-        self.sia.delete_object(object_id).await
+    async fn reclaim(&self, object_ids: Vec<String>) {
+        crate::reclaim(&self.sia, object_ids, "members").await;
     }
 
     async fn point(&self, channel_key: &[u8; 32], top_url: &str) -> Result<(), String> {
@@ -468,8 +468,8 @@ pub async fn publish_members<S: MembersSink>(
         .await;
         outcome.repointed = true;
     }
-    for object_id in stale {
-        let _ = sink.delete(&object_id).await;
+    if !stale.is_empty() {
+        sink.reclaim(stale).await;
     }
     Ok(outcome)
 }
@@ -575,6 +575,7 @@ mod tests {
         by_url: std::cell::RefCell<HashMap<String, String>>,
         uploads: std::cell::Cell<usize>,
         deleted: std::cell::RefCell<Vec<String>>,
+        reclaims: std::cell::Cell<usize>,
         pointed: std::cell::RefCell<Option<String>>,
         /// Fail the upload call with this number, counting from 1.
         fail_upload: std::cell::Cell<Option<usize>>,
@@ -602,9 +603,9 @@ mod tests {
                 .collect())
         }
 
-        async fn delete(&self, object_id: &str) -> Result<(), String> {
-            self.deleted.borrow_mut().push(object_id.to_string());
-            Ok(())
+        async fn reclaim(&self, object_ids: Vec<String>) {
+            self.reclaims.set(self.reclaims.get() + 1);
+            self.deleted.borrow_mut().extend(object_ids);
         }
 
         async fn point(&self, _channel_key: &[u8; 32], top_url: &str) -> Result<(), String> {
@@ -783,6 +784,8 @@ mod tests {
             publish(&me, &sink).await.unwrap();
         }
         assert_eq!(*sink.deleted.borrow(), ["obj1"]);
+        // One reclaim, from the one pass that had something to give back.
+        assert_eq!(sink.reclaims.get(), 1);
     }
 
     #[tokio::test]

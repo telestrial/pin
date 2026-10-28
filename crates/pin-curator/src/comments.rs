@@ -555,11 +555,11 @@ async fn reclaim_withdrawn(
     live: &[String],
 ) -> usize {
     let live: BTreeSet<&str> = live.iter().map(String::as_str).collect();
-    let mut reclaimed = 0;
 
     // The body object, one per comment, minted by this loop.
+    let mut bodies: Vec<(String, String)> = Vec::new();
     for rkey in dead_marks(doc, author_id, pin_derive::COMMENT_OBJECT_COLLECTION, &live).await {
-        let Some(mark) = read_mark_as::<BodyObject>(
+        if let Some(mark) = read_mark_as::<BodyObject>(
             doc,
             blobs,
             author_id,
@@ -567,16 +567,8 @@ async fn reclaim_withdrawn(
             &rkey,
         )
         .await
-        else {
-            continue;
-        };
-        // The mark goes only once the object has, or a failed delete would be forgotten and
-        // the object left with nothing that knows about it.
-        if sia.delete_object(&mark.id).await.is_ok() {
-            let _ =
-                crate::delete_record(doc, author_id, pin_derive::COMMENT_OBJECT_COLLECTION, &rkey)
-                    .await;
-            reclaimed += 1;
+        {
+            bodies.push((rkey, mark.id));
         }
     }
 
@@ -584,8 +576,9 @@ async fn reclaim_withdrawn(
     // where the comment is withdrawn, so the one pass that holds the credentials does all of
     // this identity's byte deletes — and so a comment withdrawn on a device that cannot
     // reach Sia still gives its bytes back.
+    let mut files: Vec<(String, Vec<String>)> = Vec::new();
     for rkey in dead_marks(doc, author_id, pin_derive::COMMENT_FILES_COLLECTION, &live).await {
-        let Some(mark) = read_mark_as::<CommentFiles>(
+        if let Some(mark) = read_mark_as::<CommentFiles>(
             doc,
             blobs,
             author_id,
@@ -593,20 +586,35 @@ async fn reclaim_withdrawn(
             &rkey,
         )
         .await
-        else {
-            continue;
-        };
-        let mut left = Vec::new();
-        for id in &mark.ids {
-            if sia.delete_object(id).await.is_ok() {
-                reclaimed += 1;
-            } else {
-                left.push(id.clone());
-            }
+        {
+            files.push((rkey, mark.ids));
         }
+    }
+
+    // One reclaim for the pass, so one prune.
+    let ids = bodies
+        .iter()
+        .map(|(_, id)| id)
+        .chain(files.iter().flat_map(|(_, ids)| ids))
+        .cloned()
+        .collect();
+    let out = crate::reclaim(sia, ids, "comments").await;
+    let failed: BTreeSet<String> = out.failed.into_iter().map(|(id, _)| id).collect();
+
+    // A mark goes only once its objects have, or a failed delete would be forgotten and the
+    // object left with nothing that knows about it.
+    for (rkey, id) in &bodies {
+        if !failed.contains(id) {
+            let _ =
+                crate::delete_record(doc, author_id, pin_derive::COMMENT_OBJECT_COLLECTION, rkey)
+                    .await;
+        }
+    }
+    for (rkey, ids) in files {
         // What could not be deleted stays NAMED. Dropping the whole mark on a partial
         // failure would leave objects nothing knows about, which is the one outcome this
         // record exists to prevent.
+        let left: Vec<String> = ids.into_iter().filter(|id| failed.contains(id)).collect();
         if left.is_empty() {
             let _ =
                 crate::delete_record(doc, author_id, pin_derive::COMMENT_FILES_COLLECTION, &rkey)
@@ -622,7 +630,7 @@ async fn reclaim_withdrawn(
             .await;
         }
     }
-    reclaimed
+    out.deleted
 }
 
 /// The rkeys in one collection whose comment is no longer held.

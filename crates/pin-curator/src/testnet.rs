@@ -3183,9 +3183,7 @@ mod visibility {
             unreachable!("nothing is uploaded when a pointer is seen through")
         }
 
-        async fn delete(&self, _: &str) -> Result<(), String> {
-            Ok(())
-        }
+        async fn reclaim(&self, _: Vec<String>) {}
 
         async fn point(&self, channel_key: &[u8; 32], top_url: &str) -> Result<(), String> {
             self.signed.set(self.signed.get() + 1);

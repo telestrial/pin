@@ -504,9 +504,7 @@ mod tests {
                 .collect())
         }
 
-        async fn delete(&self, _object_id: &str) -> Result<(), String> {
-            Ok(())
-        }
+        async fn reclaim(&self, _object_ids: Vec<String>) {}
 
         async fn point(&self, channel_key: &[u8; 32], top_url: &str) -> Result<(), String> {
             self.world.put_packet(

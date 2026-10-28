@@ -114,14 +114,7 @@ pub async fn commit_own_manifest(
     if let Some(old) = reclaim {
         // Best-effort: the commit is done, and an object left behind is waste rather than
         // breakage.
-        match ctx.sia.delete_object(&old).await {
-            Ok(()) => {
-                if let Err(e) = ctx.sia.prune_slabs().await {
-                    log::warn!("curator manifest: {channel_id}: prune after reclaim: {e}");
-                }
-            }
-            Err(e) => log::warn!("curator manifest: {channel_id}: reclaim {old}: {e}"),
-        }
+        crate::reclaim(&ctx.sia, vec![old], &format!("manifest: {channel_id}")).await;
     }
     Ok(published)
 }

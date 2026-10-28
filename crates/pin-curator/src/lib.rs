@@ -1209,6 +1209,23 @@ pub(crate) async fn write_record(
         .map_err(|e| format!("put {collection}/{rkey}: {e}"))
 }
 
+/// Give objects back to Sia: delete each and prune once (`pin_sia::Session::reclaim`),
+/// logging under `what` any delete that failed and a prune that did.
+pub(crate) async fn reclaim(
+    sia: &pin_sia::Session,
+    ids: Vec<String>,
+    what: &str,
+) -> pin_sia::Reclaimed {
+    let out = sia.reclaim(ids).await;
+    for (id, e) in &out.failed {
+        log::warn!("curator {what}: reclaim {id}: {e}");
+    }
+    if let Err(e) = &out.pruned {
+        log::warn!("curator {what}: prune after reclaim: {e}");
+    }
+    out
+}
+
 /// Remove a record from this identity's doc.
 pub(crate) async fn delete_record(
     doc: &Doc,

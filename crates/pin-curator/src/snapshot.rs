@@ -168,7 +168,10 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
     let mut pruned = false;
     if let Some(old) = previous.as_ref().map(|p| p.id.as_str()) {
         if !old.is_empty() && old != uploaded.id {
-            pruned = ctx.sia.delete_object(old).await.is_ok();
+            pruned = crate::reclaim(&ctx.sia, vec![old.to_string()], "snapshot")
+                .await
+                .deleted
+                > 0;
         }
     }
 

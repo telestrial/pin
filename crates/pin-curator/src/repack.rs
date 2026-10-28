@@ -340,12 +340,15 @@ pub async fn repack_once(
     // Only now that every reference points at the new bytes. Best-effort per object:
     // a failed delete leaves a reclaimable orphan, where failing the pass here would
     // leave the rewrites half-applied.
-    for m in &moves {
-        let _ = ctx.sia.delete_object(&m.old_object_id).await;
-    }
-    // Without this the emptied slabs stay allocated and the pass is a net LOSS — one
-    // new slab and none released.
-    ctx.sia.prune_slabs().await?;
+    // The prune is not best-effort: without it the emptied slabs stay allocated and the
+    // pass is a net LOSS — one new slab and none released.
+    crate::reclaim(
+        &ctx.sia,
+        moves.iter().map(|m| m.old_object_id.clone()).collect(),
+        "repack",
+    )
+    .await
+    .pruned?;
 
     Ok(Some(RepackOutcome {
         reclaimed_slabs: batch.len(),

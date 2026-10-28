@@ -1223,9 +1223,15 @@ pub async fn publish_identity_once(
     // a stale directory can follow its pointer to an object already given up — that
     // degrades to an empty conversation rather than to the hard failure this window used
     // to cause on the directory itself.
-    for old in [to_reclaim, comments.superseded].into_iter().flatten() {
-        let _ = ctx.sia.delete_object(&old).await;
-    }
+    crate::reclaim(
+        &ctx.sia,
+        [to_reclaim, comments.superseded]
+            .into_iter()
+            .flatten()
+            .collect(),
+        "identity",
+    )
+    .await;
     Ok(outcome)
 }
 
