@@ -167,6 +167,17 @@ pub fn slab_key_string(slab: &Slab) -> String {
         .collect()
 }
 
+/// What `Session::reclaim` did.
+#[derive(Debug)]
+pub struct Reclaimed {
+    /// How many of the objects were deleted.
+    pub deleted: usize,
+    /// Each object whose delete failed, with why.
+    pub failed: Vec<(String, String)>,
+    /// The prune's result; `Ok` with no prune run when nothing was deleted.
+    pub pruned: Result<(), String>,
+}
+
 /// A pinned object reduced to the plain data its consumers actually read.
 ///
 /// `slabs` reuses the SDK's own `Slab`, whose serde already produces byte-for-byte
@@ -675,6 +686,26 @@ impl Session {
     pub async fn prune_slabs(&self) -> Result<(), String> {
         let sdk = self.sdk().await?;
         drive(async move { sdk.prune_slabs().await.map_err(|e| format!("prune: {e}")) }).await
+    }
+
+    /// Give objects back: delete each, then prune once if any delete landed. A delete
+    /// alone frees no slab, so this is the one call for reclaiming bytes.
+    pub async fn reclaim(&self, ids: Vec<String>) -> Reclaimed {
+        let mut out = Reclaimed {
+            deleted: 0,
+            failed: Vec::new(),
+            pruned: Ok(()),
+        };
+        for id in ids {
+            match self.delete_object(&id).await {
+                Ok(()) => out.deleted += 1,
+                Err(e) => out.failed.push((id, e)),
+            }
+        }
+        if out.deleted > 0 {
+            out.pruned = self.prune_slabs().await;
+        }
+        out
     }
 
     // -- accounting ------------------------------------------------------------
