@@ -249,6 +249,15 @@ pub fn encrypt(key: &[u8; KEY_BYTES], plaintext: &[u8]) -> Result<String, String
     Ok(B64.encode(blob))
 }
 
+/// How many bytes `encrypt` returns for a plaintext of `plaintext_len` bytes: the
+/// version byte, nonce and tag added, then base64 with padding.
+///
+/// For a caller sizing what it uploads before sealing it — the snapshot fills a slab
+/// against this, so a disagreement with `encrypt` would overfill one or waste it.
+pub fn encrypted_len(plaintext_len: usize) -> usize {
+    (1 + NONCE_BYTES + plaintext_len + TAG_BYTES).div_ceil(3) * 4
+}
+
 /// Open a base64 blob produced by `encrypt` — or by the Web Crypto implementation
 /// that came before it, which is the case that matters.
 pub fn decrypt(key: &[u8; KEY_BYTES], blob_b64: &str) -> Result<Vec<u8>, String> {
@@ -710,6 +719,18 @@ mod tests {
         let blob = "Abj2IwQ7srFqotlJUolZt1TrcZThtYrqm+6kJIA=";
         assert_eq!(decrypt(&vector_key(), blob).unwrap(), Vec::<u8>::new());
         assert_eq!(B64.decode(blob).unwrap().len(), 1 + NONCE_BYTES + TAG_BYTES);
+    }
+
+    #[test]
+    fn encrypted_len_is_what_encrypt_returns() {
+        let key = [3u8; KEY_BYTES];
+        for n in [0usize, 1, 2, 3, 4, 100, 4097] {
+            assert_eq!(
+                encrypt(&key, &vec![7u8; n]).unwrap().len(),
+                encrypted_len(n),
+                "{n}"
+            );
+        }
     }
 
     #[test]
