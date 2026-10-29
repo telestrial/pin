@@ -707,7 +707,7 @@ pub(crate) async fn write_published(
     author_id: AuthorId,
     published_key: &[u8; 32],
     rkey: &str,
-    state: &PublishedState,
+    state: &impl serde::Serialize,
 ) {
     let Ok(json) = serde_json::to_vec(state) else {
         return;
@@ -747,6 +747,19 @@ pub(crate) async fn read_published(
     published_key: &[u8; 32],
     rkey: &str,
 ) -> Option<PublishedState> {
+    read_published_as(doc, blobs, author_id, published_key, rkey).await
+}
+
+/// `read_published` for a record that carries more than `PublishedState` does — the
+/// snapshot's, which adds its chunk table. Same record, same seal; the other readers
+/// ignore the fields they do not know.
+pub(crate) async fn read_published_as<T: serde::de::DeserializeOwned>(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    published_key: &[u8; 32],
+    rkey: &str,
+) -> Option<T> {
     let raw = read_record(
         doc,
         blobs,
