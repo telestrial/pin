@@ -60,6 +60,9 @@ import {
 // and moves the durable pointer onto it. `engagement` folds held records into published
 // tallies. The other seven read, or write records that stand on their own, and start as
 // soon as the engine is up.
+//
+// `identity` and `engagement` start once CORE is back (the snapshot's first object);
+// `snapshot` waits for the index chunks too, since what it publishes is the whole doc.
 
 // Settled rather than all, so one loop failing to start doesn't take the rest with it.
 // But a rejection here is a loop that will not run for this whole session, and swallowing
@@ -80,6 +83,9 @@ export function useCuratorLoops() {
   // See `useDocRestore`. Desktop reports ready having read nothing; a tab reports it once
   // the snapshot is back, or once the locator has said there is none to put back.
   const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
+  // The rest of the snapshot, the index chunks. Only the snapshot loop waits on it: a
+  // mirror taken before they are back would publish a doc missing them.
+  const indexRestored = useCuratorStore((s) => s.indexRestore === 'ready')
 
   useEffect(() => {
     if (!client || !appKeyHex) return
@@ -114,7 +120,6 @@ export function useCuratorLoops() {
       const namespaceId = await openDocs(appKeyHex)
       if (cancelled) return
       await startAll([
-        ['snapshot', startSnapshotLoop(appKeyHex)],
         ['identity', startIdentityLoop(appKeyHex, namespaceId)],
         ['engagement', startEngagementLoop(appKeyHex)],
       ])
@@ -124,4 +129,19 @@ export function useCuratorLoops() {
       cancelled = true
     }
   }, [client, appKeyHex, docRestored])
+
+  useEffect(() => {
+    if (!client || !appKeyHex || !indexRestored) return
+    let cancelled = false
+
+    void (async () => {
+      await openDocs(appKeyHex)
+      if (cancelled) return
+      await startAll([['snapshot', startSnapshotLoop(appKeyHex)]])
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [client, appKeyHex, indexRestored])
 }

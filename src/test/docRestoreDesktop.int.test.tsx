@@ -16,13 +16,19 @@ import { renderHook } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { hydrated, settled, docState, tauri } = vi.hoisted(() => ({
+const { hydrated, settled, docState, tauri, outcome } = vi.hoisted(() => ({
   hydrated: [] as string[],
   settled: [] as string[],
   // What the durable doc holds when the restore runs. `undefined` stands for the empty
   // store a fresh install opens.
   docState: { settings: undefined as Uint8Array | undefined },
   tauri: { value: false },
+  // What the restore reports. `core` stands for the first object having been put back.
+  outcome: {
+    value: { kind: 'restored', records: 3 } as
+      | { kind: 'restored'; records: number }
+      | { kind: 'unknown'; error: string; core: boolean },
+  },
 }))
 
 vi.mock('../lib/docs', () => ({
@@ -34,9 +40,15 @@ vi.mock('../lib/docs', () => ({
 }))
 
 vi.mock('../lib/docsMirror', () => ({
-  hydrateFromSia: async () => {
+  hydrateFromSia: async (
+    _client: unknown,
+    _key: unknown,
+    onCore?: () => void,
+  ) => {
     hydrated.push('read')
-    return { kind: 'restored' as const, records: 3 }
+    const o = outcome.value
+    if (o.kind === 'restored' || o.core) onCore?.()
+    return o
   },
 }))
 
@@ -71,6 +83,7 @@ describe('integration: the doc restore across platforms', () => {
     settled.length = 0
     docState.settings = undefined
     tauri.value = false
+    outcome.value = { kind: 'restored', records: 3 }
     const account = createFakeApp().createAccount({
       did: 'did:plc:alice',
       handle: 'alice.test',
@@ -79,7 +92,9 @@ describe('integration: the doc restore across platforms', () => {
       client: account.client,
       storedKeyHex: 'a1'.repeat(32),
     })
-    useCuratorStore.getState().set({ docRestore: 'pending' })
+    useCuratorStore
+      .getState()
+      .set({ docRestore: 'pending', indexRestore: 'pending' })
   })
 
   afterEach(() => {
@@ -98,6 +113,30 @@ describe('integration: the doc restore across platforms', () => {
 
     expect(hydrated).toEqual(['read'])
     expect(useCuratorStore.getState().docRestore).toBe('ready')
+    expect(useCuratorStore.getState().indexRestore).toBe('ready')
+  })
+
+  it('reports core back and the index unread when a chunk will not read', async () => {
+    // The first object holds all of core, so the loops that wait on core may start; the
+    // snapshot loop waits on the index too, since mirroring now would publish a doc
+    // missing the chunk that would not read.
+    outcome.value = { kind: 'unknown', error: 'chunk down', core: true }
+
+    renderHook(() => useDocRestore())
+    await settle()
+
+    expect(useCuratorStore.getState().docRestore).toBe('ready')
+    expect(useCuratorStore.getState().indexRestore).toBe('unknown')
+  })
+
+  it('reports both unread when the first object will not read', async () => {
+    outcome.value = { kind: 'unknown', error: 'host down', core: false }
+
+    renderHook(() => useDocRestore())
+    await settle()
+
+    expect(useCuratorStore.getState().docRestore).toBe('unknown')
+    expect(useCuratorStore.getState().indexRestore).toBe('unknown')
   })
 
   it('leaves the snapshot alone on desktop when the doc is already populated', async () => {
@@ -112,6 +151,7 @@ describe('integration: the doc restore across platforms', () => {
 
     expect(hydrated).toEqual([])
     expect(useCuratorStore.getState().docRestore).toBe('ready')
+    expect(useCuratorStore.getState().indexRestore).toBe('ready')
   })
 
   it('settles the withdrawal ledger on the desktop path that reads nothing', async () => {

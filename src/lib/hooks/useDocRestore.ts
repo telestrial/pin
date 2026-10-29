@@ -38,6 +38,11 @@ import { settleWithdrawals } from '../withdrawn'
 //
 // The restore is the recovery half. `docRestore` is the guard half — see
 // `useCuratorLoops`, which holds the publishing loops until this settles.
+//
+// TWO STEPS, because the snapshot is (see `snapshot.rs`): the first object holds all of
+// core and `docRestore` turns ready as soon as it is back; the index chunks after it set
+// `indexRestore`. A chunk that will not read retries like an unreadable snapshot does,
+// with core already back, so only the snapshot loop is still held.
 
 // Retry spacing for a snapshot that exists and would not read. Backs off to a minute so
 // a long outage is not a poll, and never stops: the alternative to eventually reading is
@@ -55,6 +60,17 @@ export function useDocRestore() {
     let attempt = 0
     let timer: ReturnType<typeof setTimeout> | null = null
 
+    // Core put back on an earlier attempt stays put back: a later attempt failing on a
+    // chunk, or failing outright, says nothing about records already in the doc.
+    const notRead = (error: string, core: boolean) => {
+      const store = useCuratorStore.getState()
+      store.set({
+        docRestore: core || store.docRestore === 'ready' ? 'ready' : 'unknown',
+        indexRestore: 'unknown',
+        lastError: error,
+      })
+    }
+
     const attemptRestore = async () => {
       if (cancelled) return
       try {
@@ -65,7 +81,9 @@ export function useDocRestore() {
         // loop is fingerprinting. The settings record is what says it was populated.
         if (inTauri() && (await getRecord('settings', 'self'))) {
           if (cancelled) return
-          useCuratorStore.getState().set({ docRestore: 'ready' })
+          useCuratorStore
+            .getState()
+            .set({ docRestore: 'ready', indexRestore: 'ready' })
           // Nothing read the snapshot, so nothing here forgot a withdrawal the snapshot
           // has caught up with. That is this pass's job instead. See `settleWithdrawals`.
           void settleWithdrawals()
@@ -74,23 +92,25 @@ export function useDocRestore() {
         const outcome = await hydrateFromSia(
           client,
           Uint8Array.fromHex(storedKeyHex),
+          () => {
+            if (!cancelled)
+              useCuratorStore.getState().set({ docRestore: 'ready' })
+          },
         )
         if (cancelled) return
         // An identity that has published no snapshot has nothing to put back, which is
         // as restored as it can be — a brand-new account, and the state every account
         // starts in.
         if (outcome.kind !== 'unknown') {
-          useCuratorStore.getState().set({ docRestore: 'ready' })
+          useCuratorStore
+            .getState()
+            .set({ docRestore: 'ready', indexRestore: 'ready' })
           return
         }
-        useCuratorStore
-          .getState()
-          .set({ docRestore: 'unknown', lastError: outcome.error })
+        notRead(outcome.error, outcome.core)
       } catch (e) {
         if (cancelled) return
-        useCuratorStore
-          .getState()
-          .set({ docRestore: 'unknown', lastError: String(e) })
+        notRead(String(e), false)
       }
       const wait = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]
       attempt += 1

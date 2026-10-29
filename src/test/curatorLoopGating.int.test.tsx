@@ -65,7 +65,9 @@ describe('integration: curator loop gating on the doc restore', () => {
       client: account.client,
       storedKeyHex: 'a1'.repeat(32),
     })
-    useCuratorStore.getState().set({ docRestore: 'pending' })
+    useCuratorStore
+      .getState()
+      .set({ docRestore: 'pending', indexRestore: 'pending' })
   })
 
   afterEach(() => {
@@ -92,7 +94,9 @@ describe('integration: curator loop gating on the doc restore', () => {
     await settle()
 
     await act(async () => {
-      useCuratorStore.getState().set({ docRestore: 'ready' })
+      useCuratorStore
+        .getState()
+        .set({ docRestore: 'ready', indexRestore: 'ready' })
     })
     await settle()
 
@@ -101,6 +105,34 @@ describe('integration: curator loop gating on the doc restore', () => {
     // copy of a publishing loop is two instances of one cadence.
     expect(started.filter((n) => n === 'keep-alive').length).toBe(1)
     expect(started.length).toBe(10)
+    unmount()
+  })
+
+  it('starts identity and engagement on core, and holds the snapshot for the index', async () => {
+    // The first object holds all of core, so the two loops that publish from it may
+    // start; the snapshot mirrors the whole doc, so it waits for the index chunks too —
+    // mirroring before they are back would publish a doc missing them.
+    const { unmount } = renderHook(() => useCuratorLoops())
+    await settle()
+
+    await act(async () => {
+      useCuratorStore
+        .getState()
+        .set({ docRestore: 'ready', indexRestore: 'unknown' })
+    })
+    await settle()
+
+    expect(started).toContain('identity')
+    expect(started).toContain('engagement')
+    expect(started).not.toContain('snapshot')
+
+    await act(async () => {
+      useCuratorStore.getState().set({ indexRestore: 'ready' })
+    })
+    await settle()
+
+    expect(started).toContain('snapshot')
+    expect(started.filter((n) => n === 'identity').length).toBe(1)
     unmount()
   })
 

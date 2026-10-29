@@ -413,8 +413,8 @@ if (import.meta.env.DEV || inTauri()) {
     const { useCuratorStore } = await import('./stores/curator')
     const cs = useCuratorStore.getState()
     out.push(
-      `docRestore: ${cs.docRestore}${
-        cs.docRestore === 'unknown'
+      `docRestore: ${cs.docRestore}, indexRestore: ${cs.indexRestore}${
+        cs.docRestore === 'unknown' || cs.indexRestore === 'unknown'
           ? ` — ${cs.lastError ?? '(no error recorded)'}`
           : ''
       }`,

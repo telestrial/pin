@@ -34,6 +34,11 @@ type CuratorState = {
   // not be reached, which retries; 'ready' covers both a restored doc and an identity
   // that has published no snapshot at all.
   docRestore: 'pending' | 'ready' | 'unknown'
+  // Whether the REST of the snapshot is back too: the index chunks beyond the first
+  // object. Core arrives with the first object and is what `docRestore` reports; the
+  // snapshot loop waits on this one as well, because a mirror taken before the chunks are
+  // back would publish a doc missing them over the copy that has them.
+  indexRestore: 'pending' | 'ready' | 'unknown'
   set: (p: Partial<Omit<CuratorState, 'set' | 'reset'>>) => void
   reset: () => void
 }
@@ -47,6 +52,7 @@ const INITIAL = {
   mirrorError: null,
   lastError: null,
   docRestore: 'pending' as const,
+  indexRestore: 'pending' as const,
 }
 
 export const useCuratorStore = create<CuratorState>()((set) => ({
