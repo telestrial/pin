@@ -807,6 +807,8 @@ pub async fn start_snapshot_loop(
                     Ok(o) => serde_json::json!({
                         "unchanged": o.unchanged,
                         "records": o.records,
+                        "chunks": o.chunks,
+                        "chunksUploaded": o.chunks_uploaded,
                         "url": o.url,
                         "published": o.published,
                         "pruned": o.pruned,

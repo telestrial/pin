@@ -66,7 +66,10 @@ describe('integration: settings recovery via pkarr locator', () => {
       },
     ]
     const snapKey = await deriveSnapshotKey(appKey)
-    const ciphertext = await encryptForChannel(snapKey, JSON.stringify(entries))
+    const ciphertext = await encryptForChannel(
+      snapKey,
+      JSON.stringify({ entries, chunks: [] }),
+    )
     const uploaded = await client.uploadItem(
       new TextEncoder().encode(ciphertext),
     )

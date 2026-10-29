@@ -74,8 +74,27 @@ describe('integration: restoring the doc from the snapshot', () => {
     client = app.createAccount({ did: ALICE, handle: 'alice.test' }).client
   })
 
+  function entriesOf(records: { c: string; k: string }[]) {
+    return records.map((r) => ({
+      ...r,
+      v: b64(new TextEncoder().encode(`${r.c}/${r.k}`)),
+    }))
+  }
+
+  /** An index chunk as the snapshot loop uploads one: a bare [{c,k,v}] array under the
+   *  snapshot key, in an untagged object. Its URL goes in the first object. */
+  async function holdChunk(records: { c: string; k: string }[]) {
+    const ciphertext = await encryptForChannel(
+      await deriveSnapshotKey(appKey),
+      JSON.stringify(entriesOf(records)),
+    )
+    return (await client.uploadItem(new TextEncoder().encode(ciphertext)))
+      .itemURL
+  }
+
   /** Put a snapshot in this identity's scope, exactly as the snapshot loop leaves one:
-   *  a [{c,k,v}] array encrypted under the snapshot key, in a TAGGED object.
+   *  a first object `{entries, chunks}` encrypted under the snapshot key, in a TAGGED
+   *  object.
    *
    *  Tagged because that is what the Curator uploads, and an untagged object is what
    *  every other upload in the account produces — so a fake snapshot that skipped the
@@ -85,14 +104,11 @@ describe('integration: restoring the doc from the snapshot', () => {
   async function holdSnapshot(
     records: { c: string; k: string }[],
     at = new Date('2026-09-26T12:00:00Z'),
+    chunks: string[] = [],
   ) {
-    const entries = records.map((r) => ({
-      ...r,
-      v: b64(new TextEncoder().encode(`${r.c}/${r.k}`)),
-    }))
     const ciphertext = await encryptForChannel(
       await deriveSnapshotKey(appKey),
-      JSON.stringify(entries),
+      JSON.stringify({ entries: entriesOf(records), chunks }),
     )
     const id = world.putTagged(
       ALICE,
@@ -108,8 +124,9 @@ describe('integration: restoring the doc from the snapshot', () => {
   async function publishSnapshot(
     records: { c: string; k: string }[],
     at?: Date,
+    chunks?: string[],
   ) {
-    const object = await holdSnapshot(records, at)
+    const object = await holdSnapshot(records, at, chunks)
     await (await pkarrTransport()).publish(
       await deriveSettingsLocatorSeed(appKey),
       await chunkForTxt(SETTINGS_POINTER_PREFIX, object.url),
@@ -136,6 +153,66 @@ describe('integration: restoring the doc from the snapshot', () => {
       { c: 'settings', k: 'self' },
       { c: 'endorse', k: 'like:subject-one' },
     ])
+  })
+
+  it('restores the chunks the first object names, after core', async () => {
+    // Core arrives with the first object and is what the publishing loops wait for, so
+    // it is reported before any chunk is read; the chunks follow.
+    const chunk = await holdChunk([{ c: 'directory', k: 'did:dht:bob' }])
+    await publishSnapshot([{ c: 'settings', k: 'self' }], undefined, [chunk])
+    let atCore: number | null = null
+
+    const outcome = await hydrateFromSia(client, appKey, () => {
+      atCore = written.length
+    })
+
+    expect(outcome).toEqual({ kind: 'restored', records: 2 })
+    expect(atCore).toBe(1)
+    expect(written).toEqual([
+      { c: 'settings', k: 'self' },
+      { c: 'directory', k: 'did:dht:bob' },
+    ])
+  })
+
+  it('keeps core and answers unknown when a chunk will not read', async () => {
+    // Core is back, so `core` says so and the loops that wait on it may start; the
+    // snapshot loop is held on the index, which this read could not finish.
+    await publishSnapshot([{ c: 'settings', k: 'self' }], undefined, [
+      'sia://gone#encryption_key=ff',
+    ])
+    rememberWithdrawn('endorse', 'like:subject-one')
+
+    const outcome = await hydrateFromSia(client, appKey)
+
+    expect(outcome.kind).toBe('unknown')
+    expect(outcome.kind === 'unknown' && outcome.core).toBe(true)
+    expect(written).toEqual([{ c: 'settings', k: 'self' }])
+    // A snapshot only partly read says nothing about what it no longer carries.
+    expect(withdrawnAddresses()).toContain(
+      addressOf('endorse', 'like:subject-one'),
+    )
+  })
+
+  it('reads a snapshot in the shape before chunking as unknown', async () => {
+    // No backward compatibility: an old bare-array snapshot is not read. What matters is
+    // that it reads as unknown — never as a snapshot holding nothing, which would release
+    // the loops over an empty doc.
+    const ciphertext = await encryptForChannel(
+      await deriveSnapshotKey(appKey),
+      JSON.stringify(entriesOf([{ c: 'settings', k: 'self' }])),
+    )
+    world.putTagged(
+      ALICE,
+      new TextEncoder().encode(ciphertext),
+      snapshotTag('fp-old'),
+      new Date('2026-09-26T12:00:00Z'),
+    )
+
+    const outcome = await hydrateFromSia(client, appKey)
+
+    expect(outcome.kind).toBe('unknown')
+    expect(outcome.kind === 'unknown' && outcome.core).toBe(false)
+    expect(written).toEqual([])
   })
 
   it('leaves a record the doc already holds', async () => {

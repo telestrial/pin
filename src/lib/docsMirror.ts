@@ -53,6 +53,16 @@ async function pointerPrefix(): Promise<string> {
 
 // collection, rkey, value(base64). Short keys keep the snapshot JSON compact.
 type SnapshotEntry = { c: string; k: string; v: string }
+
+/** The object a pointer or the scope names, as `snapshot.rs` writes it: all of core and
+ *  the index that fit beside it in one slab, then the share URLs of the index chunks that
+ *  went out as objects of their own. Each chunk is a bare `SnapshotEntry[]` under the same
+ *  key. A first object of any other shape is unreadable, never empty. */
+type FirstObject = { entries: SnapshotEntry[]; chunks: string[] }
+
+/** How many index chunks a restore downloads at once. PROVISIONAL (2026-10-29): picked,
+ *  not measured — settle it once an index overflows into enough chunks to matter. */
+const CHUNK_READS = 8
 type Pointer = { id: string; url: string }
 
 function readPointer(): Pointer | null {
@@ -110,7 +120,7 @@ export function cacheSnapshotPointer(p: Pointer): void {
  *  into an answer, and anything that writes state derived from a snapshot has to refuse
  *  it — an inability to read must never become a write. */
 export type SnapshotRead =
-  | { kind: 'read'; entries: SnapshotEntry[] }
+  | { kind: 'read'; entries: SnapshotEntry[]; chunks: string[] }
   | { kind: 'none' }
   | { kind: 'unknown'; error: string }
 
@@ -281,10 +291,10 @@ async function downloadSnapshot(
   try {
     return {
       kind: 'read',
-      entries: await decryptSnapshot(
+      ...(await decryptFirstObject(
         appKeyBytes,
         await client.downloadItem(url),
-      ),
+      )),
     }
   } catch (e) {
     return { kind: 'unknown', error: `snapshot ${url}: ${String(e)}` }
@@ -300,10 +310,10 @@ async function downloadSnapshotByID(
   try {
     return {
       kind: 'read',
-      entries: await decryptSnapshot(
+      ...(await decryptFirstObject(
         appKeyBytes,
         await client.downloadObjectByID(objectID),
-      ),
+      )),
     }
   } catch (e) {
     return {
@@ -313,15 +323,67 @@ async function downloadSnapshotByID(
   }
 }
 
-/** A snapshot object's bytes as the records it carries. Shared by the two ways to name
- *  one, so a rung cannot arrive at its own idea of what a snapshot decrypts to. */
-async function decryptSnapshot(
+/** A snapshot object's bytes, decrypted and parsed. Shared by the first object and its
+ *  chunks, so neither arrives at its own idea of what a snapshot decrypts to. */
+async function decryptSnapshotJSON(
   appKeyBytes: Uint8Array,
   bytes: Uint8Array,
-): Promise<SnapshotEntry[]> {
+): Promise<unknown> {
   const key = await deriveSnapshotKey(appKeyBytes)
   const ciphertext = new TextDecoder().decode(bytes)
-  return JSON.parse(await decryptForChannel(key, ciphertext)) as SnapshotEntry[]
+  return JSON.parse(await decryptForChannel(key, ciphertext))
+}
+
+/** The first object's records and the chunks it names. Shared by the two ways to name
+ *  one. Throws on any other shape — including the bare array snapshots were before
+ *  chunking — so it reads as `unknown`, never as a snapshot holding nothing. */
+async function decryptFirstObject(
+  appKeyBytes: Uint8Array,
+  bytes: Uint8Array,
+): Promise<FirstObject> {
+  const parsed = (await decryptSnapshotJSON(
+    appKeyBytes,
+    bytes,
+  )) as Partial<FirstObject> | null
+  if (!Array.isArray(parsed?.entries) || !Array.isArray(parsed?.chunks)) {
+    throw new Error('not a snapshot first object')
+  }
+  return { entries: parsed.entries, chunks: parsed.chunks }
+}
+
+/** One index chunk's records. Throws when it cannot be read or is not a chunk. */
+async function readChunk(
+  client: SiaClient,
+  appKeyBytes: Uint8Array,
+  url: string,
+): Promise<SnapshotEntry[]> {
+  const parsed = await decryptSnapshotJSON(
+    appKeyBytes,
+    await client.downloadItem(url),
+  )
+  if (!Array.isArray(parsed)) throw new Error(`chunk ${url}: not a chunk`)
+  return parsed as SnapshotEntry[]
+}
+
+/** Every chunk the first object names, `CHUNK_READS` at a time, in order. Throws on the
+ *  first that will not read, since a restore that skipped one would report done over a
+ *  doc missing that slice of the index. */
+async function readChunks(
+  client: SiaClient,
+  appKeyBytes: Uint8Array,
+  urls: string[],
+): Promise<SnapshotEntry[][]> {
+  const out: SnapshotEntry[][] = []
+  for (let i = 0; i < urls.length; i += CHUNK_READS) {
+    out.push(
+      ...(await Promise.all(
+        urls
+          .slice(i, i + CHUNK_READS)
+          .map((url) => readChunk(client, appKeyBytes, url)),
+      )),
+    )
+  }
+  return out
 }
 
 /** What a hydration attempt did, carrying the same three answers `readSnapshot` gives.
@@ -331,7 +393,10 @@ async function decryptSnapshot(
 export type HydrateOutcome =
   | { kind: 'restored'; records: number }
   | { kind: 'none' }
-  | { kind: 'unknown'; error: string }
+  // `core` says whether the first object was put back before the read failed — core is
+  // back and only some of the index is missing, which releases the loops that wait on
+  // core and holds the one that waits on everything.
+  | { kind: 'unknown'; error: string; core: boolean }
 
 /** Re-hydrate the fresh doc from the latest Sia snapshot (into pin-core). Call
  *  after openDocs, before any reads.
@@ -349,9 +414,11 @@ export type HydrateOutcome =
 export async function hydrateFromSia(
   client: SiaClient,
   appKeyBytes: Uint8Array,
+  onCore?: () => void,
 ): Promise<HydrateOutcome> {
   const read = await readSnapshot(client, appKeyBytes)
-  if (read.kind !== 'read') return read
+  if (read.kind === 'unknown') return { ...read, core: false }
+  if (read.kind === 'none') return read
   // The doc's own key format, which is what `listAll` splits and `record_key` composes.
   const held = new Set(
     (await listAll()).map((k) => `${k.collection}/${k.rkey}`),
@@ -359,18 +426,32 @@ export async function hydrateFromSia(
   const withdrawn = withdrawnAddresses()
   const inSnapshot = new Set<string>()
   let records = 0
-  for (const e of read.entries) {
-    const address = addressOf(e.c, e.k)
-    inSnapshot.add(address)
-    // A record this identity took back. The snapshot predates the withdrawal, so putting
-    // it back would be the restore undoing a retraction — see `lib/withdrawn`.
-    if (withdrawn.has(address)) continue
-    if (held.has(address)) continue
-    await putRecord(e.c, e.k, b64decode(e.v))
-    records += 1
+  const putBack = async (entries: SnapshotEntry[]) => {
+    for (const e of entries) {
+      const address = addressOf(e.c, e.k)
+      inSnapshot.add(address)
+      // A record this identity took back. The snapshot predates the withdrawal, so putting
+      // it back would be the restore undoing a retraction — see `lib/withdrawn`.
+      if (withdrawn.has(address)) continue
+      if (held.has(address)) continue
+      await putRecord(e.c, e.k, b64decode(e.v))
+      records += 1
+    }
+  }
+
+  // The first object holds all of core, which is what the loops that publish current
+  // state wait for; the chunks hold only index, so those loops need not wait on them.
+  await putBack(read.entries)
+  onCore?.()
+  try {
+    for (const chunk of await readChunks(client, appKeyBytes, read.chunks)) {
+      await putBack(chunk)
+    }
+  } catch (e) {
+    return { kind: 'unknown', error: String(e), core: true }
   }
   // A withdrawal the snapshot has caught up with has nothing left to protect against,
-  // and this read is the one place that can say so.
+  // and this read is the one place that can say so — once all of it has been read.
   forgetWithdrawn([...withdrawn].filter((a) => !inSnapshot.has(a)))
   return { kind: 'restored', records }
 }
@@ -398,6 +479,9 @@ export async function readRecordFromSnapshot(
   // unreadable snapshot as a failure it can retry.
   if (read.kind === 'unknown') throw new Error(read.error)
   if (read.kind === 'none') return undefined
-  const hit = read.entries.find((e) => e.c === collection && e.k === rkey)
+  const match = (e: SnapshotEntry) => e.c === collection && e.k === rkey
+  const hit =
+    read.entries.find(match) ??
+    (await readChunks(client, appKeyBytes, read.chunks)).flat().find(match)
   return hit ? b64decode(hit.v) : undefined
 }

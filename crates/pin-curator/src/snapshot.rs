@@ -35,7 +35,7 @@ use iroh_docs::{api::Doc, engine::LiveEvent, store::Query, AuthorId};
 use n0_future::StreamExt as _;
 use pin_derive::{RecordKey, PUBLISHED_SETTINGS_RKEY, SETTINGS_POINTER_PREFIX};
 
-use crate::{read_record, write_published, PublishedState};
+use crate::{read_record, write_published};
 
 /// Everything a pass needs, gathered by whichever engine is running it.
 pub struct SnapshotContext {
@@ -58,6 +58,11 @@ pub struct SnapshotOutcome {
     pub unchanged: bool,
     /// Records mirrored, when one was taken.
     pub records: usize,
+    /// Index chunks that are objects of their own in the snapshot now current, when one
+    /// was taken. Zero while the whole doc fits the first object.
+    pub chunks: usize,
+    /// Of those, how many this pass uploaded; the rest kept their objects.
+    pub chunks_uploaded: usize,
     /// The share URL of the snapshot now current — whether this pass wrote it or a
     /// previous one did. The frontend caches this so its boot read stays a plain
     /// download.
@@ -79,7 +84,7 @@ pub struct SnapshotOutcome {
 /// identity holds. The names and the base64 are a contract with the frontend's reader,
 /// which is the only thing that opens these; a rename here doesn't error, it produces a
 /// snapshot that restores nothing.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct SnapshotEntry {
     c: String,
     k: String,
@@ -98,16 +103,124 @@ fn settings_rkey() -> &'static str {
     PUBLISHED_SETTINGS_RKEY
 }
 
+/// Collections that are INDEX rather than core: what the crawl and the reading queue have
+/// learned about other people and the channels they name. Everything else is core.
+///
+/// The split decides where a record sits in the mirror, never whether it is mirrored.
+/// Core is this identity's own and published state, and the loops that publish current
+/// state may not start until the restore has put it back, so ALL of it goes in the first
+/// object. The index grows with how much of the network has been read and a re-read
+/// rebuilds most of it, so it fills the rest of that object and overflows into chunks.
+const INDEX_COLLECTIONS: [&str; 2] = [
+    pin_derive::DIRECTORY_COLLECTION,
+    pin_derive::SIGHTING_COLLECTION,
+];
+
+/// What the first object may hold once sealed: one slab at the shard counts `pin-sia`
+/// uploads with (10 data shards of 4 MiB). An upload costs a whole slab however little it
+/// holds, so filling the slab with index costs nothing the upload was not already paying.
+const FIRST_OBJECT_BYTES: usize = 40 * 1024 * 1024;
+
+/// What one overflow chunk may hold once sealed, before it splits in two.
+///
+/// PROVISIONAL (2026-10-29), one sector. Changed chunks go up together in one packed
+/// upload, so this does not decide what a save costs in slabs; it decides how much a save
+/// rewrites when one record in a chunk moves, and how many objects a cold restore
+/// downloads. Settle it against measured saves once an index actually overflows.
+const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// Room kept in the first object for each overflow chunk's share URL, which is known only
+/// after the chunks have uploaded. A Sia share URL is ~250 bytes.
+const URL_ALLOWANCE: usize = 512;
+
+/// The snapshot's publish state: the fields every publish state carries, plus the chunk
+/// table. The same record `read_published` reads; the keep-alive and the frontend's boot
+/// cache read `url` off it and ignore the rest.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct SnapshotState {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, rename = "olderId", skip_serializing_if = "Option::is_none")]
+    older_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chunks: Vec<ChunkRef>,
+}
+
+/// One chunk of the index as last published: where its key range starts, a fingerprint of
+/// what it held, and — when it went out as an object of its own — which object.
+///
+/// Kept for EVERY chunk, inlined ones included, because the boundaries are what keep a
+/// save from rewriting chunks that did not move: the next pass sorts records into the same
+/// ranges, so a range nothing touched hashes the same and keeps its object.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+struct ChunkRef {
+    /// The first key of the range, as `collection/rkey`. The range runs to the next
+    /// chunk's `from`, and the first chunk's lower bound is open.
+    from: String,
+    fp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+/// The first object, as the restore reads it — a contract with `lib/docsMirror.ts`, whose
+/// reader is the only thing that opens one. Each overflow chunk is a bare `[{c,k,v}]`
+/// array under the same key.
+#[derive(serde::Serialize)]
+struct FirstObject<'a> {
+    /// Core, then the index chunks inlined to fill the slab.
+    entries: Vec<&'a SnapshotEntry>,
+    /// Share URLs of the chunks that went out as objects of their own, in key order.
+    chunks: Vec<&'a str>,
+}
+
+/// How one pass lays the doc out.
+struct Plan {
+    core: Vec<SnapshotEntry>,
+    /// Every index chunk in key order. The inlined ones are a prefix.
+    chunks: Vec<PlannedChunk>,
+}
+
+struct PlannedChunk {
+    from: String,
+    entries: Vec<SnapshotEntry>,
+    fp: String,
+    inline: bool,
+}
+
 /// One pass: mirror the doc if it has moved since the last one.
+///
+/// THE LAYOUT (agreed 2026-10-29, expected to be adjusted): the first object holds all of
+/// core, then index chunks in key order until one slab is full; the remaining chunks are
+/// objects of their own, listed by URL inside the first object. The settings locator and
+/// the snapshot tag both name the first object, so finding the snapshot is unchanged.
+///
+/// A save uploads the first object every time (core moved, or a chunk's URL did) and only
+/// the overflow chunks whose contents moved, together in one packed upload. Deferred
+/// collections bring index writes here at most every cadence, so most saves are one upload.
+///
+/// KNOWN LIMITATIONS, left for later:
+/// - No ranking decides which index fills the first slab; it is key order. A followed
+///   person's or a member's record can land in a later chunk, so a cold restore reads them
+///   as not yet held until it arrives — a slower start, never wrong state. Ranking members
+///   and followed people first, then attention, is the optimization if that start matters.
+///   A cold start is every load of a browser tab and a fresh install of the desktop.
+/// - Chunks split when they outgrow `CHUNK_BYTES` and never merge, so an index that shrinks
+///   leaves small chunks behind until it grows into them again.
+/// - Core is never cut to fit. A core larger than one slab makes the first object span
+///   several, which costs more and stays correct.
 pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, String> {
     let entries = read_all(ctx).await?;
-    let json = serde_json::to_string(&entries).map_err(|e| format!("snapshot encode: {e}"))?;
     let fingerprint = fingerprint_of(&entries)?;
 
     let rkey = settings_rkey();
     let published_key = pin_derive::published_key(&ctx.app_key);
-    let previous =
-        crate::read_published(&ctx.doc, &ctx.blobs, ctx.author_id, &published_key, rkey).await;
+    let previous: Option<SnapshotState> =
+        crate::read_published_as(&ctx.doc, &ctx.blobs, ctx.author_id, &published_key, rkey).await;
     if already_mirrored(
         previous.as_ref().and_then(|p| p.fp.as_deref()),
         &fingerprint,
@@ -119,7 +232,76 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
         });
     }
 
+    let records = entries.len();
+    let previous_chunks = previous
+        .as_ref()
+        .map(|p| p.chunks.as_slice())
+        .unwrap_or(&[]);
+    let plan = plan(entries, previous_chunks)?;
     let key = pin_derive::snapshot_key(&ctx.app_key);
+
+    // An overflow chunk that went out last time with the same range and the same contents
+    // keeps its object.
+    let kept = |c: &PlannedChunk| {
+        previous_chunks
+            .iter()
+            .find(|p| p.from == c.from && p.fp == c.fp && p.id.is_some() && p.url.is_some())
+    };
+    let mut sealed = Vec::new();
+    let mut sealed_at = Vec::new();
+    for (i, chunk) in plan.chunks.iter().enumerate() {
+        if chunk.inline || kept(chunk).is_some() {
+            continue;
+        }
+        let json =
+            serde_json::to_string(&chunk.entries).map_err(|e| format!("snapshot encode: {e}"))?;
+        sealed.push(pin_crypto::encrypt(&key, json.as_bytes())?.into_bytes());
+        sealed_at.push(i);
+    }
+    let uploaded = if sealed.is_empty() {
+        Vec::new()
+    } else {
+        ctx.sia
+            .upload_items_packed(sealed, None)
+            .await
+            .map_err(|e| format!("snapshot chunks upload: {e}"))?
+    };
+
+    let mut table = Vec::with_capacity(plan.chunks.len());
+    for (i, chunk) in plan.chunks.iter().enumerate() {
+        let (id, url) = if chunk.inline {
+            (None, None)
+        } else if let Some(at) = sealed_at.iter().position(|&j| j == i) {
+            (
+                Some(uploaded[at].id.clone()),
+                Some(uploaded[at].item_url.clone()),
+            )
+        } else {
+            let held = kept(chunk).expect("a chunk not uploaded was kept");
+            (held.id.clone(), held.url.clone())
+        };
+        table.push(ChunkRef {
+            from: chunk.from.clone(),
+            fp: chunk.fp.clone(),
+            id,
+            url,
+        });
+    }
+
+    let first = FirstObject {
+        entries: plan
+            .core
+            .iter()
+            .chain(
+                plan.chunks
+                    .iter()
+                    .filter(|c| c.inline)
+                    .flat_map(|c| c.entries.iter()),
+            )
+            .collect(),
+        chunks: table.iter().filter_map(|c| c.url.as_deref()).collect(),
+    };
+    let json = serde_json::to_string(&first).map_err(|e| format!("snapshot encode: {e}"))?;
     let ciphertext = pin_crypto::encrypt(&key, json.as_bytes())?;
     // TAGGED, so the object says what it is. Everything else that knows this object is
     // a snapshot is a pointer with a battery: the publish state below travels in the
@@ -127,8 +309,9 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
     // Mainline about two hours after the last instance stops republishing it. The scope
     // itself outlives both, and the tag is what makes it readable — the metadata is
     // opened by the same walk the storage meter already runs, so finding this object
-    // again costs no downloads. See `pin_derive::snapshot_tag`.
-    let uploaded = ctx
+    // again costs no downloads. See `pin_derive::snapshot_tag`. Only the first object is
+    // tagged: it is what a restore starts from, and it names the chunks.
+    let uploaded_first = match ctx
         .sia
         .upload_item(
             ciphertext.into_bytes(),
@@ -136,22 +319,50 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
             None,
         )
         .await
-        .map_err(|e| format!("snapshot upload: {e}"))?;
+    {
+        Ok(up) => up,
+        Err(e) => {
+            // The chunks went up for a first object that did not, so nothing names them.
+            // Give them back here rather than leave objects no record knows about.
+            if !uploaded.is_empty() {
+                crate::reclaim(
+                    &ctx.sia,
+                    uploaded.iter().map(|u| u.id.clone()).collect(),
+                    "snapshot",
+                )
+                .await;
+            }
+            return Err(format!("snapshot upload: {e}"));
+        }
+    };
 
     // Record before advertising, and advertise before reclaiming. Each step is only
     // safe once the one before it landed: a pointer to bytes that didn't upload names
     // nothing, and an object reclaimed before its replacement is pointed at is a
     // snapshot nobody can read.
+    let external = table.iter().filter(|c| c.id.is_some()).count();
+    let mut superseded = Vec::new();
+    if let Some(p) = &previous {
+        if !p.id.is_empty() && p.id != uploaded_first.id {
+            superseded.push(p.id.clone());
+        }
+        for old in p.chunks.iter().filter_map(|c| c.id.as_ref()) {
+            if !table.iter().any(|c| c.id.as_ref() == Some(old)) {
+                superseded.push(old.clone());
+            }
+        }
+    }
     write_published(
         &ctx.doc,
         ctx.author_id,
         &published_key,
         rkey,
-        &PublishedState {
-            id: uploaded.id.clone(),
-            url: Some(uploaded.item_url.clone()),
+        &SnapshotState {
+            id: uploaded_first.id.clone(),
+            url: Some(uploaded_first.item_url.clone()),
             older_id: previous.as_ref().map(|p| p.id.clone()),
             fp: Some(fingerprint),
+            chunks: table,
         },
     )
     .await;
@@ -162,26 +373,135 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
     // one resolve. That difference is the whole reason it is still published; its lapsing
     // is now a slower boot rather than an unreachable account.
     let seed = pin_derive::settings_locator_seed(&ctx.app_key);
-    let records = pin_pkarr::chunk_txt(SETTINGS_POINTER_PREFIX, &uploaded.item_url);
-    let published = pin_pkarr::publish(&seed, &records).await.is_ok();
+    let txt = pin_pkarr::chunk_txt(SETTINGS_POINTER_PREFIX, &uploaded_first.item_url);
+    let published = pin_pkarr::publish(&seed, &txt).await.is_ok();
 
-    let mut pruned = false;
-    if let Some(old) = previous.as_ref().map(|p| p.id.as_str()) {
-        if !old.is_empty() && old != uploaded.id {
-            pruned = crate::reclaim(&ctx.sia, vec![old.to_string()], "snapshot")
-                .await
-                .deleted
-                > 0;
-        }
-    }
+    // The superseded first object and every chunk object the new table no longer names.
+    // Reclaimed at once, as the snapshot always was; a reader still holding the old
+    // pointer reads `unknown` and retries.
+    let pruned = !superseded.is_empty()
+        && crate::reclaim(&ctx.sia, superseded, "snapshot")
+            .await
+            .deleted
+            > 0;
 
     Ok(SnapshotOutcome {
         unchanged: false,
-        records: entries.len(),
-        url: Some(uploaded.item_url),
+        records,
+        chunks: external,
+        chunks_uploaded: uploaded.len(),
+        url: Some(uploaded_first.item_url),
         published,
         pruned,
     })
+}
+
+/// Lay the doc out for one save, at the production sizes. See `plan_within`.
+fn plan(entries: Vec<SnapshotEntry>, previous: &[ChunkRef]) -> Result<Plan, String> {
+    plan_within(entries, previous, FIRST_OBJECT_BYTES, CHUNK_BYTES)
+}
+
+/// Lay the doc out: core apart, the index in key order cut into chunks, and as many leading
+/// chunks inlined into the first object as fit in `first_bytes`.
+///
+/// STABLE across saves, which is the whole point of chunking: the index is sorted into the
+/// ranges the last save used (`previous`), so a record nothing touched lands where it was,
+/// and a range none of whose records moved hashes the same and keeps its object. A range
+/// that grows past `chunk_bytes` splits in half; one that empties disappears, and the keys
+/// it covered fall into the range before it. Sizes are measured as `encrypt` will seal
+/// them.
+///
+/// Inlining takes a CONTIGUOUS prefix and stops at the first chunk that does not fit, so
+/// core growing past a boundary moves one chunk out to an object of its own rather than
+/// reshuffling which chunks are inline.
+fn plan_within(
+    entries: Vec<SnapshotEntry>,
+    previous: &[ChunkRef],
+    first_bytes: usize,
+    chunk_bytes: usize,
+) -> Result<Plan, String> {
+    let (mut index, core): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|e| INDEX_COLLECTIONS.contains(&e.c.as_str()));
+    index.sort_by_key(sort_key);
+
+    let mut ranges: Vec<(String, Vec<SnapshotEntry>)> = if previous.is_empty() {
+        vec![(String::new(), Vec::new())]
+    } else {
+        previous
+            .iter()
+            .map(|c| (c.from.clone(), Vec::new()))
+            .collect()
+    };
+    ranges.sort_by(|a, b| a.0.cmp(&b.0));
+    for entry in index {
+        let key = sort_key(&entry);
+        // The last range starting at or before this key. A key below every boundary goes in
+        // the first range, whose lower bound is open.
+        let at = ranges
+            .partition_point(|(from, _)| from.as_str() <= key.as_str())
+            .saturating_sub(1);
+        ranges[at].1.push(entry);
+    }
+
+    let mut cut = Vec::new();
+    for (from, entries) in ranges {
+        if !entries.is_empty() {
+            split_into(&mut cut, from, entries, chunk_bytes)?;
+        }
+    }
+
+    // What the first object holds besides the inlined chunks: core, the JSON around the
+    // entries, and room for a URL per chunk that might go out on its own.
+    let mut plain = json_len(&core)? + 32 + cut.len() * URL_ALLOWANCE;
+    let mut inlining = true;
+    let mut chunks = Vec::with_capacity(cut.len());
+    for (from, entries) in cut {
+        let json = serde_json::to_string(&entries).map_err(|e| format!("snapshot encode: {e}"))?;
+        let inline = inlining && pin_crypto::encrypted_len(plain + json.len()) <= first_bytes;
+        if inline {
+            plain += json.len();
+        } else {
+            inlining = false;
+        }
+        chunks.push(PlannedChunk {
+            from,
+            fp: pin_crypto::content_hash(json.as_bytes()),
+            entries,
+            inline,
+        });
+    }
+    Ok(Plan { core, chunks })
+}
+
+/// Cut one range into chunks no bigger than `chunk_bytes` sealed, by halving. A single
+/// record bigger than that stays a chunk of its own.
+fn split_into(
+    out: &mut Vec<(String, Vec<SnapshotEntry>)>,
+    from: String,
+    mut entries: Vec<SnapshotEntry>,
+    chunk_bytes: usize,
+) -> Result<(), String> {
+    if entries.len() > 1 && pin_crypto::encrypted_len(json_len(&entries)?) > chunk_bytes {
+        let upper = entries.split_off(entries.len() / 2);
+        let upper_from = sort_key(&upper[0]);
+        split_into(out, from, entries, chunk_bytes)?;
+        split_into(out, upper_from, upper, chunk_bytes)?;
+    } else {
+        out.push((from, entries));
+    }
+    Ok(())
+}
+
+/// Where a record sorts in the index, and how a chunk's `from` is spelled.
+fn sort_key(entry: &SnapshotEntry) -> String {
+    format!("{}/{}", entry.c, entry.k)
+}
+
+fn json_len(entries: &[SnapshotEntry]) -> Result<usize, String> {
+    serde_json::to_string(entries)
+        .map(|j| j.len())
+        .map_err(|e| format!("snapshot encode: {e}"))
 }
 
 /// The fingerprint a pass compares against, over every record EXCEPT publish state.
@@ -431,6 +751,7 @@ pub async fn run_snapshot_loop(
 mod tests {
     use super::*;
     use crate::testnet::{synced, wrote};
+    use crate::PublishedState;
 
     /// WHAT THE CRAWL READS WAITS FOR THE CADENCE; WHAT CANNOT BE READ BACK DOES NOT.
     ///
@@ -738,5 +1059,274 @@ mod tests {
         assert_eq!(pin_crypto::b64_encode(&[0xff, 0xfe, 0xfd]), "//79");
         assert_eq!(pin_crypto::b64_encode(b"a"), "YQ==");
         assert_eq!(pin_crypto::b64_decode("YQ==").as_deref(), Some(&b"a"[..]));
+    }
+
+    // -- the layout ------------------------------------------------------------------
+
+    /// A record of `bytes` value bytes in `c`, sortable by `k`.
+    fn sized(c: &str, k: &str, bytes: usize) -> SnapshotEntry {
+        entry(c, k, &"v".repeat(bytes))
+    }
+
+    /// What a save would record: inlined chunks with no object, the rest with one each.
+    fn table_of(plan: &Plan) -> Vec<ChunkRef> {
+        plan.chunks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ChunkRef {
+                from: c.from.clone(),
+                fp: c.fp.clone(),
+                id: (!c.inline).then(|| format!("obj-{i}")),
+                url: (!c.inline).then(|| format!("sia://obj-{i}")),
+            })
+            .collect()
+    }
+
+    fn index_of(n: usize, bytes: usize) -> Vec<SnapshotEntry> {
+        (0..n)
+            .map(|i| sized("directory", &format!("did:dht:{i:04}"), bytes))
+            .collect()
+    }
+
+    /// Everything a restore puts back: core, every chunk. Nothing is lost or doubled by
+    /// laying it out.
+    #[test]
+    fn the_layout_carries_every_record_once() {
+        let mut entries = index_of(200, 1_000);
+        entries.push(entry("settings", "self", "s"));
+        entries.push(sized("sighting", "channel:abc", 500));
+        entries.push(entry("endorse", "like:abc", "e"));
+        let plan = plan_within(entries.clone(), &[], 40_000, 20_000).unwrap();
+
+        let mut laid: Vec<SnapshotEntry> = plan
+            .core
+            .iter()
+            .chain(plan.chunks.iter().flat_map(|c| c.entries.iter()))
+            .cloned()
+            .collect();
+        laid.sort_by_key(sort_key);
+        entries.sort_by_key(sort_key);
+        assert_eq!(laid, entries);
+    }
+
+    /// Core is never chunked and never cut to fit, however little room is left: the loops
+    /// that publish current state start once the first object is back, so all of core has
+    /// to be in it.
+    #[test]
+    fn core_stays_whole_in_the_first_object() {
+        let mut entries = index_of(50, 1_000);
+        entries.push(sized("settings", "self", 100_000));
+        entries.push(sized("endorse", "like:abc", 100));
+        let plan = plan_within(entries, &[], 10_000, 20_000).unwrap();
+
+        assert_eq!(plan.core.len(), 2);
+        assert!(
+            plan.chunks.iter().all(|c| !c.inline),
+            "no room left to inline"
+        );
+        assert!(plan
+            .chunks
+            .iter()
+            .flat_map(|c| c.entries.iter())
+            .all(|e| INDEX_COLLECTIONS.contains(&e.c.as_str())));
+    }
+
+    /// The index fills the first object in key order, a contiguous prefix of chunks, up to
+    /// what fits sealed.
+    #[test]
+    fn the_first_object_fills_with_a_prefix_of_the_index() {
+        let entries = index_of(200, 1_000);
+        let first = 60_000;
+        let plan = plan_within(entries, &[], first, 20_000).unwrap();
+
+        let inline = plan.chunks.iter().take_while(|c| c.inline).count();
+        assert!(inline > 0 && inline < plan.chunks.len());
+        assert!(plan.chunks[inline..].iter().all(|c| !c.inline));
+        let filled: usize = plan.chunks[..inline]
+            .iter()
+            .map(|c| serde_json::to_string(&c.entries).unwrap().len())
+            .sum();
+        assert!(pin_crypto::encrypted_len(filled) <= first);
+        for c in &plan.chunks {
+            assert!(pin_crypto::encrypted_len(json_len(&c.entries).unwrap()) <= 20_000);
+        }
+    }
+
+    /// Inlining stops at the first chunk that does not fit, even when a later, smaller one
+    /// would: a chunk moving in and out of the first object as core grows and shrinks
+    /// would upload it again each time.
+    #[test]
+    fn inlining_stops_at_the_first_chunk_that_does_not_fit() {
+        let entries = vec![
+            sized("directory", "a", 1_000),
+            sized("directory", "b", 50_000),
+            sized("directory", "c", 1_000),
+        ];
+        let ranges: Vec<ChunkRef> = ["", "directory/b", "directory/c"]
+            .iter()
+            .map(|from| ChunkRef {
+                from: (*from).into(),
+                fp: String::new(),
+                id: None,
+                url: None,
+            })
+            .collect();
+        let plan = plan_within(entries, &ranges, 20_000, 100_000).unwrap();
+        let inline: Vec<bool> = plan.chunks.iter().map(|c| c.inline).collect();
+        assert_eq!(inline, vec![true, false, false]);
+    }
+
+    /// THE POINT OF CHUNKING: a save after one record moved changes one chunk, and every
+    /// other chunk keeps the range and the fingerprint that let it keep its object.
+    #[test]
+    fn one_record_moving_changes_one_chunk() {
+        let entries = index_of(200, 1_000);
+        let before = plan_within(entries.clone(), &[], 30_000, 20_000).unwrap();
+        let table = table_of(&before);
+
+        let mut moved = entries;
+        moved[120] = sized("directory", "did:dht:0120", 1_001);
+        let after = plan_within(moved, &table, 30_000, 20_000).unwrap();
+
+        assert_eq!(after.chunks.len(), before.chunks.len());
+        let changed: Vec<usize> = after
+            .chunks
+            .iter()
+            .zip(&before.chunks)
+            .enumerate()
+            .filter(|(_, (a, b))| a.from != b.from || a.fp != b.fp)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(changed.len(), 1, "changed: {changed:?}");
+    }
+
+    /// A record arriving goes into the range that covers it; the ranges either side keep
+    /// their fingerprints. Splitting once a range outgrows a chunk is the only way the
+    /// boundaries move.
+    #[test]
+    fn a_new_record_lands_in_the_range_that_covers_it() {
+        let entries = index_of(200, 1_000);
+        let before = plan_within(entries.clone(), &[], 30_000, 20_000).unwrap();
+        let table = table_of(&before);
+
+        let mut grown = entries;
+        grown.push(sized("directory", "did:dht:0120a", 100));
+        let after = plan_within(grown, &table, 30_000, 20_000).unwrap();
+
+        let unchanged = after
+            .chunks
+            .iter()
+            .filter(|a| table.iter().any(|t| t.from == a.from && t.fp == a.fp))
+            .count();
+        assert!(
+            unchanged >= after.chunks.len() - 2,
+            "{unchanged} of {}",
+            after.chunks.len()
+        );
+    }
+
+    /// A key that sorts below every boundary the last save used goes in the first range,
+    /// whose lower bound is open — it is never dropped for having nowhere to go.
+    #[test]
+    fn a_key_below_every_boundary_goes_in_the_first_range() {
+        let entries = index_of(200, 1_000);
+        let table = table_of(&plan_within(entries.clone(), &[], 30_000, 20_000).unwrap());
+        // Drop the first range's lower bound to something above the new key.
+        let mut raised = table.clone();
+        raised[0].from = "directory/did:dht:0001".into();
+
+        let mut grown = entries;
+        grown.push(sized("directory", "did:dht:", 10));
+        let plan = plan_within(grown, &raised, 30_000, 20_000).unwrap();
+        assert!(plan.chunks[0].entries.iter().any(|e| e.k == "did:dht:"));
+    }
+
+    /// A range whose every record went away disappears rather than lingering empty.
+    #[test]
+    fn an_emptied_range_disappears() {
+        let entries = index_of(200, 1_000);
+        let before = plan_within(entries.clone(), &[], 30_000, 20_000).unwrap();
+        let table = table_of(&before);
+        let last = before.chunks.last().unwrap();
+        let gone: Vec<_> = last.entries.iter().map(sort_key).collect();
+
+        let shrunk: Vec<_> = entries
+            .into_iter()
+            .filter(|e| !gone.contains(&sort_key(e)))
+            .collect();
+        let after = plan_within(shrunk, &table, 30_000, 20_000).unwrap();
+        assert_eq!(after.chunks.len(), before.chunks.len() - 1);
+        assert!(after.chunks.iter().all(|c| !c.entries.is_empty()));
+    }
+
+    /// An index that fits beside core is all inline: no chunk objects, one upload.
+    #[test]
+    fn a_small_index_is_entirely_inline() {
+        let mut entries = index_of(20, 100);
+        entries.push(entry("settings", "self", "s"));
+        let laid = plan(entries, &[]).unwrap();
+        assert!(laid.chunks.iter().all(|c| c.inline));
+    }
+
+    /// The first object's shape, which the restore's reader is written against.
+    #[test]
+    fn the_first_object_shape_is_the_one_the_frontend_reads() {
+        let core = entry("settings", "self", "aGk=");
+        let first = FirstObject {
+            entries: vec![&core],
+            chunks: vec!["sia://chunk"],
+        };
+        assert_eq!(
+            serde_json::to_string(&first).unwrap(),
+            r#"{"entries":[{"c":"settings","k":"self","v":"aGk="}],"chunks":["sia://chunk"]}"#
+        );
+    }
+
+    /// The chunk table rides in the same publish state record the keep-alive and the boot
+    /// cache read, and they still find the pointer in it.
+    #[tokio::test]
+    async fn the_chunk_table_leaves_the_pointer_readable() {
+        let world = crate::testnet::World::new();
+        let id = crate::testnet::Identity::new(&world, 12).await;
+        let published_key = pin_derive::published_key(&id.app_key);
+        write_published(
+            &id.doc,
+            id.author_id,
+            &published_key,
+            settings_rkey(),
+            &SnapshotState {
+                id: "obj-1".into(),
+                url: Some("sia://snapshot".into()),
+                chunks: vec![ChunkRef {
+                    from: String::new(),
+                    fp: "f".into(),
+                    id: Some("obj-2".into()),
+                    url: Some("sia://chunk".into()),
+                }],
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let plain = crate::read_published(
+            &id.doc,
+            &id.blobs,
+            id.author_id,
+            &published_key,
+            PUBLISHED_SETTINGS_RKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plain.url.as_deref(), Some("sia://snapshot"));
+        let full: SnapshotState = crate::read_published_as(
+            &id.doc,
+            &id.blobs,
+            id.author_id,
+            &published_key,
+            PUBLISHED_SETTINGS_RKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(full.chunks.len(), 1);
     }
 }

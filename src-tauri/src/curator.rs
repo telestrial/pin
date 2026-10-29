@@ -1431,8 +1431,10 @@ pub async fn curator_start_snapshot(
                     Ok(o) => {
                         if !o.unchanged {
                             log::info!(
-                                "curator snapshot: {} records mirrored (published {} pruned {})",
+                                "curator snapshot: {} records mirrored, {} chunk(s) apart ({} uploaded) (published {} pruned {})",
                                 o.records,
+                                o.chunks,
+                                o.chunks_uploaded,
                                 o.published,
                                 o.pruned
                             );
