@@ -627,6 +627,13 @@ export function manifest_remove_attachment(manifest_json: string, item_id: strin
 export function manifest_remove_repost(manifest_json: string, address_json: string, now: string): string;
 
 /**
+ * `manifest_json` as the own-manifest commit commits it: `conversations` set from whether the
+ * channel's conversations have been published. The commit's own rule, for the integration
+ * tier's fake.
+ */
+export function manifest_stamp_conversations(manifest_json: string, published: boolean): string;
+
+/**
  * How many files a comment may carry. Exposed for the same reason: a composer that let
  * somebody pick a fifth would fail them at the signature, having already uploaded it.
  */
@@ -1283,6 +1290,7 @@ export interface InitOutput {
     readonly manifest_enumerate_retract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly manifest_remove_attachment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly manifest_remove_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly manifest_stamp_conversations: (a: number, b: number, c: number) => [number, number, number, number];
     readonly max_comment_attachments: () => number;
     readonly max_comment_bytes: () => number;
     readonly members_collection: () => [number, number];
