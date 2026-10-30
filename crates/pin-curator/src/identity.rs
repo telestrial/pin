@@ -79,6 +79,16 @@ const COMMENTS_RKEY: &str = "comments";
 /// identity's whole coordinate set off the DHT rather than just its last endpoint.
 const MAX_ENDPOINTS: usize = 3;
 
+/// How old the packet last published may get before an unchanged one is published again.
+///
+/// A publish has two jobs. Saying something new happens whenever the records move. The other
+/// is staying findable: a DHT node drops a record about two hours after it was stored
+/// (BEP44's figure, not measured here), and the nodes holding it come and go, so a record
+/// grows harder to find before any copy expires. Half an hour fits several republishes into
+/// that window, which also covers one that landed on too few nodes. Waits restart on every
+/// wake, so the gap between two refreshes can approach twice this.
+const REPUBLISH_AFTER_SECS: u64 = 30 * 60;
+
 /// Everything a publish pass needs.
 pub struct IdentityContext {
     pub doc: Doc,
@@ -102,8 +112,12 @@ pub struct IdentityContext {
 pub struct IdentityOutcome {
     /// Whether the directory blob was re-uploaded (its content changed).
     pub uploaded: bool,
-    /// Whether the packet reached the DHT.
+    /// Whether the DHT holds this pass's packet: published now, or published earlier by this
+    /// process with the same records and recently enough to stand (see `unchanged`).
     pub published: bool,
+    /// Whether the publish was skipped because the packet last published says the same and
+    /// is younger than `REPUBLISH_AFTER_SECS`.
+    pub unchanged: bool,
     /// Endpoints advertised in this packet.
     pub endpoints: usize,
     /// Of those, how many say WHERE they are rather than only who they are.
@@ -1085,9 +1099,10 @@ fn reclaim_plan(held: Option<&PublishedState>, current: &str) -> (Option<String>
 
 /// One pass: assemble, upload if the content moved, and publish the packet.
 ///
-/// The publish happens every pass even when nothing changed — that IS the keep-alive.
-/// The upload happens only when the content actually differs, so a republish costs one
-/// signed packet rather than a fresh Sia object every half hour.
+/// The upload happens only when the content actually differs, and the publish only when the
+/// records differ from what this process last published or that publish is older than
+/// `REPUBLISH_AFTER_SECS` — so a pass woken by writes that change nothing published, such as
+/// another device's records syncing in, costs no DHT traffic.
 pub async fn publish_identity_once(
     ctx: &IdentityContext,
     now_iso: String,
@@ -1177,7 +1192,12 @@ pub async fn publish_identity_once(
     }
 
     let seed = pin_derive::did_dht_seed(&ctx.app_key);
-    pin_pkarr::publish(&seed, &records).await?;
+    let last = pin_pkarr::last_published(&did_key);
+    if needs_publish(last.as_ref(), &records, now_secs) {
+        pin_pkarr::publish(&seed, &records).await?;
+    } else {
+        outcome.unchanged = true;
+    }
     outcome.published = true;
 
     let (older_id, to_reclaim) = reclaim_plan(held.as_ref(), &object_id);
@@ -1244,6 +1264,31 @@ pub async fn publish_identity_once(
 ///
 /// Nor is a private follow waiting to be settled: a member just let in, whose channel the
 /// pull loop has not cached yet, would otherwise follow it only on the next half-hour pass.
+/// Whether `records` need publishing, given what this process last published — its records
+/// and when it was signed — or `None` when it has published nothing (a restart, or every
+/// publish so far failed, since only a successful one is remembered).
+///
+/// Only this process's own publishes count. Another device of this identity publishing
+/// something older over this one is corrected at the next refresh rather than at once.
+fn needs_publish(
+    last: Option<&(Vec<pin_pkarr::TxtRecord>, u64)>,
+    records: &[pin_pkarr::TxtRecord],
+    now_secs: u64,
+) -> bool {
+    let Some((held, at)) = last else {
+        return true;
+    };
+    let sorted = |r: &[pin_pkarr::TxtRecord]| {
+        let mut v: Vec<(String, String)> = r
+            .iter()
+            .map(|t| (t.name.clone(), t.value.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    sorted(held) != sorted(records) || now_secs.saturating_sub(*at) >= REPUBLISH_AFTER_SECS
+}
+
 fn settled(outcome: &Result<IdentityOutcome, String>) -> bool {
     matches!(outcome, Ok(o) if o.published && o.dialable > 0 && o.follows_unsettled == 0)
 }
@@ -1379,9 +1424,9 @@ enum Woke {
 /// `settle` delays the woken pass so it sees more of a burst that is still landing. It does
 /// NOT coalesce one: the wait takes a single event and the rest stay queued, so N writes
 /// are N wakes — measured, after this comment claimed otherwise. What bounds a burst is
-/// the fingerprint below, which re-uploads the blob only when its content moved; the pkarr
-/// publish is unconditional because it IS the keep-alive, so a redundant pass costs one
-/// signed packet. Bounded by what a person did, which is why it is acceptable.
+/// the fingerprint below, which re-uploads the blob only when its content moved, and
+/// `needs_publish`, which publishes the packet only when its records moved or it is due a
+/// refresh. A woken pass that changes neither costs local reads and no network.
 pub async fn run_identity_loop(
     ctx: IdentityContext,
     cadence: Duration,
@@ -1539,6 +1584,65 @@ mod tests {
         // Swarm churn says who we're talking to, not that anything was written.
         let peer = iroh::PublicKey::from_bytes(&[0u8; 32]).unwrap();
         assert!(!directory_moved(&LiveEvent::NeighborUp(peer)));
+    }
+
+    fn txt(name: &str, value: &str) -> pin_pkarr::TxtRecord {
+        pin_pkarr::TxtRecord {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_packet_is_published_again_only_once_due() {
+        let records = vec![txt("_dir0", "sia://a"), txt("_ns", "ns")];
+        let last = (records.clone(), 1_000);
+        assert!(
+            needs_publish(None, &records, 1_000),
+            "nothing published yet"
+        );
+        assert!(!needs_publish(Some(&last), &records, 1_000));
+        assert!(!needs_publish(
+            Some(&last),
+            &records,
+            1_000 + REPUBLISH_AFTER_SECS - 1
+        ));
+        assert!(needs_publish(
+            Some(&last),
+            &records,
+            1_000 + REPUBLISH_AFTER_SECS
+        ));
+        // Order is the packet's, not the pass's: the same records in another order are the
+        // same packet.
+        let reordered = vec![txt("_ns", "ns"), txt("_dir0", "sia://a")];
+        assert!(!needs_publish(Some(&last), &reordered, 1_000));
+    }
+
+    #[test]
+    fn a_changed_packet_is_published_at_once() {
+        let last = (vec![txt("_dir0", "sia://a"), txt("_ns", "ns")], 1_000);
+        let moved = vec![txt("_dir0", "sia://b"), txt("_ns", "ns")];
+        assert!(needs_publish(Some(&last), &moved, 1_000));
+        let instance = vec![
+            txt("_dir0", "sia://a"),
+            txt("_ns", "ns"),
+            txt("_iroh0", "node"),
+        ];
+        assert!(needs_publish(Some(&last), &instance, 1_000));
+    }
+
+    #[test]
+    fn the_last_publish_is_read_back_as_signed() {
+        let seed = [42u8; 32];
+        let key = pin_pkarr::public_key_from_seed(&seed).unwrap();
+        let records = vec![txt("_dir0", "sia://a")];
+        let packet = pin_pkarr::build_packet(&seed, &records).unwrap();
+        pin_pkarr::remember_published(&packet);
+        let last = pin_pkarr::last_published(&key).expect("held");
+        assert_eq!(last.0, records);
+        let signed = packet.timestamp().as_u64() / 1_000_000;
+        assert_eq!(last.1, signed);
+        assert!(!needs_publish(Some(&last), &records, signed));
     }
 
     /// A context over one testnet identity. The Sia session is never reached —
@@ -2708,6 +2812,7 @@ mod tests {
         Ok(IdentityOutcome {
             uploaded: false,
             published,
+            unchanged: false,
             endpoints: if dialable > 0 { dialable } else { 1 },
             dialable,
             empty,

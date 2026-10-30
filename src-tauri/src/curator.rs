@@ -2155,7 +2155,12 @@ pub async fn curator_start_identity(
                 let note = match &result {
                     Ok(o) if o.empty => "nothing to advertise yet".to_string(),
                     Ok(o) => format!(
-                        "ok (published{}, {} of {} endpoint(s) dialable){}",
+                        "ok ({}{}, {} of {} endpoint(s) dialable){}",
+                        if o.unchanged {
+                            "unchanged"
+                        } else {
+                            "published"
+                        },
                         if o.uploaded { " + uploaded" } else { "" },
                         o.dialable,
                         o.endpoints,

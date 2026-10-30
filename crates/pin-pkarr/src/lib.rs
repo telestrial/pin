@@ -378,6 +378,28 @@ pub fn published_records(did_or_key: &str) -> Option<Vec<TxtRecord>> {
     held.get(&key).map(extract_txt)
 }
 
+/// The TXT records of the packet this process last published under a key, and when it was
+/// signed, in seconds since the epoch — what a publisher compares against to tell whether
+/// publishing again would say anything new.
+///
+/// Names come back as they were published: a packet stores each one with its key appended
+/// (`_dir0.<key>`), which `extract_txt` keeps and this strips, so the records compare equal
+/// to the ones they were built from.
+pub fn last_published(did_or_key: &str) -> Option<(Vec<TxtRecord>, u64)> {
+    let key = parse_key(did_or_key).ok()?.to_z32();
+    let held = PUBLISHED.lock().ok()?;
+    let packet = held.get(&key)?;
+    let suffix = format!(".{key}");
+    let records = extract_txt(packet)
+        .into_iter()
+        .map(|r| TxtRecord {
+            name: r.name.strip_suffix(&suffix).unwrap_or(&r.name).to_string(),
+            value: r.value,
+        })
+        .collect();
+    Some((records, packet.timestamp().as_u64() / 1_000_000))
+}
+
 /// Open a packet a peer served as the one published under a key: its TXT records and when
 /// it was signed, or an error when it is not a valid packet for that key. What a reader of
 /// a `get` reply checks, and the same check a pkarr relay's answer gets.

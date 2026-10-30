@@ -1344,6 +1344,7 @@ pub async fn start_identity_loop(
                     Ok(o) => serde_json::json!({
                         "uploaded": o.uploaded,
                         "published": o.published,
+                        "unchanged": o.unchanged,
                         "endpoints": o.endpoints,
                         "empty": o.empty,
                         // A comment on a channel whose key is no longer held here is left
