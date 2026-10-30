@@ -2767,7 +2767,51 @@ pub async fn publish_channel_conversations<N: crate::net::Network>(
     if let Some(old) = reclaimable(previous.as_ref(), &published.object_id) {
         crate::reclaim(&ctx.sia, vec![old], "conversations").await;
     }
+    // The first publish: the manifest is what tells a reader there is a pointer to read, so
+    // it is committed again, and the commit sets `conversations` from the state just written.
+    // Logged rather than failed: the conversations are up, and the flag arrives with the
+    // channel's next commit if not now.
+    if previous.is_none() {
+        if let Err(e) = recommit_own_manifest(ctx, channel_id, channel_key).await {
+            log::warn!("curator engagement: {channel_id}: manifest not recommitted: {e}");
+        }
+    }
     Ok(true)
+}
+
+/// Commit an owned channel's manifest again as the doc holds it, through the one commit.
+async fn recommit_own_manifest<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    channel_id: &str,
+    channel_key: &[u8; 32],
+) -> Result<(), String> {
+    let raw = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
+        channel_id,
+    )
+    .await?
+    .ok_or("no manifest held")?;
+    let blob = String::from_utf8(raw).map_err(|_| "manifest is not text")?;
+    let (json, _) = pin_channel::open_as_author(
+        &ctx.app_key,
+        channel_key,
+        &blob,
+        pin_channel::Kind::Manifest,
+    )?;
+    let json = String::from_utf8(json).map_err(|_| "manifest is not text")?;
+    let own = crate::own_manifest::OwnManifestContext {
+        doc: ctx.doc.clone(),
+        blobs: ctx.blobs.clone(),
+        author_id: ctx.author_id,
+        app_key: ctx.app_key,
+        sia: ctx.sia.clone(),
+        asks: ctx.asks.clone(),
+    };
+    crate::own_manifest::commit_own_manifest(&own, channel_key, &json).await?;
+    Ok(())
 }
 
 /// A fingerprint of what a channel's tallies assert.
