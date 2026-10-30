@@ -8,6 +8,15 @@
 //! frontend's publishes and repack's rewrites alike, so none of them can leave the publish
 //! state naming an object the locator no longer does.
 //!
+//! THE `conversations` FLAG IS SET HERE AND NOWHERE ELSE, from whether the channel's
+//! conversations have been published (their publish state), whatever the caller's copy of
+//! the manifest says. A reader skips the conversations pointer when the flag is absent. The
+//! engagement pass recommits a manifest the first time it publishes that channel's
+//! conversations, which is what puts the flag there. A frontend commit that read an older
+//! copy cannot take the flag away, since the commit sets it again; the one gap is a frontend
+//! commit whose publish-state read raced the engagement pass's first publish, which leaves
+//! the flag off until the channel's next commit.
+//!
 //! KEEP-TWO. A pkarr publish takes seconds to propagate, and a browser reading through the
 //! public relays is handed the previous pointer for minutes, so the object a commit
 //! supersedes stays alive as the grace generation and only the one before it is reclaimed.
@@ -84,6 +93,19 @@ pub async fn commit_own_manifest(
     channel_key: &[u8; 32],
     manifest_json: &str,
 ) -> Result<pin_channel::Published, String> {
+    let channel_id = pin_crypto::channel_id(channel_key);
+    let published_key = pin_derive::published_key(&ctx.app_key);
+    let conversations = read_published(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &published_key,
+        &pin_derive::published_conversation_rkey(&channel_id),
+    )
+    .await
+    .is_some();
+    let manifest_json = &stamp_conversations(manifest_json, conversations)?;
+
     let sealing = crate::manifest_sealing(
         Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
         &ctx.app_key,
@@ -93,8 +115,6 @@ pub async fn commit_own_manifest(
     .await?;
     let published = pin_channel::publish(&ctx.sia, &sealing, manifest_json).await?;
 
-    let channel_id = pin_crypto::channel_id(channel_key);
-    let published_key = pin_derive::published_key(&ctx.app_key);
     let rkey = pin_derive::published_channel_rkey(&channel_id);
     let prev = read_published(&ctx.doc, &ctx.blobs, ctx.author_id, &published_key, &rkey).await;
     let (state, reclaim) = after_publish(prev.as_ref(), &published.object_id, &published.item_url);
@@ -119,9 +139,37 @@ pub async fn commit_own_manifest(
     Ok(published)
 }
 
+/// `manifest_json` with `conversations` saying whether the channel's conversations have been
+/// published: `true` when they have, absent when not. Returned unchanged when it already says
+/// so, so a commit that changes nothing about the flag commits the caller's bytes.
+pub fn stamp_conversations(manifest_json: &str, published: bool) -> Result<String, String> {
+    let mut manifest: pin_manifest::ChannelManifest =
+        serde_json::from_str(manifest_json).map_err(|e| format!("manifest: {e}"))?;
+    let want = published.then_some(true);
+    if manifest.conversations == want {
+        return Ok(manifest_json.to_string());
+    }
+    manifest.conversations = want;
+    serde_json::to_string(&manifest).map_err(|e| format!("encode manifest: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MANIFEST: &str = r#"{"version":1,"name":"n","description":"","authorPubkey":"ed25519:aa","publishedAt":"2026-10-30T00:00:00.000Z","comments":true,"items":[]}"#;
+
+    #[test]
+    fn the_flag_says_whether_conversations_are_published() {
+        let on = stamp_conversations(MANIFEST, true).unwrap();
+        assert!(on.contains(r#""comments":true,"conversations":true,"items""#));
+        // A caller's copy that predates the flag cannot take it away, and one that carries it
+        // over a channel with nothing published does not keep it.
+        assert_eq!(stamp_conversations(MANIFEST, false).unwrap(), MANIFEST);
+        assert_eq!(stamp_conversations(&on, false).unwrap(), MANIFEST);
+        // Already right: the caller's bytes, untouched.
+        assert_eq!(stamp_conversations(&on, true).unwrap(), on);
+    }
 
     fn state(id: &str, older: Option<&str>) -> PublishedState {
         PublishedState {
