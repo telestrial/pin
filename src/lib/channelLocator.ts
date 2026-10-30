@@ -275,7 +275,13 @@ export function makeCachingLocatorReader(
     // either. Owned channels included — the engagement loop fills their cache, and a screen
     // open before it has run would otherwise show a post with nothing beside it.
     void warmChannelTallies(appKeyHex, channelID, channelKey, author)
-    void warmChannelConversations(appKeyHex, channelID, channelKey, author)
+    void warmChannelConversations(
+      appKeyHex,
+      channelID,
+      channelKey,
+      author,
+      resolved.manifest,
+    )
     return resolved.manifest
   }
 }

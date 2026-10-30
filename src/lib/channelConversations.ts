@@ -17,7 +17,7 @@ import {
   thread_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64 } from '../core/crypto'
-import type { Facet } from '../core/types'
+import type { ChannelManifest, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import {
   fetchConversations,
@@ -122,13 +122,15 @@ export async function readConversation(
  *
  *  The fall-through rung, and the counterpart of warming a channel's counts. Best-effort
  *  and unawaited by its caller: a channel with no published conversations is the common
- *  case rather than a failure. */
+ *  case rather than a failure, and its manifest says so, so it costs no lookup. */
 export async function warmChannelConversations(
   appKeyHex: string,
   channelID: string,
   channelKeyB64: string,
   author: string,
+  manifest: Pick<ChannelManifest, 'conversations'>,
 ): Promise<void> {
+  if (!manifest.conversations) return
   try {
     const k = channelKeyFromBase64(channelKeyB64)
     const itemURL = await resolveConversationsUrl(k)

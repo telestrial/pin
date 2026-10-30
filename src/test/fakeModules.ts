@@ -39,6 +39,7 @@ import {
   endorse_collection,
   gesture_record,
   gesture_rkey,
+  manifest_stamp_conversations,
   membership_collection,
   person_sighting_after,
   pkarr_chunk_txt,
@@ -152,7 +153,16 @@ export function fakeChannelLocatorNativeModule() {
       manifestJson: string,
     ) => {
       const world = getCurrentWorld()
-      const published = publishInWorld(appKeyHex, channelKey, manifestJson)
+      // The commit sets `conversations` from whether the channel's conversations are
+      // published, which in this world is whether their pointer is.
+      const published = publishInWorld(
+        appKeyHex,
+        channelKey,
+        manifest_stamp_conversations(
+          manifestJson,
+          world.pkarr.has(`cnv-${fakePublicKey(channelKey)}`),
+        ),
+      )
       const { objectId: id, itemURL, blob } = published
 
       const docs = fakeDocsModule()

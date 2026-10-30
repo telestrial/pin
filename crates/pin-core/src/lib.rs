@@ -1800,6 +1800,17 @@ pub fn publish_state_after(
     pin_curator::after_publish_json(prev_json.as_deref(), &id, &url).map_err(je)
 }
 
+/// `manifest_json` as the own-manifest commit commits it: `conversations` set from whether the
+/// channel's conversations have been published. The commit's own rule, for the integration
+/// tier's fake.
+#[wasm_bindgen]
+pub fn manifest_stamp_conversations(
+    manifest_json: String,
+    published: bool,
+) -> Result<String, JsValue> {
+    pin_curator::stamp_conversations(&manifest_json, published).map_err(je)
+}
+
 /// Seal a payload as a channel's author would, with nothing uploaded. The integration
 /// tier's fakes publish through this, so what they put in the fake world is the real
 /// format rather than a lookalike.

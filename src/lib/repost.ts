@@ -154,6 +154,7 @@ export type WarmChannel = (
   channelID: string,
   channelKey: string,
   author: string,
+  manifest: ChannelManifest,
 ) => void
 
 /** One post's conversation as this identity currently holds it, or null when it holds none.
@@ -263,7 +264,7 @@ export function makePortalResolver(
       // Waiting on it here would make every portal in the feed wait on a Sia read.
       if (outcome.state === 'resolved' && !warmed.has(target.channelID)) {
         warmed.add(target.channelID)
-        warm(target.channelID, advertised.key, target.didDht)
+        warm(target.channelID, advertised.key, target.didDht, source)
       }
       return narrow(outcome, target, conversation)
     },

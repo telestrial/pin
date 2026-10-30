@@ -84,7 +84,7 @@ export function usePortalResolution() {
           const resolver = makePortalResolver(
             client,
             heldChannels(),
-            (channelID, channelKey, author) => {
+            (channelID, channelKey, author, manifest) => {
               if (!appKeyHex) return
               // Unawaited, like every other read of a channel's engagement: the posts are
               // what the row is waiting on, and counts arriving a moment behind them is
@@ -95,6 +95,7 @@ export function usePortalResolution() {
                 channelID,
                 channelKey,
                 author,
+                manifest,
               )
             },
             // A portal to a comment reads the comment out of what the HOST publishes, which

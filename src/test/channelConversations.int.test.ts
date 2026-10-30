@@ -23,6 +23,7 @@ vi.mock('../lib/gestures', async () =>
 
 import { createChannel, newChannelKey } from '../core/channels'
 import { channelKeyFromBase64 } from '../core/crypto'
+import type { ChannelManifest } from '../core/types'
 import {
   readConversation,
   warmChannelConversations,
@@ -66,7 +67,7 @@ async function aChannelWithComments(did: string, bodies: string[]) {
   )
 
   const k = channelKeyFromBase64(created.channelKey)
-  const { engagement_subject } = await import(
+  const { engagement_subject, manifest_stamp_conversations } = await import(
     '../../crates/pin-core/pkg/pin_core.js'
   )
   const subject = engagement_subject(created.channelID, PUBLISHED_AT, undefined)
@@ -77,7 +78,13 @@ async function aChannelWithComments(did: string, bodies: string[]) {
       withheld: [],
     },
   })
-  return { ...created, subject, author: alice }
+  // Committed again, as the engagement pass does on a channel's first conversations, which
+  // is what makes its manifest say there are some.
+  const manifest = JSON.parse(
+    manifest_stamp_conversations(JSON.stringify(created.manifest), true),
+  ) as ChannelManifest
+  await commitChannelManifest(alice.appKeyHex, created.channelKey, manifest)
+  return { ...created, manifest, subject, author: alice }
 }
 
 describe('integration: a channel’s published conversation reaches a reader', () => {
@@ -97,6 +104,7 @@ describe('integration: a channel’s published conversation reaches a reader', (
       channel.channelID,
       channel.channelKey,
       channel.author.didDht,
+      channel.manifest,
     )
 
     // Read by the item, not by the subject: a screen knows what it is rendering and the
@@ -122,6 +130,7 @@ describe('integration: a channel’s published conversation reaches a reader', (
       channel.channelID,
       channel.channelKey,
       channel.author.didDht,
+      channel.manifest,
     )
 
     const held = await readConversation(FAKE_APP_KEY_HEX, {
@@ -141,6 +150,7 @@ describe('integration: a channel’s published conversation reaches a reader', (
       channel.channelID,
       channel.channelKey,
       channel.author.didDht,
+      channel.manifest,
     )
 
     // A different item in the same channel. Absent reads the same as none to a screen, so
@@ -176,10 +186,30 @@ describe('integration: a channel’s published conversation reaches a reader', (
       created.channelID,
       created.channelKey,
       alice.didDht,
+      created.manifest,
     )
     expect(
       await readConversation(FAKE_APP_KEY_HEX, {
         channelID: created.channelID,
+        publishedAt: PUBLISHED_AT,
+      }),
+    ).toBeNull()
+  })
+
+  it('reads nothing when the manifest does not say there are conversations', async () => {
+    // The pointer is there and answers; a manifest committed without the flag is a channel
+    // whose reader never asks it.
+    const channel = await aChannelWithComments('did:plc:conv6', ['unasked'])
+    await warmChannelConversations(
+      FAKE_APP_KEY_HEX,
+      channel.channelID,
+      channel.channelKey,
+      channel.author.didDht,
+      { ...channel.manifest, conversations: undefined },
+    )
+    expect(
+      await readConversation(FAKE_APP_KEY_HEX, {
+        channelID: channel.channelID,
         publishedAt: PUBLISHED_AT,
       }),
     ).toBeNull()
@@ -208,6 +238,7 @@ describe('integration: a channel’s published conversation reaches a reader', (
       channel.channelID,
       channel.channelKey,
       channel.author.didDht,
+      channel.manifest,
     )
 
     const item = { channelID: channel.channelID, publishedAt: PUBLISHED_AT }
