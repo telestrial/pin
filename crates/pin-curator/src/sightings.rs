@@ -194,7 +194,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                     reason: format!("unsupported channel manifest version {}", manifest.version),
                 };
             }
-            let (conversations_url, conversations) = reading.conversations().await;
+            let (conversations_url, conversations) = reading.conversations(&manifest).await;
             if !own {
                 let seen = Seen::Manifest {
                     manifest: &manifest,
@@ -338,9 +338,16 @@ impl<N: crate::net::Network> Reading<'_, N> {
     }
 
     /// Every conversation the channel publishes, by subject, with the object they were read
-    /// from. Empty with no object when it publishes none; `None` when they could not be read,
-    /// which says nothing about who commented.
-    async fn conversations(&self) -> (Option<String>, Option<BTreeMap<String, Conversation>>) {
+    /// from. Empty with no object when it publishes none — which the manifest says, so a
+    /// channel nobody has commented on costs no pointer read; `None` when they could not be
+    /// read, which says nothing about who commented.
+    async fn conversations(
+        &self,
+        manifest: &ChannelManifest,
+    ) -> (Option<String>, Option<BTreeMap<String, Conversation>>) {
+        if manifest.conversations != Some(true) {
+            return (None, Some(BTreeMap::new()));
+        }
         let Ok((url, served)) = self.conversations_pointer().await else {
             return (None, None);
         };
@@ -657,11 +664,26 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
     let Some(url) = pin_channel::manifest_url_in(&records) else {
         return ChannelRead::Not;
     };
-    let pointer = reading.conversations_pointer().await;
+    // Unchanged when the manifest is the one last read and so are the conversations. A
+    // manifest that last read with no conversations says the same now, since the first
+    // publish of a channel's conversations recommits its manifest (see `own_manifest`); only
+    // one that had some needs its pointer read to tell.
     let held = channel_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &channel_id).await;
-    if let (Some(held), Ok((conv_url, _))) = (&held, &pointer) {
-        if held.manifest_url.as_deref() == Some(url.as_str()) && held.conversations_url == *conv_url
-        {
+    let mut pointer = None;
+    if let Some(held) = held
+        .as_ref()
+        .filter(|h| h.manifest_url.as_deref() == Some(url.as_str()))
+    {
+        let unchanged = match &held.conversations_url {
+            None => true,
+            Some(held_conv) => {
+                let read = reading.conversations_pointer().await;
+                let same = matches!(&read, Ok((Some(c), _)) if c == held_conv);
+                pointer = Some(read);
+                same
+            }
+        };
+        if unchanged {
             let people = held.people.iter().map(|n| n.did.clone()).collect();
             crate::discover::ask_about_unread(
                 ctx,
@@ -684,6 +706,11 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
             if manifest.version != pin_manifest::CHANNEL_MANIFEST_VERSION {
                 return ChannelRead::Not;
             }
+            let pointer = match pointer {
+                _ if manifest.conversations != Some(true) => Ok((None, None)),
+                Some(read) => read,
+                None => reading.conversations_pointer().await,
+            };
             let (conv_url, conversations) = match pointer {
                 Ok((Some(conv_url), conv_served)) => {
                     let read = reading.open_conversations(&conv_url, conv_served).await;
@@ -871,7 +898,8 @@ mod tests {
         .to_string()
     }
 
-    /// Put a channel's manifest, and its conversations when given, on the fake network.
+    /// Put a channel's manifest, and its conversations when given, on the fake network. The
+    /// manifest says whether there are conversations, as the author's commit makes it say.
     fn publish(
         world: &std::sync::Arc<World>,
         k: &[u8; 32],
@@ -880,6 +908,9 @@ mod tests {
         manifest_json: &str,
         conversations: Option<(&str, &str)>,
     ) {
+        let manifest_json =
+            &crate::own_manifest::stamp_conversations(manifest_json, conversations.is_some())
+                .unwrap();
         let sealing = pin_channel::author_sealing_at(&AUTHOR, k, 1, members_only);
         let blob = pin_channel::seal(
             &sealing,
@@ -902,6 +933,40 @@ mod tests {
                 pin_channel::conversations_records(url),
             );
         }
+    }
+
+    /// A CHANNEL WHOSE MANIFEST SAYS NO CONVERSATIONS HAS ITS POINTER LEFT UNREAD: the pointer
+    /// is there and names somebody, and the visit names only what the manifest does.
+    #[tokio::test]
+    async fn a_manifest_without_conversations_leaves_their_pointer_unread() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
+        );
+        // The same channel, its manifest committed again before any conversations were.
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m2",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+
+        let visit =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        assert!(matches!(visit, ChannelVisit::Read { .. }), "{visit:?}");
+        let sighting = held(&john, &OPEN).await.expect("recorded");
+        assert_eq!(how_of(&sighting, COMMENTER), Vec::<How>::new());
+        assert_eq!(sighting.conversations_url, None);
     }
 
     /// When the sighting's entry was last written, or `None` when there is none.
@@ -1119,6 +1184,39 @@ mod tests {
         assert_eq!(sighting.manifest_url.as_deref(), Some("sia://m1"));
         assert_eq!(sighting.conversations_url.as_deref(), Some("sia://c1"));
         assert_eq!(sighting.people.len(), 5);
+    }
+
+    /// The queue's read leaves the conversations pointer unread too when the manifest says
+    /// there are none, so the commenter it names is never queued.
+    #[tokio::test]
+    async fn a_queue_read_leaves_an_unflagged_conversations_pointer_unread() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
+        );
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m2",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, None)]);
+        world.publish(COMMENTER, "sia://commenter-dir", serde_json::json!({}));
+
+        let drained = read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+        assert_eq!(drained.channels, [super::ChannelRead::Read]);
+        assert_eq!(drained.new, [crate::own_did(&AUTHOR)]);
+        let sighting = held(&john, &OPEN).await.expect("recorded");
+        assert_eq!(sighting.conversations_url, None);
     }
 
     /// AN UNCHANGED CHANNEL COSTS ITS TWO LOOKUPS AND NOTHING ELSE: both pointers still name
