@@ -185,6 +185,11 @@ pub struct EngagementOutcome {
     pub owed_left: usize,
     /// Whether this report is from taking knocks rather than from a pass.
     pub knocks_taken: bool,
+    /// Whether this report is from the floor lane: uploads a knock's folds left to it.
+    pub floor_lane: bool,
+    /// Owned channels whose floor a knock's folds moved, for the floor lane to upload. Not
+    /// reported: the floor lane's own report says what was uploaded.
+    pub floors_due: BTreeSet<String>,
     /// Moved knocks from somebody this identity follows, queued to be read now.
     pub moved: usize,
     /// Channels whose floor was checked: those whose subjects folded, and every owned one on
@@ -2070,8 +2075,31 @@ pub async fn take_knocks<N: crate::net::Network>(
     )
     .await?;
 
+    // The floor is left to the floor lane: its uploads take seconds each, and the next knock
+    // should not wait behind them. A floor this process dies before uploading is caught by the
+    // next crawl, which checks every owned channel's.
+    outcome.floors_due = folded
+        .channels
+        .into_iter()
+        .filter(|c| owned_channel_key(&settings, c).is_some())
+        .collect();
+
+    Ok(outcome)
+}
+
+/// Upload the floor of each owned channel in `channels`: the floor lane's work, for the
+/// channels a knock's folds moved.
+pub async fn publish_floors<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    channels: &BTreeSet<String>,
+) -> Result<EngagementOutcome, String> {
+    let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
     let seated = crate::members::seated_channels(&ctx.doc, ctx.author_id).await?;
-    for channel_id in &folded.channels {
+    let mut outcome = EngagementOutcome {
+        floor_lane: true,
+        ..Default::default()
+    };
+    for channel_id in channels {
         let Some(k) = owned_channel_key(&settings, channel_id) else {
             continue;
         };
@@ -2084,7 +2112,6 @@ pub async fn take_knocks<N: crate::net::Network>(
         )
         .await;
     }
-
     Ok(outcome)
 }
 
@@ -3178,6 +3205,11 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
         }
     };
 
+    // Floors a knock's folds moved, waiting for the floor lane. In memory: a restart that
+    // drops one leaves it to the crawl, which checks every owned channel's floor.
+    let floors_due: std::sync::Mutex<BTreeSet<String>> = Default::default();
+    let (floors_asked, floors_wait) = async_channel::bounded::<()>(1);
+
     // Knocks, beside the passes rather than between them, so a crawl spending minutes on the
     // network never holds a knock back. The two meet only at the fold, which a lock takes in
     // turn. Reported only when there was something to take, so a start with nothing owed says
@@ -3185,19 +3217,49 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
     let knocks = async {
         loop {
             if knocked_or_owed(&ctx).await {
-                on_pass(
-                    take_knocks(&ctx, &own_did, now_iso())
-                        .await
-                        .map_err(|e| format!("taking knocks: {e}")),
-                );
+                let taken = take_knocks(&ctx, &own_did, now_iso())
+                    .await
+                    .map_err(|e| format!("taking knocks: {e}"));
+                if let Ok(o) = &taken {
+                    if !o.floors_due.is_empty() {
+                        floors_due
+                            .lock()
+                            .expect("floors due")
+                            .extend(o.floors_due.iter().cloned());
+                        let _ = floors_asked.try_send(());
+                    }
+                }
+                on_pass(taken);
             }
             n0_future::future::race(pin_rpc::wait(&ctx.inbox), n0_future::time::sleep(cadence))
                 .await;
         }
     };
 
-    n0_future::future::race(pump, n0_future::future::race(passes, knocks)).await;
-    unreachable!("the pump, the passes and the knocks all run forever")
+    // The floor lane: uploads for what the knocks folded, beside them, so a knock is taken
+    // while the last one's floor is still uploading. What arrives meanwhile is uploaded on
+    // the next turn, together.
+    let floors = async {
+        loop {
+            let _ = floors_wait.recv().await;
+            let channels = std::mem::take(&mut *floors_due.lock().expect("floors due"));
+            if channels.is_empty() {
+                continue;
+            }
+            on_pass(
+                publish_floors(&ctx, &channels)
+                    .await
+                    .map_err(|e| format!("publishing floors: {e}")),
+            );
+        }
+    };
+
+    n0_future::future::race(
+        pump,
+        n0_future::future::race(passes, n0_future::future::race(knocks, floors)),
+    )
+    .await;
+    unreachable!("the pump, the passes, the knocks and the floors all run forever")
 }
 
 #[cfg(test)]

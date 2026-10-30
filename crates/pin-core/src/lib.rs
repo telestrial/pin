@@ -1060,6 +1060,7 @@ pub async fn start_engagement_loop(
                         "retractionsNotOurs": o.retractions_not_ours,
                         "retractionsIgnored": o.retractions_ignored,
                         "knocksTaken": o.knocks_taken,
+                        "floorLane": o.floor_lane,
                         "folded": o.folded,
                         "owed": o.owed,
                         "owedLeft": o.owed_left,

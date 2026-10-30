@@ -1749,7 +1749,13 @@ pub async fn curator_start_engagement(
                     {
                         // What took the knocks says so, apart from a pass: the two now run
                         // separately, and which one did the work is half of reading the line.
-                        let what = if o.knocks_taken { "knocks" } else { "engagement" };
+                        let what = if o.floor_lane {
+                            "floors"
+                        } else if o.knocks_taken {
+                            "knocks"
+                        } else {
+                            "engagement"
+                        };
                         log::info!(
                             "curator {what}: reached {} unreachable {} added {} withdrawn {} folded {} owed {} owed-left {} floors {} tallies {} cleared {} rejected {} not-ours {} published {} publish-failed {} member-bands {} members-failed {} invitations {} requests {} denials {} left {} held-back {} | knocks: accepted {} rejected {} not-ours {} stale {} refused {} moved {} | withdrawals: applied {} rejected {} not-ours {} ignored {}{}{}",
                             o.reached, o.unreachable, o.added, o.withdrawn, o.folded, o.owed,

@@ -1444,6 +1444,93 @@ mod loops {
         );
     }
 
+    /// A KNOCK IS TAKEN WHILE THE LAST ONE'S FLOOR IS STILL UPLOADING.
+    ///
+    /// The floor lock is held here, standing in for an upload that takes seconds. Two likes
+    /// knocked one after the other are each taken and folded with the floor still blocked,
+    /// and the floor lane reports once the lock comes back.
+    #[tokio::test]
+    async fn a_knock_is_taken_while_a_floor_uploads() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        me.follows_and_publishes(&[]).await;
+        let subject = pin_crypto::engagement_subject(
+            &pin_crypto::channel_id(&me.channel_key()),
+            "2026-09-12T00:00:00.000Z",
+        );
+        let like = |seed: u8| {
+            let stranger = [seed; 32];
+            pin_engagement::Endorsement::sign(
+                &pin_derive::did_dht_seed(&stranger),
+                pin_engagement::KIND_LIKE,
+                &subject,
+                "version-1",
+                "2026-09-26T00:00:00.000Z",
+                None,
+            )
+            .expect("sign")
+        };
+        let ctx = me.engagement_ctx();
+        let inbox = ctx.inbox.clone();
+        let floor_lock = ctx.floor_lock.clone();
+        let knock =
+            |seed: u8| {
+                assert!(pin_rpc::HeyHandler::new(inbox.clone()).accept_knock(
+                    &pin_rpc::hey_request(&serde_json::to_value(like(seed)).unwrap())
+                ));
+            };
+        let taken = |passes: &Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>| {
+            passes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.as_ref().is_ok_and(|o| o.knocks_taken && o.knocked == 1))
+                .count()
+        };
+        let floors = |passes: &Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>| {
+            passes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.as_ref().is_ok_and(|o| o.floor_lane && o.floors == 1))
+                .count()
+        };
+        let until = |passes: Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>,
+                     done: Box<dyn Fn(&Arc<Mutex<Vec<_>>>) -> bool>| async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                if done(&passes) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        };
+
+        driving_engagement_with(ctx, &me, |passes| async move {
+            // Past the first pass, which publishes floors of its own.
+            assert!(folds_reach(&passes, 1, Duration::from_secs(3)).await);
+            let held = floor_lock.hold("test").await;
+            knock(7);
+            assert!(
+                until(passes.clone(), Box::new(move |p| taken(p) == 1)).await,
+                "the first knock is taken"
+            );
+            knock(8);
+            assert!(
+                until(passes.clone(), Box::new(move |p| taken(p) == 2)).await,
+                "and the second, with the first one's floor still blocked"
+            );
+            assert_eq!(floors(&passes), 0, "nothing has reached the floor yet");
+            drop(held);
+            assert!(
+                until(passes.clone(), Box::new(move |p| floors(p) >= 1)).await,
+                "the floor lane reports once it can upload"
+            );
+        })
+        .await;
+    }
+
     /// Wait for at least `n` engagement passes, or give up after `within`.
     async fn folds_reach(
         passes: &Arc<Mutex<Vec<Result<crate::EngagementOutcome, String>>>>,
