@@ -2083,8 +2083,8 @@ pub async fn take_knocks<N: crate::net::Network>(
     Ok(outcome)
 }
 
-/// Publish a channel's floor — its conversations, its tallies, and its member tree when
-/// anyone has been seated in it — onto Sia behind their pointers. Each is fingerprinted, so
+/// Publish a channel's floor — its member tree when anyone has been seated in it, then its
+/// conversations and its tallies — onto Sia behind their pointers. Each is fingerprinted, so
 /// a channel whose floor has not moved uploads nothing.
 async fn publish_floor<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
@@ -2094,28 +2094,9 @@ async fn publish_floor<N: crate::net::Network>(
     outcome: &mut EngagementOutcome,
 ) {
     outcome.floors += 1;
-    match publish_channel_conversations(ctx, channel_id, k).await {
-        Ok(true) => outcome.comments.published_floor += 1,
-        Ok(false) => {}
-        Err(e) => {
-            outcome.comments.floor_failed += 1;
-            outcome
-                .problems
-                .push(problem(channel_id, "conversations floor", &e));
-        }
-    }
-    match publish_channel_tallies(ctx, channel_id, k).await {
-        Ok(true) => outcome.published += 1,
-        Ok(false) => {}
-        Err(e) => {
-            outcome.publish_failed += 1;
-            outcome
-                .problems
-                .push(problem(channel_id, "tallies floor", &e));
-        }
-    }
-    // The member tree, for a channel anyone has been seated in, on the same terms: an
-    // unchanged tree costs reads and fingerprints and uploads nothing.
+    // The member tree first, for a channel anyone has been seated in: somebody just seated is
+    // waiting on it for their key, where the counts and conversations below can wait the
+    // seconds their uploads take. On the same terms: an unchanged tree uploads nothing.
     if seated {
         let sink = crate::members::LiveMembersSink::new(ctx.sia.clone());
         match crate::members::publish_members(
@@ -2143,6 +2124,26 @@ async fn publish_floor<N: crate::net::Network>(
                     .problems
                     .push(problem(channel_id, "member tree", &e));
             }
+        }
+    }
+    match publish_channel_conversations(ctx, channel_id, k).await {
+        Ok(true) => outcome.comments.published_floor += 1,
+        Ok(false) => {}
+        Err(e) => {
+            outcome.comments.floor_failed += 1;
+            outcome
+                .problems
+                .push(problem(channel_id, "conversations floor", &e));
+        }
+    }
+    match publish_channel_tallies(ctx, channel_id, k).await {
+        Ok(true) => outcome.published += 1,
+        Ok(false) => {}
+        Err(e) => {
+            outcome.publish_failed += 1;
+            outcome
+                .problems
+                .push(problem(channel_id, "tallies floor", &e));
         }
     }
 }
