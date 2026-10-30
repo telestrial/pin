@@ -1787,16 +1787,49 @@ async fn drop_unsubscribed(ctx: &PullContext, wanted: &[(&str, &str, &str)]) -> 
 /// AN ASK RUNS A PASS AT ONCE: a membership taken is a channel whose key is one climb away,
 /// and waiting out the cadence for it is the member staring at a channel that says its key
 /// has not arrived.
+///
+/// AND A CLIMB THAT FINDS NO TREE IS TRIED AGAIN SOON: the invitation is knocked the moment
+/// the author seats somebody, while the tree it opens is published by the author's next
+/// engagement pass, seconds to tens of seconds later. See `next_pull_wait`.
 pub async fn run_pull_loop(
     ctx: PullContext,
     cadence: Duration,
     on_pass: impl Fn(Result<PullOutcome, String>),
 ) -> ! {
     let asked = ctx.asks.pull_asked();
+    let mut retries = 0usize;
     loop {
         let outcome = pull_once(&ctx).await;
+        let unpublished = matches!(&outcome, Ok(o) if o.climb.unpublished > 0);
         on_pass(outcome);
-        n0_future::future::race(n0_future::time::sleep(cadence), asked.wait()).await;
+        let wait;
+        (wait, retries) = next_pull_wait(unpublished, retries, cadence);
+        n0_future::future::race(n0_future::time::sleep(wait), asked.wait()).await;
+    }
+}
+
+/// How long the pull loop waits before re-climbing a membership whose tree was not
+/// published, one entry per retry, after which it falls back to the cadence. PROVISIONAL
+/// (2026-10-30): sized from one trio run, where the author's tree landed 32 s after the
+/// invitation (three Sia uploads in a row); the sum covers that with room.
+const UNPUBLISHED_CLIMB_WAITS: [Duration; 4] = [
+    Duration::from_secs(3),
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+    Duration::from_secs(24),
+];
+
+/// The wait after a pull pass and the retry count to carry: the next unpublished-climb wait
+/// while a pass still finds a membership with no tree and retries remain, the cadence
+/// otherwise. A pass that finds every tree resets the count, so the next membership taken
+/// gets the short waits again. Never longer than the cadence.
+fn next_pull_wait(unpublished: bool, retries: usize, cadence: Duration) -> (Duration, usize) {
+    if !unpublished {
+        return (cadence, 0);
+    }
+    match UNPUBLISHED_CLIMB_WAITS.get(retries) {
+        Some(wait) => ((*wait).min(cadence), retries + 1),
+        None => (cadence, retries),
     }
 }
 
@@ -1827,6 +1860,27 @@ mod tests {
         )
         .unwrap()
         .into_bytes()
+    }
+
+    #[test]
+    fn an_unpublished_climb_is_retried_soon_then_at_the_cadence() {
+        let cadence = Duration::from_secs(90);
+        let mut retries = 0;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let wait;
+            (wait, retries) = next_pull_wait(true, retries, cadence);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [3, 6, 12, 24, 90, 90]);
+        // Every tree found: back to the cadence, and the short waits are there again next time.
+        assert_eq!(next_pull_wait(false, retries, cadence), (cadence, 0));
+        assert_eq!(next_pull_wait(true, 0, cadence).0.as_secs(), 3);
+        // Never longer than the cadence.
+        assert_eq!(
+            next_pull_wait(true, 3, Duration::from_secs(10)).0,
+            Duration::from_secs(10)
+        );
     }
 
     #[test]
