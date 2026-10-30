@@ -297,6 +297,15 @@ pub struct ChannelManifest {
     /// existed before this field is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comments: Option<bool>,
+    /// Whether this channel has published its conversations. A reader reads the
+    /// conversations pointer only when this says so, so a channel nobody has commented on
+    /// costs a reader no lookup for a pointer that was never signed.
+    ///
+    /// Written by the Curator's own-manifest commit and by nothing else, from whether the
+    /// channel's conversations have been published — never carried by a caller, so an edit
+    /// built from a copy that predates it cannot take it away. Absent reads as none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversations: Option<bool>,
     pub items: Vec<ItemRef>,
     /// Posts from elsewhere this channel circulates. A sibling array rather than a
     /// variant of `ItemRef`, because a portal has none of what an item is made of — no
@@ -354,6 +363,7 @@ pub fn create_channel(new: NewChannel, now: &str) -> ChannelManifest {
         cover: new.cover,
         language: None,
         comments: Some(new.comments.unwrap_or(true)),
+        conversations: None,
         items: Vec::new(),
         reposts: None,
     }
@@ -827,6 +837,7 @@ mod tests {
             cover: None,
             language: None,
             comments: None,
+            conversations: None,
             items,
             reposts: None,
         }

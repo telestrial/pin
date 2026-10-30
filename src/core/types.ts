@@ -194,6 +194,10 @@ export type ChannelManifest = {
   // Absent reads as OFF, so every channel that existed before the field is one
   // with comments off: the calm shape stays available rather than contradicted.
   comments?: boolean
+  // Whether this channel has published its conversations; a reader reads the
+  // conversations pointer only when this says so. Written by the Curator's
+  // own-manifest commit alone. Absent reads as none.
+  conversations?: boolean
   items: ItemRef[]
   // Posts from elsewhere this channel circulates. A sibling array rather than a
   // variant of ItemRef: a portal has none of what an item is made of (no itemURL,
