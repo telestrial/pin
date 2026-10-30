@@ -88,6 +88,10 @@ pub struct EngagementContext<N: crate::net::Network> {
     /// the log as it stands when it lists it, and one listed before another's write but
     /// published after it would put back a count that write had moved.
     pub fold_lock: FoldLock,
+    /// Held while a channel's floor is uploaded, so the pass and the floor lane never upload
+    /// one at once: two uploads of one floor would each record its object and leave the
+    /// other's behind.
+    pub floor_lock: FoldLock,
     /// What a command asks of this loop: a pass now, which never crawls.
     pub asks: crate::Asks,
 }
@@ -108,19 +112,20 @@ impl Default for FoldLock {
     }
 }
 
-/// How long a fold may wait on another before the wait is said: the other is holding the
-/// lock through a fold, which takes local reads and writes and no network.
+/// How long a holder may wait on another before the wait is said. For the fold lock the
+/// other is holding it through local reads and writes and no network; for the floor lock,
+/// through Sia uploads, which this is short of.
 const FOLD_WAIT_SAID: Duration = Duration::from_secs(10);
 
 impl FoldLock {
     /// Wait for the lock, saying so when the wait runs long.
-    async fn hold(&self, who: &str) -> FoldHeld<'_> {
+    pub(crate) async fn hold(&self, who: &str) -> FoldHeld<'_> {
         let asked = n0_future::time::Instant::now();
         let _ = self.take.recv().await;
         let waited = asked.elapsed();
         if waited >= FOLD_WAIT_SAID {
             log::warn!(
-                "curator {who}: waited {}s for another fold to finish",
+                "curator {who}: waited {}s for the other holder to finish",
                 waited.as_secs()
             );
         }
@@ -129,7 +134,7 @@ impl FoldLock {
 }
 
 /// The lock, held until dropped.
-struct FoldHeld<'a>(&'a FoldLock);
+pub(crate) struct FoldHeld<'a>(&'a FoldLock);
 
 impl Drop for FoldHeld<'_> {
     fn drop(&mut self) {
@@ -2093,6 +2098,7 @@ async fn publish_floor<N: crate::net::Network>(
     seated: bool,
     outcome: &mut EngagementOutcome,
 ) {
+    let _held = ctx.floor_lock.hold("floor").await;
     outcome.floors += 1;
     // The member tree first, for a channel anyone has been seated in: somebody just seated is
     // waiting on it for their key, where the counts and conversations below can wait the

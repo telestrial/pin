@@ -1030,6 +1030,7 @@ pub async fn start_engagement_loop(
         inbox: eng.hey_inbox.clone(),
         instance_id: eng.endpoint.id().to_string(),
         fold_lock: Default::default(),
+        floor_lock: Default::default(),
         asks: eng.asks.clone(),
     };
     wasm_bindgen_futures::spawn_local(async move {

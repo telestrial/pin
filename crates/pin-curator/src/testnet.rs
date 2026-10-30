@@ -563,6 +563,7 @@ impl Identity {
             inbox: pin_rpc::new_inbox(),
             instance_id: TEST_INSTANCE.to_string(),
             fold_lock: Default::default(),
+            floor_lock: Default::default(),
             asks: Default::default(),
         }
     }
