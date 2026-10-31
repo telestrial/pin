@@ -21,7 +21,7 @@
 //! them from whatever else the workspace happens to build.
 
 use iroh::endpoint::presets::{Minimal, Preset};
-use iroh::endpoint::Builder;
+use iroh::endpoint::{Builder, NetReportConfig};
 use iroh::{RelayMap, RelayMode};
 use url::Url;
 
@@ -74,6 +74,21 @@ impl Relays {
     pub fn pkarr(&self) -> &[String] {
         &self.pkarr
     }
+
+    /// Whether iroh's captive-portal check can reach these iroh relays.
+    ///
+    /// The check asks `http://<relay host>/generate_204`, dropping the relay URL's port, so
+    /// it reaches a relay only on port 80. A relay URL naming its own port — every relay on
+    /// this machine, at 3340 — sends the check to a port nothing serves. On Windows a
+    /// refused loopback connection takes about two seconds, which is the check's own
+    /// timeout, so each first network report logged `probe timed out` at WARN, and it
+    /// could never have answered anyway.
+    pub fn captive_portal_reachable(&self) -> bool {
+        self.iroh
+            .urls::<Vec<_>>()
+            .iter()
+            .all(|url| url.port().is_none())
+    }
 }
 
 /// Configure an endpoint to reach the network through these relays and no others.
@@ -88,11 +103,15 @@ impl Preset for &Relays {
     fn apply(self, builder: Builder) -> Builder {
         use iroh::address_lookup::{PkarrPublisher, PkarrResolver};
 
+        let mut net_report = NetReportConfig::default();
+        net_report.captive_portal_check = self.captive_portal_reachable();
+
         Minimal
             .apply(builder)
             .address_lookup(PkarrPublisher::builder(self.node_pkarr.clone()))
             .address_lookup(PkarrResolver::builder(self.node_pkarr.clone()))
             .relay_mode(RelayMode::Custom(self.iroh.clone()))
+            .net_report_config(net_report)
     }
 }
 
@@ -121,6 +140,28 @@ mod tests {
     /// An empty list is refused rather than filled in. Answering it with a public relay
     /// would mean an instance nobody configured still reaches the network, which reads
     /// as working and is the failure hardest to notice.
+    #[test]
+    fn the_captive_portal_check_runs_only_where_it_can_answer() {
+        let pkarr = v(&["http://localhost:6881"]);
+        let ours = Relays::parse(&pkarr, &v(&["http://localhost:3340"])).unwrap();
+        assert!(!ours.captive_portal_reachable());
+        let public = Relays::parse(
+            &pkarr,
+            &v(&["https://use1-1.relay.n0.iroh-canary.iroh.link"]),
+        )
+        .unwrap();
+        assert!(public.captive_portal_reachable());
+        let mixed = Relays::parse(
+            &pkarr,
+            &v(&[
+                "https://use1-1.relay.n0.iroh-canary.iroh.link",
+                "http://localhost:3340",
+            ]),
+        )
+        .unwrap();
+        assert!(!mixed.captive_portal_reachable());
+    }
+
     #[test]
     fn an_empty_list_is_refused_rather_than_defaulted() {
         assert!(Relays::parse(&[], &v(&["http://localhost:3340"])).is_err());
