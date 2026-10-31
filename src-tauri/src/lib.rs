@@ -210,6 +210,8 @@ pub fn run() {
             if cfg!(debug_assertions) {
                 app.handle().plugin(log_plugin())?;
             }
+            // After the logger, which decides what of iroh's `tracing` is written.
+            pin_rpc::trace_log::install();
             tray::init(app.handle())?;
             Ok(())
         })

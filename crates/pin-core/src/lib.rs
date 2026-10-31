@@ -112,6 +112,8 @@ pub fn start() {
     if log::set_logger(&CONSOLE).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+    // After the logger, which decides what of iroh's `tracing` reaches the console.
+    pin_rpc::trace_log::install();
 }
 
 #[wasm_bindgen]
