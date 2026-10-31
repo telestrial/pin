@@ -4776,6 +4776,7 @@ name = "pin-sia"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "http",
  "pin-crypto",
  "pin-derive",
  "serde",

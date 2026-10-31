@@ -167,6 +167,24 @@ pub fn slab_key_string(slab: &Slab) -> String {
         .collect()
 }
 
+/// Whether an object call's error is the indexer saying the object is not in this account.
+///
+/// Read from text because the SDK flattens the indexer's typed status into a string for
+/// every object call (`Error::App(format!("{e:?}"))`, through 0.13.5 and upstream master as
+/// of 2026-10-22), so `Api(404, "object not found\n")` arrives as its debug form. The
+/// indexer answers 404 with that body only when no object with the key exists in the
+/// caller's account; an unknown route says `404 page not found`, anything else is a 500.
+/// If the wording ever changes this reads false and a missing object is a failure again,
+/// never the reverse. The SDK sorts indexer errors by body text itself
+/// (`ERROR_OBJECT_UNPINNED_SLAB` in `app_client/http.rs`).
+///
+/// A possible fix upstream: map the object calls through `Error::from`, which yields the
+/// typed `Error::AppClient(AppApiError::Api(StatusCode, _))` the SDK documents for telling
+/// cases apart, and match `StatusCode::NOT_FOUND` here instead.
+pub fn is_object_not_found(sdk_message: &str) -> bool {
+    sdk_message.starts_with("Api(404, \"object not found")
+}
+
 /// What `Session::reclaim` did.
 #[derive(Debug)]
 pub struct Reclaimed {
@@ -670,13 +688,17 @@ impl Session {
         .await
     }
 
+    /// Delete an object from this account. An object already gone counts as deleted, so a
+    /// retry, or a second device reclaiming the same object, converges.
     pub async fn delete_object(&self, id: &str) -> Result<(), String> {
         let hash: Hash256 = id.parse().map_err(|e| format!("bad object id: {e:?}"))?;
         let sdk = self.sdk().await?;
         drive(async move {
-            sdk.delete_object(&hash)
-                .await
-                .map_err(|e| format!("delete: {e}"))
+            match sdk.delete_object(&hash).await {
+                Ok(()) => Ok(()),
+                Err(sia_storage::Error::App(m)) if is_object_not_found(&m) => Ok(()),
+                Err(e) => Err(format!("delete: {e}")),
+            }
         })
         .await
     }
@@ -796,6 +818,27 @@ mod tests {
             app_meta().id.to_string(),
             "f6b7539e181e45ee750a491a58aa8392830a17c402115cf47c6e7dfe9f7ffcb0"
         );
+    }
+
+    // Built from the SDK's own error and printed as its object calls print it, so an upgrade
+    // that changes the format fails here rather than turning every 404 into a failure.
+    fn printed(status: u16, body: &str) -> String {
+        let status = http::StatusCode::from_u16(status).unwrap();
+        format!("{:?}", sia_storage::AppApiError::Api(status, body.into()))
+    }
+
+    #[test]
+    fn a_missing_object_reads_as_not_found() {
+        assert!(is_object_not_found(&printed(404, "object not found\n")));
+    }
+
+    #[test]
+    fn other_indexer_errors_do_not_read_as_not_found() {
+        assert!(!is_object_not_found(&printed(404, "404 page not found\n")));
+        assert!(!is_object_not_found(&printed(500, "object not found\n")));
+        assert!(!is_object_not_found(&printed(500, "internal error\n")));
+        assert!(!is_object_not_found(&printed(401, "unauthorized\n")));
+        assert!(!is_object_not_found("timed out"));
     }
 
     #[test]
