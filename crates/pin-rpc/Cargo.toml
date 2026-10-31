@@ -17,6 +17,10 @@ rust-version = "1.95"
 # wait to be told a knock landed instead of looking on a timer.
 async-channel = "2"
 iroh = "1.0.1"
+# `trace_log` carries iroh's `tracing` events into the `log` output both platforms
+# write. Both already in the tree via iroh.
+log = "0.4"
+tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Parsing a configured relay URL up front, so applying a preset stays infallible.

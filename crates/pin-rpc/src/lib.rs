@@ -64,6 +64,7 @@
 //! of a native copy and a wasm copy that could drift apart.
 
 pub mod relays;
+pub mod trace_log;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
