@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { fullReset } from '../lib/fullReset'
+import { confirmFullReset } from '../lib/fullReset'
 import { type ThemeMode, useAuthStore } from '../stores/auth'
 import { CopyButton } from './ui/CopyButton'
 
@@ -20,16 +20,10 @@ export function SettingsView() {
   }, [client])
 
   const handleFullReset = async () => {
-    const confirmation = window.prompt(
-      'FULL RESET permanently deletes everything — every channel, post, file, ' +
-        'subscription, profile, and setting on Sia — and signs you out. This ' +
-        'cannot be undone.\n\nType RESET to confirm.',
-    )
-    if (confirmation !== 'RESET') return
     setResetting(true)
-    const { client } = useAuthStore.getState()
-    // fullReset reloads the page on completion — nothing after this runs.
-    await fullReset({ client })
+    // A confirmed reset reloads the page — nothing after it runs.
+    if (!(await confirmFullReset(useAuthStore.getState().client)))
+      setResetting(false)
   }
 
   return (

@@ -32,8 +32,10 @@ type CuratorState = {
   // nothing, comments nothing and follows nobody. Loops that publish current state read
   // this before saying so on the network. 'unknown' is a snapshot that exists and could
   // not be reached, which retries; 'ready' covers both a restored doc and an identity
-  // that has published no snapshot at all.
-  docRestore: 'pending' | 'ready' | 'unknown'
+  // that has published no snapshot at all. 'outdated' is a snapshot in a format this
+  // version does not read: no retry will read it, so nothing retries, and the loops stay
+  // held until the account is reset.
+  docRestore: 'pending' | 'ready' | 'unknown' | 'outdated'
   // Whether the REST of the snapshot is back too: the index chunks beyond the first
   // object. Core arrives with the first object and is what `docRestore` reports; the
   // snapshot loop waits on this one as well, because a mirror taken before the chunks are

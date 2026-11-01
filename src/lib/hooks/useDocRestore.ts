@@ -105,10 +105,22 @@ export function useDocRestore() {
         // An identity that has published no snapshot has nothing to put back, which is
         // as restored as it can be — a brand-new account, and the state every account
         // starts in.
-        if (outcome.kind !== 'unknown') {
+        if (outcome.kind === 'restored' || outcome.kind === 'none') {
           useCuratorStore
             .getState()
             .set({ docRestore: 'ready', indexRestore: 'ready' })
+          return
+        }
+        // Written by an older version, and never going to read. Not ready either: the
+        // loops would publish an empty doc as this identity's state. The restore screen
+        // offers a reset.
+        if (outcome.kind === 'outdated') {
+          console.warn(
+            `doc restore: snapshot is in a format this version does not read: ${outcome.error}`,
+          )
+          useCuratorStore
+            .getState()
+            .set({ docRestore: 'outdated', lastError: outcome.error })
           return
         }
         notRead(outcome.error, outcome.core)

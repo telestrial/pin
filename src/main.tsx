@@ -331,7 +331,9 @@ if (import.meta.env.DEV || inTauri()) {
       ? `${o.records} record(s)`
       : o.kind === 'none'
         ? 'no snapshot published'
-        : `UNREADABLE (${o.error})`
+        : o.kind === 'outdated'
+          ? `OUTDATED FORMAT (${o.error})`
+          : `UNREADABLE (${o.error})`
 
   g.__pinMirrorWrite = async (text: string) => {
     const { hex } = await session()

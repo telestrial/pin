@@ -8,6 +8,7 @@ import { opened } from '../lib/openedView'
 import { objectIDsInManifests } from '../lib/scopeRefs'
 import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
+import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
 import { objectIDsReferencedBy, usePinStore } from '../stores/pin'
 import { useReadChannels } from '../stores/reading'
@@ -25,6 +26,7 @@ import { HandleDirectory } from './HandleDirectory'
 import { HomeFeed } from './HomeFeed'
 import { MyStorage } from './MyStorage'
 import { OpenPinLink } from './OpenPinLink'
+import { OutdatedAccount } from './OutdatedAccount'
 import { PinSidebar } from './pin/PinSidebar'
 import { ReadApp } from './read/ReadApp'
 import { ReadAudio } from './read/ReadAudio'
@@ -108,6 +110,7 @@ export function Home({
   const myChannels = useAuthStore((s) => s.myChannels)
   const myDidDht = useAuthStore((s) => s.myDidDht)
   const settingsLoaded = useAuthStore((s) => s.settingsLoaded)
+  const docRestore = useCuratorStore((s) => s.docRestore)
   const addToast = useToastStore((s) => s.addToast)
   // A post or comment page is a view of its channel; one this identity does not read is
   // visited, which records it.
@@ -665,6 +668,8 @@ export function Home({
     }
     return <Compose channels={myChannels} />
   })()
+
+  if (docRestore === 'outdated') return <OutdatedAccount />
 
   if (
     !settingsLoaded &&

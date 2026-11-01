@@ -27,7 +27,8 @@ const { hydrated, settled, docState, tauri, outcome } = vi.hoisted(() => ({
   outcome: {
     value: { kind: 'restored', records: 3 } as
       | { kind: 'restored'; records: number }
-      | { kind: 'unknown'; error: string; core: boolean },
+      | { kind: 'unknown'; error: string; core: boolean }
+      | { kind: 'outdated'; error: string },
   },
 }))
 
@@ -47,7 +48,7 @@ vi.mock('../lib/docsMirror', () => ({
   ) => {
     hydrated.push('read')
     const o = outcome.value
-    if (o.kind === 'restored' || o.core) onCore?.()
+    if (o.kind === 'restored' || (o.kind === 'unknown' && o.core)) onCore?.()
     return o
   },
 }))
@@ -98,6 +99,7 @@ describe('integration: the doc restore across platforms', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -137,6 +139,42 @@ describe('integration: the doc restore across platforms', () => {
 
     expect(useCuratorStore.getState().docRestore).toBe('unknown')
     expect(useCuratorStore.getState().indexRestore).toBe('unknown')
+  })
+
+  it('holds the loops and stops retrying on a snapshot in an older format', async () => {
+    // No retry reads an outdated snapshot, so retrying is a spinner with no end. And it
+    // is not ready either: ready releases the loops to publish an empty doc as this
+    // identity's state.
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    outcome.value = { kind: 'outdated', error: 'not a snapshot first object' }
+
+    renderHook(() => useDocRestore())
+    await settle()
+    await act(async () => {
+      vi.advanceTimersByTime(120_000)
+    })
+    await settle()
+
+    expect(hydrated).toEqual(['read'])
+    expect(useCuratorStore.getState().docRestore).toBe('outdated')
+    expect(useCuratorStore.getState().indexRestore).toBe('pending')
+  })
+
+  it('retries an unreadable snapshot under the same clock', async () => {
+    // The other half of the test above: with the same timers, an unknown read IS
+    // retried, so the outdated case not retrying is the hook's choice and not a clock
+    // that never ran.
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    outcome.value = { kind: 'unknown', error: 'host down', core: false }
+
+    renderHook(() => useDocRestore())
+    await settle()
+    await act(async () => {
+      vi.advanceTimersByTime(120_000)
+    })
+    await settle()
+
+    expect(hydrated.length).toBeGreaterThan(1)
   })
 
   it('leaves the snapshot alone on desktop when the doc is already populated', async () => {

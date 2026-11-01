@@ -42,6 +42,21 @@ export async function fullReset(opts: {
   location.reload()
 }
 
+/** Ask for the typed confirmation, then reset. Resolves false when declined; otherwise
+ *  the page reloads and nothing after this runs. */
+export async function confirmFullReset(
+  client: SiaClient | null,
+): Promise<boolean> {
+  const confirmation = window.prompt(
+    'FULL RESET permanently deletes everything — every channel, post, file, ' +
+      'subscription, profile, and setting on Sia — and signs you out. This ' +
+      'cannot be undone.\n\nType RESET to confirm.',
+  )
+  if (confirmation !== 'RESET') return false
+  await fullReset({ client })
+  return true
+}
+
 // Stop the Curator and delete its on-disk store. Desktop only — on web there's no
 // native process, and the doc lives in memory that the reload clears anyway. The
 // import is dynamic so @tauri-apps/api never enters the web bundle.

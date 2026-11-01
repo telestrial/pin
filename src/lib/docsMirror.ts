@@ -123,6 +123,13 @@ export type SnapshotRead =
   | { kind: 'read'; entries: SnapshotEntry[]; chunks: string[] }
   | { kind: 'none' }
   | { kind: 'unknown'; error: string }
+  | { kind: 'outdated'; error: string }
+
+/** A snapshot that decrypted and is not in the shape this version writes — one written
+ *  before a format change, by an account nobody signed into since. No backward
+ *  compatibility, so it is never read; and unlike `unknown` no retry will ever read it,
+ *  so it gets its own answer rather than a retry loop that cannot end. */
+class OutdatedSnapshot extends Error {}
 
 /** Read the current snapshot, saying which of the three it got.
  *
@@ -146,8 +153,14 @@ async function readSnapshot(
   appKeyBytes: Uint8Array,
 ): Promise<SnapshotRead> {
   const read = await readSnapshotViaPointers(client, appKeyBytes)
-  if (read.kind !== 'unknown') return read
-  return readSnapshotFromScope(client, appKeyBytes, read)
+  if (read.kind === 'read' || read.kind === 'none') return read
+  // An outdated object named by a pointer is still asked of the scope: a pointer can be
+  // stale, and the scope's newest snapshot is the one that decides.
+  return readSnapshotFromScope(
+    client,
+    appKeyBytes,
+    read.kind === 'unknown' ? read : { kind: 'unknown', error: read.error },
+  )
 }
 
 /** The newest snapshot this identity's Sia scope holds, found by asking the objects
@@ -297,7 +310,9 @@ async function downloadSnapshot(
       )),
     }
   } catch (e) {
-    return { kind: 'unknown', error: `snapshot ${url}: ${String(e)}` }
+    const error = `snapshot ${url}: ${String(e)}`
+    if (e instanceof OutdatedSnapshot) return { kind: 'outdated', error }
+    return { kind: 'unknown', error }
   }
 }
 
@@ -316,10 +331,9 @@ async function downloadSnapshotByID(
       )),
     }
   } catch (e) {
-    return {
-      kind: 'unknown',
-      error: `snapshot object ${objectID}: ${String(e)}`,
-    }
+    const error = `snapshot object ${objectID}: ${String(e)}`
+    if (e instanceof OutdatedSnapshot) return { kind: 'outdated', error }
+    return { kind: 'unknown', error }
   }
 }
 
@@ -335,8 +349,9 @@ async function decryptSnapshotJSON(
 }
 
 /** The first object's records and the chunks it names. Shared by the two ways to name
- *  one. Throws on any other shape — including the bare array snapshots were before
- *  chunking — so it reads as `unknown`, never as a snapshot holding nothing. */
+ *  one. Throws `OutdatedSnapshot` on any other shape — including the bare array
+ *  snapshots were before chunking — so it reads as `outdated`, never as a snapshot
+ *  holding nothing. A decrypt that fails throws its own error and reads as `unknown`. */
 async function decryptFirstObject(
   appKeyBytes: Uint8Array,
   bytes: Uint8Array,
@@ -346,7 +361,7 @@ async function decryptFirstObject(
     bytes,
   )) as Partial<FirstObject> | null
   if (!Array.isArray(parsed?.entries) || !Array.isArray(parsed?.chunks)) {
-    throw new Error('not a snapshot first object')
+    throw new OutdatedSnapshot('not a snapshot first object')
   }
   return { entries: parsed.entries, chunks: parsed.chunks }
 }
@@ -386,10 +401,10 @@ async function readChunks(
   return out
 }
 
-/** What a hydration attempt did, carrying the same three answers `readSnapshot` gives.
+/** What a hydration attempt did, carrying the answers `readSnapshot` gives.
  *
- *  `none` and `unknown` both leave the doc as they found it, and they are the reason
- *  this reports a shape rather than a count: a count of zero is both of them at once. */
+ *  `none`, `unknown` and `outdated` all leave the doc as they found it, and they are the
+ *  reason this reports a shape rather than a count: a count of zero is all of them. */
 export type HydrateOutcome =
   | { kind: 'restored'; records: number }
   | { kind: 'none' }
@@ -397,6 +412,7 @@ export type HydrateOutcome =
   // back and only some of the index is missing, which releases the loops that wait on
   // core and holds the one that waits on everything.
   | { kind: 'unknown'; error: string; core: boolean }
+  | { kind: 'outdated'; error: string }
 
 /** Re-hydrate the fresh doc from the latest Sia snapshot (into pin-core). Call
  *  after openDocs, before any reads.
@@ -418,7 +434,7 @@ export async function hydrateFromSia(
 ): Promise<HydrateOutcome> {
   const read = await readSnapshot(client, appKeyBytes)
   if (read.kind === 'unknown') return { ...read, core: false }
-  if (read.kind === 'none') return read
+  if (read.kind === 'none' || read.kind === 'outdated') return read
   // The doc's own key format, which is what `listAll` splits and `record_key` composes.
   const held = new Set(
     (await listAll()).map((k) => `${k.collection}/${k.rkey}`),
@@ -477,7 +493,8 @@ export async function readRecordFromSnapshot(
   const read = await readSnapshot(client, appKeyBytes)
   // Throws where the old read threw, so the settings boot path keeps treating an
   // unreadable snapshot as a failure it can retry.
-  if (read.kind === 'unknown') throw new Error(read.error)
+  if (read.kind === 'unknown' || read.kind === 'outdated')
+    throw new Error(read.error)
   if (read.kind === 'none') return undefined
   const match = (e: SnapshotEntry) => e.c === collection && e.k === rkey
   const hit =

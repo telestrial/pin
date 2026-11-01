@@ -193,10 +193,10 @@ describe('integration: restoring the doc from the snapshot', () => {
     )
   })
 
-  it('reads a snapshot in the shape before chunking as unknown', async () => {
+  it('reads a snapshot in the shape before chunking as outdated', async () => {
     // No backward compatibility: an old bare-array snapshot is not read. What matters is
-    // that it reads as unknown — never as a snapshot holding nothing, which would release
-    // the loops over an empty doc.
+    // that it reads as outdated — never as a snapshot holding nothing, which would release
+    // the loops over an empty doc, and never as unknown, which retries forever.
     const ciphertext = await encryptForChannel(
       await deriveSnapshotKey(appKey),
       JSON.stringify(entriesOf([{ c: 'settings', k: 'self' }])),
@@ -210,8 +210,7 @@ describe('integration: restoring the doc from the snapshot', () => {
 
     const outcome = await hydrateFromSia(client, appKey)
 
-    expect(outcome.kind).toBe('unknown')
-    expect(outcome.kind === 'unknown' && outcome.core).toBe(false)
+    expect(outcome.kind).toBe('outdated')
     expect(written).toEqual([])
   })
 
