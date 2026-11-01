@@ -18,7 +18,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { watchVisited } from '../../stores/visited'
-import { type Aggregate, readTally } from '../channelTallies'
+import { type Aggregate, readTally, tallySubject } from '../channelTallies'
+import { ownCommentsOn } from '../comments'
 import { openDocs, subscribeDocChanges } from '../docs'
 import {
   deleteEndorsement,
@@ -32,6 +33,7 @@ import {
  *  change feed; the addresses themselves come from Rust. */
 const TALLY = 'tally'
 const ENDORSE = 'endorse'
+const COMMENT = 'comment'
 
 /** What a row shows, and what it can do. */
 export type Engagement = {
@@ -55,12 +57,10 @@ export type Engagement = {
    *  and the thread beneath it are one set seen two ways, and a count claiming more than
    *  the conversation shows would be a set its holder had partly chosen not to produce.
    *
-   *  Unlike the gestures above this carries NO adjustment for your own. A gesture is a
-   *  boolean, so "the author's fold predates my record" resolves to a clean +1; a comment
-   *  is not — you can leave three — and there is no equivalent of taking one back for the
-   *  count to subtract. So this shows what the author publishes, which is exactly what the
-   *  thread already does: an unanswered comment is not in it yet, and no pending state is
-   *  invented for either. */
+   *  Plus each of your own comments the author's fold predates, as a gesture is — your
+   *  own acts show at once. One per comment rather than one at most, since you can leave
+   *  three; the thread below shows the same comments from your own records. A comment you
+   *  take back before the author folds it is not subtracted. */
   comments: number
   /** Whether THIS identity has liked it: the heart's fill. */
   liked: boolean
@@ -176,6 +176,8 @@ export function useEngagement(item: EndorsedItem): Engagement {
   // Gestures this identity has made that the published count can't have seen yet, so a
   // row can show its own contribution while the author's fold catches up.
   const [mine, setMine] = useState({ like: false, pin: false, repost: false })
+  // This identity's own comments the published count was folded before: shown at once.
+  const [ownComments, setOwnComments] = useState(0)
   // Gestures taken back that the published count can be shown to still include, so a row
   // can drop its own contribution while the author's fold catches up.
   const [withdrawn, setWithdrawn] = useState({
@@ -220,14 +222,19 @@ export function useEngagement(item: EndorsedItem): Engagement {
 
     const refresh = async () => {
       try {
-        const [counts, likedAt, pinnedAt, repostedAt] = await Promise.all([
+        const [counts, likedAt, pinnedAt, repostedAt, own] = await Promise.all([
           readTally(storedKeyHex, target),
           heldEndorsedAt('like', target),
           heldEndorsedAt('pin', target),
           heldEndorsedAt('repost', target),
+          tallySubject(target).then(ownCommentsOn),
         ])
         if (cancelled) return
         setTally(counts)
+        setOwnComments(
+          own.filter((c) => showsUncounted(c.createdAt, counts?.updatedAt))
+            .length,
+        )
         setLiked(likedAt !== null)
         setMine({
           like: showsUncounted(likedAt, counts?.updatedAt),
@@ -282,7 +289,13 @@ export function useEngagement(item: EndorsedItem): Engagement {
       // without saying which key it belongs to — so an unnamed one has to count as
       // "re-read" rather than be filtered away.
       unsub = subscribeDocChanges(({ collection }) => {
-        if (collection && collection !== TALLY && collection !== ENDORSE) return
+        if (
+          collection &&
+          collection !== TALLY &&
+          collection !== ENDORSE &&
+          collection !== COMMENT
+        )
+          return
         void refresh()
       })
       void refresh()
@@ -363,8 +376,7 @@ export function useEngagement(item: EndorsedItem): Engagement {
     likes: shown(countOf(tally, 'like'), mine.like, withdrawn.like),
     pins: shown(countOf(tally, 'pin'), mine.pin, withdrawn.pin),
     reposts: shown(countOf(tally, 'repost'), mine.repost, withdrawn.repost),
-    // Straight off the tally, with no own-gesture adjustment — see the field's doc.
-    comments: countOf(tally, 'comment'),
+    comments: countOf(tally, 'comment') + ownComments,
     liked,
     toggleLike,
     busy,

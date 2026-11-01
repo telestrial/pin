@@ -12,13 +12,21 @@
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { watchVisited } from '../../stores/visited'
-import { type Conversation, readConversation } from '../channelConversations'
+import {
+  type Conversation,
+  readConversation,
+  threadSubject,
+  withOwnComments,
+} from '../channelConversations'
+import { ownCommentsOn } from '../comments'
 import { subscribeDocChanges } from '../docs'
 import type { EndorsedItem } from '../engagement'
 
 /** The collection a conversation is cached in. Named here only to filter the change feed;
  *  the addresses themselves come from Rust. */
 const THREAD = 'thread'
+/** Where this identity's own comments are, shown before their host publishes them. */
+const COMMENT = 'comment'
 
 export function useConversation(item: EndorsedItem): Conversation | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -44,7 +52,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     let cancelled = false
 
     const refresh = async () => {
-      const held = await readConversation(storedKeyHex, {
+      const target: EndorsedItem = {
         channelID,
         publishedAt,
         attachment,
@@ -53,8 +61,17 @@ export function useConversation(item: EndorsedItem): Conversation | null {
             ? { actor: commentActor, createdAt: commentCreatedAt }
             : undefined,
         withheld,
-      })
-      if (!cancelled) setConversation(held)
+      }
+      const [held, own] = await Promise.all([
+        readConversation(storedKeyHex, target),
+        threadSubject(target)
+          .then(ownCommentsOn)
+          .catch((e) => {
+            console.warn('could not read your own comments:', e)
+            return []
+          }),
+      ])
+      if (!cancelled) setConversation(withOwnComments(held, own))
     }
 
     // Subscribed BEFORE the first read, and only once the doc is open — both halves for the
@@ -66,7 +83,8 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     void (async () => {
       try {
         unsub = subscribeDocChanges(({ collection }) => {
-          if (collection && collection !== THREAD) return
+          if (collection && collection !== THREAD && collection !== COMMENT)
+            return
           void refresh()
         })
       } catch (e) {

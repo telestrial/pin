@@ -21,7 +21,7 @@ import type { ItemType } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinInput } from '../stores/pin'
 import type { PublishedComment } from './channelConversations'
-import { getRecord, openDocs } from './docs'
+import { getRecord, listRecords, openDocs } from './docs'
 import type { EndorsedItem, ReferenceAuthor } from './engagement'
 import { commentCommand, withdrawCommentCommand } from './gestures'
 import { LIBRARY_CHANNEL } from './pinUpload'
@@ -277,6 +277,29 @@ export async function withdrawComment(
   // that still knows which objects to give back.
   rememberWithdrawn(await collection(), rkey)
   await withdrawCommentCommand(appKeyHex, item, commentID)
+}
+
+/** Every comment this identity holds on `subject`, as it signed them.
+ *
+ *  What a screen shows of your own comments before their host has published them: the
+ *  record is in the doc the moment the comment is made, where the host's conversation
+ *  arrives once it has taken the comment in. */
+export async function ownCommentsOn(
+  subject: string,
+): Promise<PublishedComment[]> {
+  const coll = await collection()
+  const out: PublishedComment[] = []
+  for (const rkey of await listRecords(coll)) {
+    if (!rkey.startsWith(`${subject}:`)) continue
+    const bytes = await getRecord(coll, rkey)
+    if (!bytes) continue
+    try {
+      out.push(JSON.parse(new TextDecoder().decode(bytes)) as PublishedComment)
+    } catch {
+      // A record that will not parse is one fewer comment shown, nothing more.
+    }
+  }
+  return out
 }
 
 /** Whether this identity still holds the comment it wrote at one address.

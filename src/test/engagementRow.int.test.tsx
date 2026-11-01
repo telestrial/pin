@@ -5,7 +5,7 @@
 // record the fold would count, that a count read from the cache is the one rendered
 // beside the right gesture, and that zero shows nothing rather than a "0".
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -64,6 +64,7 @@ const ME = 'did:dht:me'
 function cacheCounts(
   kinds: Record<string, number>,
   samples: Record<string, string[]> = {},
+  updatedAt = PUBLISHED_AT,
 ) {
   const subject = engagement_subject(CHANNEL_ID, PUBLISHED_AT, undefined)
   const aggregate = {
@@ -73,7 +74,7 @@ function cacheCounts(
         { count, setRoot: `root-${kind}`, sampleActors: samples[kind] ?? [] },
       ]),
     ),
-    updatedAt: PUBLISHED_AT,
+    updatedAt,
   }
   docStore.set(
     `tally/${tally_rkey(CHANNEL_ID, subject)}`,
@@ -90,14 +91,11 @@ describe('integration: the engagement row', () => {
     docStore.clear()
   })
 
-  it('shows the comment count the author published, and only that', async () => {
-    // Straight off the same tally the gestures come from — `kind` drives the fold, so a
-    // comment count arrives beside them with no separate read.
-    //
-    // A comment of this identity's own is written first, deliberately: the gestures bump
-    // optimistically because each is a boolean and a fold stamped before your record
-    // provably excludes it, but a comment is not a boolean — you can leave three — so this
-    // number must stay the author's. Holding a record it does not count is what proves it.
+  it('counts your own comment until the author has folded it', async () => {
+    // Off the same tally the gestures come from — `kind` drives the fold — plus your own
+    // comment, which you see at once as you see your own like: a fold stamped before your
+    // record provably excludes it. Then the author folds it, and the published number
+    // alone stands, so it is not counted twice.
     mountAs(
       createFakeApp().createAccount({
         did: 'did:plc:reader',
@@ -118,11 +116,28 @@ describe('integration: the engagement row', () => {
     render(<EngagementRow input={INPUT} />)
 
     await waitFor(() =>
-      expect(screen.getByTitle('3 comments')).toBeInTheDocument(),
+      expect(screen.getByTitle('4 comments')).toBeInTheDocument(),
     )
-    expect(screen.getByText('3')).toBeInTheDocument()
-    // Not four: the one just written is not in the author's fold and is not added to it.
-    expect(screen.queryByText('4')).toBeNull()
+
+    // The author's fold, stamped after the comment, now carries it.
+    await act(async () => {
+      cacheCounts({ like: 1, comment: 4 }, {}, new Date().toISOString())
+      // Through the fake doc, so the row hears of it as it would of a fold landing.
+      const rkey = tally_rkey(
+        CHANNEL_ID,
+        engagement_subject(CHANNEL_ID, PUBLISHED_AT, undefined),
+      )
+      const { fakeDocsModule } = await import('./fakeModules')
+      await fakeDocsModule().putRecord(
+        'tally',
+        rkey,
+        docStore.get(`tally/${rkey}`) as Uint8Array,
+      )
+    })
+    await waitFor(() =>
+      expect(screen.getByTitle('4 comments')).toBeInTheDocument(),
+    )
+    expect(screen.queryByTitle('5 comments')).toBeNull()
   })
 
   it('shows the counts its channel published, beside the gesture each belongs to', async () => {

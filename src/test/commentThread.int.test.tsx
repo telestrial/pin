@@ -234,6 +234,23 @@ describe('integration: a post’s conversation', () => {
     )
   })
 
+  it('shows your own comment before its host has published it', async () => {
+    // Your own acts are instant for you: the record is in your doc the moment you write it,
+    // where the host's conversation arrives once it has taken the comment in.
+    manifestSays(true)
+    render(<CommentThread item={ITEM} />)
+
+    const box = await screen.findByPlaceholderText('Say something')
+    await userEvent.type(box, 'said just now')
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    await drainComments()
+
+    expect(await screen.findByText('said just now')).toBeTruthy()
+    expect([...docStore.keys()].filter((k) => k.startsWith('thread/'))).toEqual(
+      [],
+    )
+  })
+
   it('carries a picked file into the record and onto Sia', async () => {
     // The whole path in one: bytes go up first, then the record names them — so what lands
     // in the doc points at something that is actually there.

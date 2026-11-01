@@ -78,6 +78,26 @@ export type Conversation = {
   withheld: WithheldComment[]
 }
 
+/** A published conversation with this identity's own comments on the same subject that it
+ *  does not carry yet, newest first: your own words show the moment you write them, and
+ *  the host's copy takes over once it publishes them. Matched by signature, which names one
+ *  record exactly. Null only when there is nothing to show at all. */
+export function withOwnComments(
+  published: Conversation | null,
+  own: PublishedComment[],
+): Conversation | null {
+  const carried = new Set(published?.comments.map((c) => c.sig) ?? [])
+  const missing = own.filter((c) => !carried.has(c.sig))
+  if (missing.length === 0) return published
+  return {
+    comments: [...(published?.comments ?? []), ...missing].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    ),
+    updatedAt: published?.updatedAt ?? '',
+    withheld: published?.withheld ?? [],
+  }
+}
+
 /** The subject an item's conversation is filed under: what its comments are addressed
  *  at. */
 export async function threadSubject(item: EndorsedItem): Promise<string> {
