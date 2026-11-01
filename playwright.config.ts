@@ -22,6 +22,8 @@ if (existsSync(envPath)) {
 
 export default defineConfig({
   testDir: './e2e/scenarios',
+  // Empties both accounts first, so every run reads only what this code wrote.
+  globalSetup: './e2e/globalSetup.ts',
   fullyParallel: false,
   // One worker — these are real-network tests that share the alice/bob
   // accounts. Parallel files (the default worker count) would run e.g.
