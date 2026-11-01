@@ -63,6 +63,10 @@ export function useDocRestore() {
     // Core put back on an earlier attempt stays put back: a later attempt failing on a
     // chunk, or failing outright, says nothing about records already in the doc.
     const notRead = (error: string, core: boolean) => {
+      console.warn(
+        `doc restore: snapshot not read (core ${core ? 'back' : 'not back'}), retrying:`,
+        error,
+      )
       const store = useCuratorStore.getState()
       store.set({
         docRestore: core || store.docRestore === 'ready' ? 'ready' : 'unknown',
