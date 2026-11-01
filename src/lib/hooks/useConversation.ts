@@ -66,9 +66,10 @@ export function useConversation(item: EndorsedItem): Conversation | null {
           if (collection && collection !== THREAD) return
           void refresh()
         })
-      } catch {
+      } catch (e) {
         // No stream: the mount read below still shows what is cached, and the next mount
         // tries again.
+        console.warn('could not watch for conversation changes:', e)
       }
       if (!cancelled) void refresh()
     })()

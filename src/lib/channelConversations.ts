@@ -108,11 +108,15 @@ export async function readConversation(
     await openDocs(appKeyHex)
     const [collection, rkey] = await threadAddress(item)
     const stored = await getRecord(collection, rkey)
-    if (!stored) return null
+    if (!stored) {
+      console.debug(`no conversation held at ${collection}/${rkey}`)
+      return null
+    }
     return JSON.parse(new TextDecoder().decode(stored)) as Conversation
-  } catch {
+  } catch (e) {
     // A cache that won't open or won't parse reads as no comments, which is what a post
     // with none shows anyway. Nothing about a conversation is worth failing a render over.
+    console.warn('could not read a conversation:', e)
     return null
   }
 }

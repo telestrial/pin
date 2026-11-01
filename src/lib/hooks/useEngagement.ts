@@ -250,10 +250,11 @@ export function useEngagement(item: EndorsedItem): Engagement {
           pin: withdrawnOf('pin', pinnedAt),
           repost: withdrawnOf('repost', repostedAt),
         })
-      } catch {
+      } catch (e) {
         // The engine may not be open yet, or a record not downloaded. The next change
         // announces itself and this runs again; until then a row shows no counts, which
         // is what it shows for none.
+        console.warn('could not read engagement for a row:', e)
       }
     }
 
@@ -268,8 +269,9 @@ export function useEngagement(item: EndorsedItem): Engagement {
     void (async () => {
       try {
         await openDocs(storedKeyHex)
-      } catch {
+      } catch (e) {
         // Nothing to watch and nothing to read; the next mount tries again.
+        console.warn('could not open the doc for a row:', e)
         return
       }
       if (cancelled) return

@@ -83,11 +83,15 @@ export async function readTally(
     await openDocs(appKeyHex)
     const [collection, rkey] = await tallyAddress(item)
     const stored = await getRecord(collection, rkey)
-    if (!stored) return null
+    if (!stored) {
+      console.debug(`no tally held at ${collection}/${rkey}`)
+      return null
+    }
     return JSON.parse(new TextDecoder().decode(stored)) as Aggregate
-  } catch {
+  } catch (e) {
     // A cache that won't open or won't parse reads as no counts, which is what a row
     // shows anyway. Nothing about a count is worth failing a render over.
+    console.warn('could not read a tally:', e)
     return null
   }
 }
