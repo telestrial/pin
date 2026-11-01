@@ -48,20 +48,26 @@ import userEvent from '@testing-library/user-event'
 import {
   directory_collection,
   endorse_collection,
+  engagement_subject,
   fold_channel_follows,
   follow_rkey,
   tally_collection,
   tally_rkey,
+  thread_collection,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest, ItemRef } from '../core/types'
+import { ensureWasm } from '../core/wasm'
+import { readConversation } from '../lib/channelConversations'
 import { startWatching } from '../lib/watch'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { useVisitedStore } from '../stores/visited'
 import {
   didOfSync,
   fakeDocStore as docStore,
+  publishFakeConversations,
   publishFakeTallies,
 } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
@@ -637,5 +643,71 @@ describe('starting a watch seeds what the page falls back to', () => {
     expect(useFeedStore.getState().entries.map((e) => e.item.summary)).toEqual([
       'already in hand',
     ])
+  })
+})
+
+describe('what a looked-at channel shows beside its posts', () => {
+  beforeEach(() => {
+    resetAllStores()
+    useVisitedStore.setState({ channels: {} })
+    docStore.clear()
+    mountAs(
+      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
+    )
+  })
+  afterEach(cleanup)
+
+  it('comes with the visit and is kept off the doc', async () => {
+    // A channel nobody here reads or owns has nothing keeping its engagement in the doc —
+    // the pull loop deletes what it finds of one — so the page holds what its visit read:
+    // the counts on each row, and the words a post's page shows.
+    const channelID = await deriveChannelID(channelKeyFromBase64(KEY))
+    const publishedAt = '2026-09-02T00:00:00.000Z'
+    await published([post('something they wrote', publishedAt)])
+    await ensureWasm()
+    const subject = engagement_subject(channelID, publishedAt, undefined)
+    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), {
+      [subject]: {
+        kinds: { comment: { count: 1, setRoot: 'r', sampleActors: [] } },
+        updatedAt: '2026-09-02T01:00:00.000Z',
+      },
+    })
+    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), {
+      [subject]: {
+        comments: [
+          {
+            kind: 'comment',
+            actor: 'did:dht:commenter',
+            subject,
+            version: 'v',
+            createdAt: '2026-09-02T00:30:00.000Z',
+            sig: 's',
+            body: 'what somebody said back',
+          },
+        ],
+        updatedAt: '2026-09-02T01:00:00.000Z',
+        withheld: [],
+      },
+    })
+
+    view(KEY, channelID)
+
+    await waitFor(() =>
+      expect(screen.getByTitle('1 comment')).toBeInTheDocument(),
+    )
+    const conversation = await readConversation('aa'.repeat(32), {
+      channelID,
+      publishedAt,
+    })
+    expect(conversation?.comments.map((c) => c.body)).toEqual([
+      'what somebody said back',
+    ])
+    expect(
+      [...docStore.keys()].filter(
+        (k) =>
+          k.startsWith(`${tally_collection()}/`) ||
+          k.startsWith(`${thread_collection()}/`),
+      ),
+    ).toEqual([])
   })
 })

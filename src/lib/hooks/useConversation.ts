@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { watchVisited } from '../../stores/visited'
 import { type Conversation, readConversation } from '../channelConversations'
 import { subscribeDocChanges } from '../docs'
 import type { EndorsedItem } from '../engagement'
@@ -60,6 +61,8 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     // reasons `useEngagement` gives: subscribing to an engine that isn't up fails silently,
     // and reading first would drop a write that landed in between.
     let unsub = () => {}
+    // And what a visit read, for a channel only looked at.
+    const unwatch = watchVisited(channelID, () => void refresh())
     void (async () => {
       try {
         unsub = subscribeDocChanges(({ collection }) => {
@@ -77,6 +80,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     return () => {
       cancelled = true
       unsub()
+      unwatch()
     }
   }, [
     storedKeyHex,

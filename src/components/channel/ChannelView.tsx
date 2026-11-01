@@ -27,6 +27,7 @@ import { useAuthStore } from '../../stores/auth'
 import { renderable, useFeedStore } from '../../stores/feed'
 import { useReadChannels } from '../../stores/reading'
 import { useToastStore } from '../../stores/toast'
+import { holdVisited } from '../../stores/visited'
 import { FollowButton } from '../FollowButton'
 import { FeedRow } from '../HomeFeed'
 import { ModerationMenu } from '../ModerationMenu'
@@ -113,6 +114,7 @@ function useBrowsedChannel(
         switch (visit.kind) {
           case 'read':
             setManifest(visit.manifest)
+            holdVisited(channelID, visit)
             break
           case 'membersOnly':
             setProfile(visit.profile)
@@ -290,8 +292,6 @@ export function ChannelView({
   const followers = useChannelFollowers(isPublic ? channelID : '')
   const followerCount = useChannelFollowerCount(
     isPublic ? channelID : '',
-    watchKey,
-    authorDid ?? '',
     browsing,
     followers?.length ?? null,
   )

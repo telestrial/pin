@@ -19,6 +19,7 @@ import {
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import { useVisitedStore } from '../stores/visited'
 import {
   fetchConversations,
   resolveConversationsUrl,
@@ -77,23 +78,24 @@ export type Conversation = {
   withheld: WithheldComment[]
 }
 
-async function threadAddress(item: EndorsedItem): Promise<[string, string]> {
+/** The subject an item's conversation is filed under: what its comments are addressed
+ *  at. */
+export async function threadSubject(item: EndorsedItem): Promise<string> {
   await ensureWasm()
+  // A comment's own conversation is its replies, addressed by the comment — by the address
+  // a placeholder carries when that is all that was published of it.
+  return (
+    item.withheld ??
+    (item.comment
+      ? comment_subject(item.comment.actor, item.comment.createdAt)
+      : engagement_subject(item.channelID, item.publishedAt, item.attachment))
+  )
+}
+
+async function threadAddress(item: EndorsedItem): Promise<[string, string]> {
   return [
     thread_collection(),
-    thread_rkey(
-      item.channelID,
-      // A comment's own conversation is its replies, addressed by the comment — by the
-      // address a placeholder carries when that is all that was published of it.
-      item.withheld ??
-        (item.comment
-          ? comment_subject(item.comment.actor, item.comment.createdAt)
-          : engagement_subject(
-              item.channelID,
-              item.publishedAt,
-              item.attachment,
-            )),
-    ),
+    thread_rkey(item.channelID, await threadSubject(item)),
   ]
 }
 
@@ -109,6 +111,11 @@ export async function readConversation(
     const [collection, rkey] = await threadAddress(item)
     const stored = await getRecord(collection, rkey)
     if (!stored) {
+      // A channel only looked at has its conversations with the page that read it.
+      const visited = useVisitedStore.getState().channels[item.channelID]
+      if (visited) {
+        return visited.conversations?.[await threadSubject(item)] ?? null
+      }
       console.debug(`no conversation held at ${collection}/${rkey}`)
       return null
     }

@@ -13,6 +13,7 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
+import { holdVisited } from '../../stores/visited'
 import { readDirectory } from '../directories'
 import { visitChannel, visitPerson } from '../visit'
 
@@ -40,7 +41,8 @@ export function useChannelVisit(
         if (read.kind === 'read') key = advertised(read.record)
       }
       if (!key || cancelled) return
-      await visitChannel(appKeyHex, key, author)
+      const visit = await visitChannel(appKeyHex, key, author)
+      if (visit.kind === 'read') holdVisited(channelID, visit)
     })().catch((e) => console.warn('could not visit the channel:', e))
     return () => {
       cancelled = true

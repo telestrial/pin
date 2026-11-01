@@ -686,7 +686,24 @@ export function fakeVisitModule() {
         )
         if (seen) await putSighting(rkey, seen)
       }
-      return { kind: 'read', manifest: JSON.parse(manifestJson) }
+      let talliesJson: string | undefined
+      try {
+        const url = await locator.resolveTalliesUrl(channelKey)
+        talliesJson = url
+          ? await locator.fetchTallies(channelKey, author, url)
+          : '{}'
+      } catch {
+        talliesJson = undefined
+      }
+      return {
+        kind: 'read',
+        manifest: JSON.parse(manifestJson),
+        tallies: talliesJson === undefined ? null : JSON.parse(talliesJson),
+        conversations:
+          conversationsJson === undefined
+            ? null
+            : JSON.parse(conversationsJson),
+      }
     },
   }
 }

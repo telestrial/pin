@@ -28,12 +28,12 @@ import {
 import type { PersonTally } from '../../core/identityDoc'
 import { ensureWasm } from '../../core/wasm'
 import { useAuthStore } from '../../stores/auth'
+import { watchVisited } from '../../stores/visited'
 import {
   auditFollowers,
   type FollowerAudit,
   readChannelTally,
   resolveFollowerCount,
-  warmChannelTallies,
 } from '../channelTallies'
 import { followerEdges } from '../directories'
 import { getRecord, openDocs, subscribeDocChanges } from '../docs'
@@ -240,7 +240,7 @@ function useFollowTallyCount(
   readKey: string,
   scan: number | null,
   following: boolean | null,
-  warm?: () => void,
+  watch?: (onChange: () => void) => () => void,
 ): number | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const myDid = useAuthStore((s) => s.myDidDht)
@@ -252,18 +252,19 @@ function useFollowTallyCount(
   } | null>(null)
   const readRef = useRef(read)
   readRef.current = read
-  const warmRef = useRef(warm)
-  warmRef.current = warm
+  const watchRef = useRef(watch)
+  watchRef.current = watch
   const followingRef = useRef(following)
   followingRef.current = following
   const tracked = useRef<Tracked>({ lastHeld: null, gone: null })
   const key = `${subject}|${readKey}`
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a press of your own reads again and warms the tally
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a press of your own reads again
   useEffect(() => {
     if (!storedKeyHex || !subject) return
     let cancelled = false
     let unsub = () => {}
+    const unwatch = watchRef.current?.(() => void refresh()) ?? (() => {})
 
     const refresh = async () => {
       const [aggregate, mine] = await Promise.all([
@@ -327,12 +328,12 @@ function useFollowTallyCount(
         void refresh()
       })
       void refresh()
-      warmRef.current?.()
     })()
 
     return () => {
       cancelled = true
       unsub()
+      unwatch()
     }
   }, [storedKeyHex, myDid, subject, key, following])
 
@@ -341,14 +342,11 @@ function useFollowTallyCount(
   return channelFollowerCount(scan ?? 0, held)
 }
 
-/** A channel's Followers number, from the author's tally for the channel.
- *
- *  Warms the tally when only browsing, because no loop keeps counts for a channel this
- *  identity neither owns nor reads; for one it does, the loops already land them here. */
+/** A channel's Followers number, from the author's tally for the channel: as the loops
+ *  keep it for a channel this identity owns or reads, and as the page's visit read it for
+ *  one only looked at. */
 export function useChannelFollowerCount(
   channelID: string,
-  channelKey: string | undefined,
-  author: string,
   browsing: boolean,
   scan: number | null,
 ): number | null {
@@ -361,13 +359,10 @@ export function useChannelFollowerCount(
     channelID,
     async () =>
       storedKeyHex ? readChannelTally(storedKeyHex, channelID) : null,
-    `channel:${browsing}:${channelKey ?? ''}`,
+    `channel:${browsing}`,
     scan,
     following,
-    browsing && channelKey && storedKeyHex
-      ? () =>
-          void warmChannelTallies(storedKeyHex, channelID, channelKey, author)
-      : undefined,
+    (onChange) => watchVisited(channelID, onChange),
   )
 }
 

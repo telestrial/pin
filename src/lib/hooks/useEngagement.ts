@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { watchVisited } from '../../stores/visited'
 import { type Aggregate, readTally } from '../channelTallies'
 import { openDocs, subscribeDocChanges } from '../docs'
 import {
@@ -266,6 +267,8 @@ export function useEngagement(item: EndorsedItem): Engagement {
     // life of the session. Reading before subscribing would drop a change that landed in
     // between, which for a count folded by a background loop is most of them.
     let unsub = () => {}
+    // And what a visit read, for a channel only looked at.
+    const unwatch = watchVisited(channelID, () => void refresh())
     void (async () => {
       try {
         await openDocs(storedKeyHex)
@@ -288,6 +291,7 @@ export function useEngagement(item: EndorsedItem): Engagement {
     return () => {
       cancelled = true
       unsub()
+      unwatch()
     }
   }, [
     storedKeyHex,

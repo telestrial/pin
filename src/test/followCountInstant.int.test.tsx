@@ -51,9 +51,7 @@ function following(yes: boolean) {
 }
 
 const count = () =>
-  renderHook(() =>
-    useChannelFollowerCount(CHANNEL, undefined, AUTHOR, false, null),
-  )
+  renderHook(() => useChannelFollowerCount(CHANNEL, false, null))
 
 describe('integration: your own follow moves the count at once', () => {
   beforeEach(async () => {

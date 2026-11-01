@@ -13,7 +13,9 @@ import {
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import type { Conversation } from './channelConversations'
 import type { ChannelProfile } from './channelLocator'
+import type { Aggregate } from './channelTallies'
 import type { DirectoryRecord } from './directories'
 import { openDocs } from './docs'
 import { inTauri } from './openExternal'
@@ -44,7 +46,12 @@ export async function visitPerson(
  *  may read, with the profile its page shows; `notInvited` one only members may see at
  *  all; `opening` one this identity is a member of and holds no key for yet. */
 export type ChannelVisit =
-  | { kind: 'read'; manifest: ChannelManifest }
+  | {
+      kind: 'read'
+      manifest: ChannelManifest
+      tallies: Record<string, Aggregate> | null
+      conversations: Record<string, Conversation> | null
+    }
   | { kind: 'membersOnly'; profile: ChannelProfile }
   | { kind: 'notInvited' }
   | { kind: 'opening' }
@@ -52,7 +59,7 @@ export type ChannelVisit =
   | { kind: 'unreachable'; reason: string }
 
 /** A page landing on a channel: the Curator reads it, records the sighting, and answers
- *  with what it found. */
+ *  with what it found — on a read, with the counts and conversations its posts show. */
 export async function visitChannel(
   appKeyHex: string,
   channelKeyB64: string,

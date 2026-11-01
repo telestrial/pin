@@ -21,6 +21,7 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64 } from '../core/crypto'
 import { ensureWasm } from '../core/wasm'
+import { useVisitedStore } from '../stores/visited'
 import {
   auditFollowers as auditFollowersAt,
   fetchFollowerCount,
@@ -84,6 +85,9 @@ export async function readTally(
     const [collection, rkey] = await tallyAddress(item)
     const stored = await getRecord(collection, rkey)
     if (!stored) {
+      // A channel only looked at has its counts with the page that read it.
+      const visited = useVisitedStore.getState().channels[item.channelID]
+      if (visited) return visited.tallies?.[await tallySubject(item)] ?? null
       console.debug(`no tally held at ${collection}/${rkey}`)
       return null
     }
@@ -110,7 +114,13 @@ export async function readChannelTally(
       tally_collection(),
       tally_rkey(channelID, channelID),
     )
-    if (!stored) return null
+    if (!stored) {
+      // A channel only looked at has its counts with the page that read it.
+      return (
+        useVisitedStore.getState().channels[channelID]?.tallies?.[channelID] ??
+        null
+      )
+    }
     return JSON.parse(new TextDecoder().decode(stored)) as Aggregate
   } catch {
     return null
