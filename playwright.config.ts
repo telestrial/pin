@@ -55,7 +55,9 @@ export default defineConfig({
     // OAuth callback URIs are bound to 127.0.0.1 (RFC 8252 — localhost
     // is forbidden); the test app must reach the same origin.
     baseURL: 'http://127.0.0.1:4173',
-    trace: 'on-first-retry',
+    // A failed real-network test keeps its full trace (screenshots, DOM, network) for
+    // `playwright show-trace`. There are no retries, so on-first-retry recorded nothing.
+    trace: 'retain-on-failure',
   },
   projects: [
     {

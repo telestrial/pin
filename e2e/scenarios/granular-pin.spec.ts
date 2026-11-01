@@ -20,7 +20,8 @@
 // and intentionally not re-proven here — the e2e tier stays small and focuses
 // on the cross-account custody that the fakes can't reconcile on their own.
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from '../diagnostics'
 import {
   createChannelButton,
   drainE2EChannels,

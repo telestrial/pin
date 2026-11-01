@@ -24,8 +24,8 @@ import {
   type BrowserContext,
   expect,
   type Page,
-  test,
 } from '@playwright/test'
+import { test } from '../diagnostics'
 import {
   createChannelButton,
   drainE2EChannels,

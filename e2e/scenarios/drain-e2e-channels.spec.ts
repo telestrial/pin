@@ -9,7 +9,7 @@
 // Each retract is durable (settings flush on removal), so progress persists
 // across runs — re-run until it reports 0 remaining.
 
-import { test } from '@playwright/test'
+import { test } from '../diagnostics'
 import { drainE2EChannels, loadAccount, signInAccount } from '../authHelper'
 
 test('drain all "e2e test" channels from alice', async ({ browser }) => {

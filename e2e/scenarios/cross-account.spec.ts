@@ -11,7 +11,8 @@
 // Auth is per-test via signInAccount() — it just seeds the Sia AppKey and
 // lets the app restore the did:dht identity. See e2e/authHelper.ts.
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from '../diagnostics'
 import {
   createChannelButton,
   drainE2EChannels,

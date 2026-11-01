@@ -15,7 +15,8 @@
 // Single session, no reload, and deliberately no cross-account or post-reload
 // assertion — those belong to cross-account.spec.ts and granular-pin.spec.ts.
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from '../diagnostics'
 import {
   createChannelButton,
   drainE2EChannels,
