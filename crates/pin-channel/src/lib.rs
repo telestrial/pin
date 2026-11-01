@@ -530,6 +530,12 @@ pub fn tallies_locator_key(channel_key: &[u8; 32]) -> Result<String, String> {
     pin_pkarr::public_key_from_seed(&tallies_pointer(channel_key).seed)
 }
 
+/// The records a tallies pointer to `item_url` publishes, as [`manifest_records`] is for a
+/// manifest's.
+pub fn tallies_records(item_url: &str) -> Vec<pin_pkarr::TxtRecord> {
+    pin_pkarr::chunk_txt(TALLIES_PREFIX, item_url)
+}
+
 /// The tallies' URL in a resolved pointer packet, or `None` when it names none.
 pub fn tallies_url_in(records: &[pin_pkarr::TxtRecord]) -> Option<String> {
     let url = pin_pkarr::rejoin_txt(records, TALLIES_PREFIX);

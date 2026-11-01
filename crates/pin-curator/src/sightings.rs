@@ -109,8 +109,16 @@ pub struct PersonSighting {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ChannelVisit {
-    /// Its manifest, as the channel's page renders it.
-    Read { manifest: serde_json::Value },
+    /// Its manifest, as the channel's page renders it, with the counts and conversations its
+    /// posts show, by subject. A page holds these for as long as it is open; nothing here is
+    /// cached for a channel this identity neither reads nor owns. Either is `None` when it
+    /// would not read, which says nothing about what was published; empty when the channel
+    /// publishes none.
+    Read {
+        manifest: serde_json::Value,
+        tallies: Option<BTreeMap<String, serde_json::Value>>,
+        conversations: Option<BTreeMap<String, Conversation>>,
+    },
     /// Only members may read its posts, and this identity is not one: its profile, which is
     /// what its page shows.
     MembersOnly { profile: serde_json::Value },
@@ -194,7 +202,8 @@ pub async fn visit_channel<N: crate::net::Network>(
                     reason: format!("unsupported channel manifest version {}", manifest.version),
                 };
             }
-            let (conversations_url, conversations) = reading.conversations(&manifest).await;
+            let ((conversations_url, conversations), tallies) =
+                n0_future::future::zip(reading.conversations(&manifest), reading.tallies()).await;
             if !own {
                 let seen = Seen::Manifest {
                     manifest: &manifest,
@@ -212,7 +221,11 @@ pub async fn visit_channel<N: crate::net::Network>(
                 )
                 .await;
             }
-            ChannelVisit::Read { manifest: value }
+            ChannelVisit::Read {
+                manifest: value,
+                tallies,
+                conversations,
+            }
         }
         Opened::KeyNotHeld(_) if member => ChannelVisit::Opening,
         Opened::KeyNotHeld(blob) => {
@@ -356,6 +369,24 @@ impl<N: crate::net::Network> Reading<'_, N> {
         };
         let read = self.open_conversations(&url, served).await;
         (Some(url), read)
+    }
+
+    /// Every count the channel publishes, by subject: its posts', its comments' and its own.
+    /// Empty when it publishes none; `None` when they could not be read.
+    async fn tallies(&self) -> Option<BTreeMap<String, serde_json::Value>> {
+        let key = pin_channel::tallies_locator_key(self.channel_key).ok()?;
+        let (records, served) = self
+            .net
+            .read_owned(&key, self.author, self.named)
+            .await
+            .ok()?;
+        let Some(url) = pin_channel::tallies_url_in(&records) else {
+            return Some(BTreeMap::new());
+        };
+        match self.open(&url, served, pin_channel::Kind::Tallies).await {
+            Opened::Payload(json) => serde_json::from_str(&json).ok(),
+            _ => None,
+        }
     }
 }
 
@@ -1023,13 +1054,41 @@ mod tests {
             &manifest("public", true, MENTIONED),
             Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
         );
+        let tallies = serde_json::json!({ "subject-1": { "kinds": { "like": { "count": 2 } } } });
+        let sealing = pin_channel::author_sealing_at(&AUTHOR, &OPEN, 1, false);
+        let blob = pin_channel::seal(
+            &sealing,
+            pin_channel::Kind::Tallies,
+            tallies.to_string().as_bytes(),
+        )
+        .expect("seal");
+        world.put_blob("sia://t1", blob.into_bytes());
+        world.put_packet(
+            &pin_channel::tallies_locator_key(&OPEN).unwrap(),
+            pin_channel::tallies_records("sia://t1"),
+        );
 
         let visit =
             super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
-        let ChannelVisit::Read { manifest } = visit else {
+        let ChannelVisit::Read {
+            manifest,
+            tallies: shown_tallies,
+            conversations: shown_conversations,
+        } = visit
+        else {
             panic!("read: {visit:?}");
         };
         assert_eq!(manifest["name"], "theirs");
+        // What the page shows beside the posts comes back with them.
+        assert_eq!(
+            shown_tallies.expect("tallies read")["subject-1"],
+            tallies["subject-1"]
+        );
+        let shown_conversations = shown_conversations.expect("conversations read");
+        assert_eq!(
+            shown_conversations["subject-1"].comments[0].actor,
+            COMMENTER
+        );
 
         let sighting = held(&john, &OPEN).await.expect("recorded");
         assert_eq!(
