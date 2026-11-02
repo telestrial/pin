@@ -14,6 +14,8 @@
 
 import {
   sia_generate_recovery_phrase,
+  sia_matches_existing_app_key,
+  sia_reconnecting,
   sia_register,
   sia_request_connection,
   sia_validate_recovery_phrase,
@@ -41,6 +43,22 @@ export async function requestSiaConnection(
 export async function waitForSiaApproval(): Promise<void> {
   await ensureWasm()
   return sia_wait_for_approval()
+}
+
+/** Whether the Sia account just approved with already has a Pin account. Only
+ *  after approval; before it, this rejects rather than answering false. */
+export async function siaAccountIsReturning(): Promise<boolean> {
+  await ensureWasm()
+  return sia_reconnecting()
+}
+
+/** Whether a phrase is that existing account's. Registering one that is not makes a
+ *  new, empty identity, so the recovery screen asks this first. Registers nothing. */
+export async function phraseMatchesExistingAccount(
+  mnemonic: string,
+): Promise<boolean> {
+  await ensureWasm()
+  return sia_matches_existing_app_key(mnemonic)
 }
 
 /** Finish registration with the recovery phrase; returns the AppKey hex to persist
