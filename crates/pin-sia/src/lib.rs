@@ -704,10 +704,16 @@ impl Session {
     }
 
     /// Release slabs left empty by deletes. The indexer does not drop them on its
-    /// own, so without this a delete frees nothing the user can see.
+    /// own, so without this a delete frees nothing the user can see. No cutoff: the
+    /// indexer's own spares recently pinned slabs, so an upload in progress keeps its.
     pub async fn prune_slabs(&self) -> Result<(), String> {
         let sdk = self.sdk().await?;
-        drive(async move { sdk.prune_slabs().await.map_err(|e| format!("prune: {e}")) }).await
+        drive(async move {
+            sdk.prune_slabs(None)
+                .await
+                .map_err(|e| format!("prune: {e}"))
+        })
+        .await
     }
 
     /// Give objects back: delete each, then prune once if any delete landed. A delete
