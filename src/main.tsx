@@ -3,6 +3,10 @@ import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
 import { inTauri } from './lib/openExternal'
+import { installRefusedHosts } from './lib/refusedHosts'
+
+// Before anything can reach the wasm and dial a Sia host. Temporary; see the module.
+installRefusedHosts()
 
 // Dev diagnostics on `window`. Present in the web dev server (import.meta.env.DEV)
 // AND in the desktop shell (inTauri()) — the latter matters because `dev:desktop`
