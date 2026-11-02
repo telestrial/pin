@@ -12,6 +12,8 @@ playwright-report/
 test-results/
 blob-report/
 playwright/.cache/
+# Hosts the e2e tier carries between tests as refusing WebTransport (e2e/diagnostics.ts)
+e2e/.refused-hosts.json
 *.tsbuildinfo
 *.log
 

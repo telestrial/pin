@@ -19,7 +19,7 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test'
-import { recordPage } from './diagnostics'
+import { recordPage, refusedHostsToSeed } from './diagnostics'
 
 const SIA_LOCALSTORAGE_KEY = 'sia-auth-f6b7539e181e45ee'
 
@@ -121,13 +121,17 @@ export async function signInAccount(
   account: Account,
 ): Promise<Page> {
   await context.addInitScript(
-    ({ key, payload, pinOrigin }) => {
+    ({ key, payload, pinOrigin, refused }) => {
       // The init script fires on every page load in the context. Seed only on
       // Pin's own origin (belt-and-suspenders — the app is single-origin now,
       // but other origins can block localStorage and throw).
       try {
         if (window.location.origin === pinOrigin) {
           localStorage.setItem(key, payload)
+          // Only when the app holds no list yet, so a reload keeps what it recorded.
+          if (!localStorage.getItem('pin-refused-hosts')) {
+            localStorage.setItem('pin-refused-hosts', refused)
+          }
         }
       } catch {
         // Some origins block localStorage entirely; ignore silently.
@@ -136,6 +140,7 @@ export async function signInAccount(
     {
       key: SIA_LOCALSTORAGE_KEY,
       pinOrigin: 'http://127.0.0.1:4173',
+      refused: JSON.stringify(refusedHostsToSeed()),
       payload: JSON.stringify({
         state: {
           storedKeyHex: account.siaKeyHex,

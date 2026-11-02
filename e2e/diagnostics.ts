@@ -26,7 +26,15 @@ import {
   type Request,
   type TestInfo,
 } from '@playwright/test'
-import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs'
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  type WriteStream,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
 
 // The app's own origin. Asset requests to it are not interesting; everything else is.
 const APP_HOST = '127.0.0.1:4173'
@@ -39,7 +47,40 @@ const PATTERNS: [string, RegExp][] = [
   ['WebTransport session limit', /Too many pending WebTransport/i],
   ['QUIC timeout', /IDLE_TIMEOUT|QUIC_/],
   ['restore retry', /doc restore: snapshot not read/],
+  ['refused host recorded', /refused hosts: recorded/],
+  ['refused host skipped', /refused hosts: skipped/],
 ]
+
+// The hosts the app recorded as refusing a WebTransport handshake (src/lib/refusedHosts.ts),
+// carried from one test to the next the way a returning user's browser profile carries
+// them. Every test opens fresh browser contexts, so without this each would start with an
+// empty list and the tier would only ever measure a first visit. Gitignored.
+export const REFUSED_HOSTS_FILE = join(import.meta.dirname, '.refused-hosts.json')
+// Matches the app's own expiry for a recorded host.
+const REFUSED_TTL_MS = 6 * 60 * 60 * 1000
+const recordedHosts = new Map<string, number>()
+
+/** The carried list, without expired entries, as the app stores it. */
+export function refusedHostsToSeed(): Record<string, number> {
+  if (!existsSync(REFUSED_HOSTS_FILE)) return {}
+  try {
+    const all = JSON.parse(readFileSync(REFUSED_HOSTS_FILE, 'utf8')) as Record<
+      string,
+      number
+    >
+    const now = Date.now()
+    return Object.fromEntries(Object.entries(all).filter(([, t]) => t > now))
+  } catch {
+    return {}
+  }
+}
+
+function saveRecordedHosts() {
+  if (recordedHosts.size === 0) return
+  const merged = { ...refusedHostsToSeed(), ...Object.fromEntries(recordedHosts) }
+  writeFileSync(REFUSED_HOSTS_FILE, JSON.stringify(merged, null, 1))
+  recordedHosts.clear()
+}
 
 // Console lines that go in the notable tail whatever their level.
 const NOTABLE = /doc restore|curator |pin dht:|failed|error/i
@@ -127,6 +168,8 @@ export async function recordPage(page: Page, label: string): Promise<void> {
     const text = m.text()
     bump(log.consoleByType, type)
     for (const [key, re] of PATTERNS) if (re.test(text)) bump(log.patterns, key)
+    const recorded = /^refused hosts: recorded (\S+)/.exec(text)
+    if (recorded) recordedHosts.set(recorded[1], Date.now() + REFUSED_TTL_MS)
     const notable = type === 'error' || type === 'warning' || NOTABLE.test(text)
     line(log, `console.${type} ${text}`, notable)
   })
@@ -240,6 +283,7 @@ export const test = base.extend<{ diagnostics: void }>({
   diagnostics: [
     async ({}, use, info) => {
       await use()
+      saveRecordedHosts()
       const pages = logs.get(info) ?? []
       const failed = info.status !== info.expectedStatus
       for (const log of pages) {
