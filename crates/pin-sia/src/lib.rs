@@ -499,6 +499,36 @@ impl Session {
         }
     }
 
+    /// Whether the Sia account the user just approved with already has a Pin account.
+    ///
+    /// Read off the approved connection without consuming it, so registration can
+    /// still follow. Says nothing about which phrase that account was made with: see
+    /// [`Session::matches_existing_app_key`].
+    pub async fn reconnecting(&self) -> Result<bool, String> {
+        match &*self.pending.lock().await {
+            Some(Pending::Approved(builder)) => Ok(builder.reconnecting()),
+            _ => Err("no approved connection".to_string()),
+        }
+    }
+
+    /// Whether `mnemonic` is the phrase of a Pin account this Sia account already has.
+    ///
+    /// Registering a phrase that is not one of them makes a new, empty identity, so the
+    /// recovery screen asks this first. Neither registers nor consumes the approved
+    /// connection. Validated locally first, like `register`.
+    pub async fn matches_existing_app_key(&self, mnemonic: &str) -> Result<bool, String> {
+        validate_recovery_phrase(mnemonic).map_err(|e| format!("recovery phrase: {e}"))?;
+        // Held across the check, which is what the tokio Mutex is for: a second screen
+        // action cannot take the builder out from under it.
+        let pending = self.pending.lock().await;
+        match &*pending {
+            Some(Pending::Approved(builder)) => drive(builder.matches_existing_app_key(mnemonic))
+                .await
+                .map_err(|e| format!("check phrase: {e}")),
+            _ => Err("no approved connection".to_string()),
+        }
+    }
+
     /// Finish registration with the user's recovery phrase and hold the resulting
     /// `Sdk`. Returns the AppKey hex for the caller to persist.
     ///
@@ -972,6 +1002,29 @@ mod tests {
                 session.register(&phrase).await.unwrap_err(),
                 "no approved connection to register"
             );
+        });
+    }
+
+    // Both read an APPROVED connection. Before one exists there is nothing to ask, and
+    // answering `false` would tell the recovery screen this is a new account.
+    #[test]
+    fn the_existing_account_checks_require_an_approved_connection() {
+        block_on(async {
+            let session = Session::new();
+            assert_eq!(
+                session.reconnecting().await.unwrap_err(),
+                "no approved connection"
+            );
+            let phrase = generate_recovery_phrase();
+            assert_eq!(
+                session.matches_existing_app_key(&phrase).await.unwrap_err(),
+                "no approved connection"
+            );
+            let err = session
+                .matches_existing_app_key("clearly not a recovery phrase")
+                .await
+                .unwrap_err();
+            assert!(err.starts_with("recovery phrase:"), "unexpected: {err}");
         });
     }
 

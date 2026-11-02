@@ -3354,6 +3354,24 @@ pub async fn sia_wait_for_approval() -> Result<(), JsValue> {
         .map_err(|e| JsValue::from_str(&e))
 }
 
+/// Whether the Sia account just approved with already has a Pin account.
+#[wasm_bindgen]
+pub async fn sia_reconnecting() -> Result<bool, JsValue> {
+    sia()
+        .reconnecting()
+        .await
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Whether a phrase is that existing account's. Registers nothing.
+#[wasm_bindgen]
+pub async fn sia_matches_existing_app_key(mnemonic: String) -> Result<bool, JsValue> {
+    sia()
+        .matches_existing_app_key(&mnemonic)
+        .await
+        .map_err(|e| JsValue::from_str(&e))
+}
+
 /// Finish registration with the recovery phrase; returns the AppKey hex to persist.
 #[wasm_bindgen]
 pub async fn sia_register(mnemonic: String) -> Result<String, JsValue> {
