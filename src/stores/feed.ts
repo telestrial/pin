@@ -114,6 +114,14 @@ type FeedState = {
   reset: () => void
 }
 
+// When each channel was last taken out of the feed, by a count of removals. A refresh
+// reads every channel it was given and writes the whole result at the end, so a channel
+// taken out while it ran — deleted, unwatched, a followed author's channel gone from their
+// profile — would come back with whatever its read found, an error for one whose bytes
+// were reclaimed. A refresh drops what was removed after it started.
+let removals = 0
+const removedAt = new Map<string, number>()
+
 export const useFeedStore = create<FeedState>()((set, get) => ({
   entries: [],
   errors: [],
@@ -131,6 +139,7 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
     // useChannelReader re-runs refresh with the real reader a beat later.
     if (get().channelReader === notReady) return
     set({ loading: true })
+    const startedAt = removals
     // Pass the current manifests as the stale-while-revalidate fallback so a
     // channel that momentarily fails to re-resolve (DHT lag) keeps its
     // last-known content instead of dropping out of the feed.
@@ -141,10 +150,16 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
       fresh,
       renderable(get().portals),
     )
+    const gone = (channelID: string) =>
+      (removedAt.get(channelID) ?? 0) > startedAt
     set({
-      entries: result.entries,
-      errors: result.errors,
-      manifests: result.manifests,
+      entries: result.entries.filter(
+        (e) => !gone(contributingChannelOf(e).channelID),
+      ),
+      errors: result.errors.filter((e) => !gone(e.channelID)),
+      manifests: Object.fromEntries(
+        Object.entries(result.manifests).filter(([id]) => !gone(id)),
+      ),
       lastRefreshedAt: new Date().toISOString(),
       loading: false,
     })
@@ -222,7 +237,8 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
     set((s) => ({
       manifests: { ...s.manifests, [channelID]: manifest },
     })),
-  removeChannel: (channelID) =>
+  removeChannel: (channelID) => {
+    removedAt.set(channelID, ++removals)
     set((s) => {
       const { [channelID]: _, ...remainingManifests } = s.manifests
       return {
@@ -235,7 +251,8 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
         errors: s.errors.filter((e) => e.channelID !== channelID),
         manifests: remainingManifests,
       }
-    }),
+    })
+  },
   reset: () =>
     set({
       entries: [],
