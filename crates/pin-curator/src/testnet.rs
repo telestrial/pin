@@ -3389,6 +3389,171 @@ mod visibility {
         );
     }
 
+    /// Alice's directory as her identity pass assembles it at `at`: nothing endorsed, no
+    /// comments blob.
+    fn assembled_at(at: &str) -> serde_json::Value {
+        let mut blob = directory("alice", &[]);
+        blob["updatedAt"] = serde_json::json!(at);
+        blob
+    }
+
+    /// A CRAWL MUST NOT WITHDRAW A LIKE ITS ACTOR KNOCKED BEFORE REPUBLISHING.
+    ///
+    /// Alice is followed, so she is crawled. She likes John's post and knocks it at once; her
+    /// directory still predates the like, because her identity loop has not republished yet.
+    /// A crawl landing in that gap reads her directory, finds no like, and takes it as one she
+    /// withdrew.
+    #[tokio::test]
+    async fn a_crawl_keeps_a_like_knocked_before_its_actor_republished() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        world.publish(
+            &alice.did,
+            "sia://alice-dir",
+            assembled_at("2026-10-17T00:00:00.000Z"),
+        );
+        john.follows_and_publishes(&[&alice.did]).await;
+        let subject = own_post_subject(&john);
+        let ctx = john.engagement_ctx();
+
+        let like = pin_engagement::Endorsement::sign(
+            &pin_derive::did_dht_seed(&alice.app_key),
+            pin_engagement::KIND_LIKE,
+            &subject,
+            "version-1",
+            "2026-10-17T00:00:01.000Z",
+            None,
+        )
+        .expect("sign");
+        assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
+            .accept_knock(&pin_rpc::hey_request(&serde_json::to_value(&like).unwrap())));
+        crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
+            .await
+            .expect("take");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            Some(1),
+            "the knocked like is counted"
+        );
+
+        let crawled = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:03.000Z".into(),
+            true,
+            false,
+        )
+        .await
+        .expect("crawl");
+        assert_eq!(crawled.withdrawn, 0, "nothing was withdrawn");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_LIKE).await,
+            Some(1),
+            "a directory older than the like says nothing about it"
+        );
+
+        // She takes it back and republishes: a directory assembled after the like, without
+        // it, does withdraw it.
+        world.publish(
+            &alice.did,
+            "sia://alice-dir-2",
+            assembled_at("2026-10-17T00:00:05.000Z"),
+        );
+        let crawled = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:06.000Z".into(),
+            true,
+            false,
+        )
+        .await
+        .expect("crawl");
+        assert_eq!(
+            crawled.withdrawn, 1,
+            "a newer directory without it withdraws it"
+        );
+    }
+
+    /// AND THE SAME FOR A COMMENT: her directory names no comments blob yet, which reads as
+    /// "she has none", and a crawl must not take that as her withdrawing the one she knocked.
+    #[tokio::test]
+    async fn a_crawl_keeps_a_comment_knocked_before_its_actor_republished() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let alice = Identity::new(&world, 2).await;
+        world.publish(
+            &alice.did,
+            "sia://alice-dir",
+            assembled_at("2026-10-17T00:00:00.000Z"),
+        );
+        john.follows_and_publishes(&[&alice.did]).await;
+        let subject = own_post_subject(&john);
+        let ctx = john.engagement_ctx();
+
+        let comment = pin_engagement::Endorsement::sign_comment(
+            &pin_derive::did_dht_seed(&alice.app_key),
+            &subject,
+            "version-1",
+            "2026-10-17T00:00:01.000Z",
+            None,
+            "a remark",
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("sign comment");
+        assert!(
+            pin_rpc::HeyHandler::new(ctx.inbox.clone()).accept_knock(&pin_rpc::hey_request(
+                &serde_json::to_value(&comment).unwrap()
+            ))
+        );
+        crate::take_knocks(&ctx, &john.did, "2026-10-17T00:00:02.000Z".into())
+            .await
+            .expect("take");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_COMMENT).await,
+            Some(1),
+            "the knocked comment is counted"
+        );
+
+        let crawled = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:03.000Z".into(),
+            true,
+            false,
+        )
+        .await
+        .expect("crawl");
+        assert_eq!(crawled.comments.withdrawn, 0, "nothing was withdrawn");
+        assert_eq!(
+            channel_count(&john, &subject, pin_engagement::KIND_COMMENT).await,
+            Some(1),
+            "a directory older than the comment says nothing about it"
+        );
+
+        // She takes it back and republishes: a directory assembled after the comment, without
+        // it, does withdraw it.
+        world.publish(
+            &alice.did,
+            "sia://alice-dir-2",
+            assembled_at("2026-10-17T00:00:05.000Z"),
+        );
+        let crawled = crate::engagement_once(
+            &ctx,
+            &john.did,
+            "2026-10-17T00:00:06.000Z".into(),
+            true,
+            false,
+        )
+        .await
+        .expect("crawl");
+        assert_eq!(
+            crawled.comments.withdrawn, 1,
+            "a newer directory without it withdraws it"
+        );
+    }
+
     /// A FOLD AN INSTANCE LEFT OWED IS FINISHED BY THE NEXT ONE THAT LOOKS.
     ///
     /// The record is held and its subject marked, as an instance that died before folding

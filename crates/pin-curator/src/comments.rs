@@ -843,6 +843,34 @@ pub(crate) fn withdrawal(
     reached.contains(actor).then(|| subject.to_string())
 }
 
+/// Whether the held comment at a log key was made after the directory its author was read
+/// from this pass. False when no directory was downloaded for them, or its time is unknown.
+async fn newer_than_directory<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    assembled: &BTreeMap<String, String>,
+    rkey: &str,
+) -> bool {
+    let Some((_, _, actor)) = pin_derive::parse_comment_log_rkey(rkey) else {
+        return false;
+    };
+    let Some(assembled) = assembled.get(actor) else {
+        return false;
+    };
+    let Ok(Some(raw)) = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::COMMENT_LOG_COLLECTION,
+        rkey,
+    )
+    .await
+    else {
+        return false;
+    };
+    serde_json::from_slice::<Endorsement>(&raw)
+        .is_ok_and(|held| crate::engagement::predates(assembled, &held.created_at))
+}
+
 /// Bring this identity's held comments up to date: what it wrote, what the graph published,
 /// and what was knocked at it.
 /// Answers with the subjects whose conversation moved, and the actors whose comments were
@@ -854,6 +882,7 @@ pub async fn take_in<N: crate::net::Network>(
     subjects: &SubjectTable,
     knocks: Vec<serde_json::Value>,
     at: &BTreeMap<String, CommentsAt>,
+    assembled: &BTreeMap<String, String>,
     blocked: &BTreeSet<String>,
     keys: &[[u8; 32]],
     now_iso: &str,
@@ -1020,6 +1049,10 @@ pub async fn take_in<N: crate::net::Network>(
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
             continue;
         };
+        // Made after the directory its author was read from, so missing from it says nothing.
+        if newer_than_directory(ctx, assembled, rkey).await {
+            continue;
+        }
         if crate::receipts::release(
             &ctx.doc,
             ctx.author_id,

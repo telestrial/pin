@@ -1362,6 +1362,9 @@ pub async fn engagement_once<N: crate::net::Network>(
     // the map means their directory was not read, which the comment lane must not mistake
     // for an answer.
     let mut comments_at: BTreeMap<String, crate::comments::CommentsAt> = BTreeMap::new();
+    // When each directory downloaded this pass was assembled, so a record made after it is
+    // not withdrawn for being missing from it.
+    let mut assembled: BTreeMap<String, String> = BTreeMap::new();
 
     // Ourselves first, locally.
     reached.insert(own_did.to_string());
@@ -1481,6 +1484,9 @@ pub async fn engagement_once<N: crate::net::Network>(
                 .await;
                 reached.insert(did.clone());
                 comments_at.insert(did.clone(), where_comments_are);
+                if let Some(at) = assembled_at(&blob) {
+                    assembled.insert(did.clone(), at);
+                }
                 all.push((did, records));
             }
             Err(_) => outcome.unreachable += 1,
@@ -1516,6 +1522,7 @@ pub async fn engagement_once<N: crate::net::Network>(
         &intake,
         Vec::new(),
         &comments_at,
+        &assembled,
         &blocked,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
         &now_iso,
@@ -1544,6 +1551,9 @@ pub async fn engagement_once<N: crate::net::Network>(
         let Some(subject) = withdrawal(rkey, &found_keys, &reached) else {
             continue;
         };
+        if newer_than_directory(ctx, &assembled, rkey).await {
+            continue;
+        }
         if crate::receipts::release(
             &ctx.doc,
             ctx.author_id,
@@ -2023,6 +2033,7 @@ pub async fn take_knocks<N: crate::net::Network>(
         own_did,
         &intake,
         comment_knocks,
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &blocked,
         &own_channel_keys(&ctx.app_key, &settings, &own_epochs(ctx, &settings).await),
@@ -2593,6 +2604,54 @@ fn withdrawal(rkey: &str, found: &BTreeSet<String>, reached: &BTreeSet<String>) 
         return None;
     }
     Some(subject.to_string())
+}
+
+/// Whether the held record at a log key was made after the directory its actor was read from
+/// this pass, so its absence there is no withdrawal. False when this pass downloaded no
+/// directory for them, or when the record's time is unknown.
+async fn newer_than_directory<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    assembled: &BTreeMap<String, String>,
+    rkey: &str,
+) -> bool {
+    let Some((_, _, actor)) = pin_derive::parse_engagement_log_rkey(rkey) else {
+        return false;
+    };
+    let Some(assembled) = assembled.get(actor) else {
+        return false;
+    };
+    held_created_at(ctx, rkey)
+        .await
+        .is_some_and(|created| predates(assembled, &created))
+}
+
+/// When a directory says it was assembled: its `updatedAt`, which the actor's identity pass
+/// stamps each time it puts the directory together.
+pub(crate) fn assembled_at(directory: &serde_json::Value) -> Option<String> {
+    directory
+        .get("updatedAt")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// Whether a directory assembled at `assembled` was put together no later than a record
+/// made at `created`, so the record missing from it says nothing.
+///
+/// An actor's gesture is knocked at once, while the directory carrying it waits for their
+/// identity pass to republish; a crawl landing in between would read the absence as a
+/// withdrawal. Both times are the actor's own, so there is no skew between machines, and a
+/// false one only stops the crawl withdrawing that actor's own record. A time that will not
+/// parse decides nothing, and the read withdraws as it always did.
+pub(crate) fn predates(assembled: &str, created: &str) -> bool {
+    let millis = |iso: &str| {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .ok()
+            .map(|d| d.timestamp_millis())
+    };
+    match (millis(assembled), millis(created)) {
+        (Some(assembled), Some(created)) => assembled <= created,
+        _ => false,
+    }
 }
 
 /// One subject's published tally, or `None` when it publishes none.
