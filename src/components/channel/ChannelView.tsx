@@ -647,13 +647,13 @@ export function ChannelView({
                           {/* Channel pin icon — separate third element. You
                               authored this channel, so its bytes are pinned in
                               your storage → the icon renders activated (filled
-                              green). Clicking it unpins the channel (the
+                              green). Clicking it deletes the channel (the
                               retract, gated by onUnpin's typed-DELETE confirm). */}
                           {onUnpin && (
                             <button
                               type="button"
                               onClick={onUnpin}
-                              title="Unpin this channel"
+                              title="Delete this channel"
                               // Owned: same axis as the post PinButton — owned
                               // green dimmed at rest, waking brighter on hover.
                               className="p-1 cursor-pointer transition-all duration-300 text-green-700 opacity-50 hover:opacity-100 hover:text-green-600"

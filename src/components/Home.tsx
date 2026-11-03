@@ -432,7 +432,7 @@ export function Home({
       const client = useAuthStore.getState().client
       if (!client || !owned) return
       const confirmation = window.prompt(
-        'This drops every item in this channel from your storage and stops publishing it. People who pinned individual items keep their copies; their share URLs keep working.\n\nType DELETE to confirm.',
+        `Delete “${owned.name}”?\n\nThis deletes the channel and everything in it from your storage. Followers will no longer see it, and reposts of its posts stop showing.\n\nAnyone who pinned a post keeps their own copy.\n\nType DELETE to confirm.`,
       )
       if (confirmation !== 'DELETE') return
       try {
@@ -465,7 +465,7 @@ export function Home({
           label: `Reclaiming “${owned.name}”`,
         })
         usePinStore.getState().refreshAccount(client)
-        addToast(`Unpinned “${owned.name}”`)
+        addToast(`Deleted “${owned.name}”`)
         setView({ kind: 'idle' })
       } catch (err) {
         addToast(err instanceof Error ? err.message : 'Failed to unpin channel')

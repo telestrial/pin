@@ -273,7 +273,7 @@ export async function drainE2EChannels(
       // required typed DELETE before the click that triggers it.
       page.once('dialog', (d) => d.accept('DELETE'))
       const unpin = page.getByRole('button', {
-        name: 'Unpin this channel',
+        name: 'Delete this channel',
         exact: true,
       })
       await unpin.click({ timeout: 30_000 })
