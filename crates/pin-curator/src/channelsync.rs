@@ -244,9 +244,15 @@ async fn import_channel(
         .subscribe()
         .await
         .map_err(|e| format!("{channel_id}: subscribe: {e}"))?;
+    let asked = short_peers(&nodes);
     doc.start_sync(nodes)
         .await
         .map_err(|e| format!("{channel_id}: start sync: {e}"))?;
+    log::info!(
+        "curator channel sync: {channel_id} from {author}: doc {} syncing with {asked} ({})",
+        namespace.fmt_short(),
+        if looked_up { "ticket" } else { "held" }
+    );
 
     let id = channel_id.to_string();
     let tagged: BoxStream<(String, LiveEvent)> = Box::pin(stream.filter_map(move |ev| match ev {
@@ -291,10 +297,21 @@ async fn redial_author(ctx: &ChannelSyncContext, watched: &HashMap<String, Watch
         return;
     }
     for (channel_id, w) in watched.iter().filter(|(_, w)| w.author == did) {
-        if let Err(e) = w.doc.start_sync(nodes.clone()).await {
-            log::warn!("curator channel sync: {channel_id}: redial {did}: {e}");
+        match w.doc.start_sync(nodes.clone()).await {
+            Ok(()) => log::info!(
+                "curator channel sync: {channel_id} from {did}: doc {} redialed {}",
+                w.doc.id().fmt_short(),
+                short_peers(&nodes)
+            ),
+            Err(e) => log::warn!("curator channel sync: {channel_id}: redial {did}: {e}"),
         }
     }
+}
+
+/// The node ids a sync was asked of, short, for a log line.
+pub(crate) fn short_peers(nodes: &[EndpointAddr]) -> String {
+    let ids: Vec<String> = nodes.iter().map(|n| n.id.fmt_short().to_string()).collect();
+    format!("[{}]", ids.join(" "))
 }
 
 /// The cached read capability of a channel's live doc.

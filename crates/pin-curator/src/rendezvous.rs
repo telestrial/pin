@@ -289,8 +289,13 @@ pub async fn rendezvous_once(
             outcome.unreachable += 1;
             continue;
         };
+        let asked = crate::channelsync::short_peers(&ticket.nodes);
         match ctx.doc.start_sync(ticket.nodes).await {
             Ok(_) => {
+                log::info!(
+                    "curator rendezvous: own doc {} syncing with {asked}",
+                    ctx.doc.id().fmt_short()
+                );
                 reached.insert(peer.id);
                 outcome.reached += 1;
             }

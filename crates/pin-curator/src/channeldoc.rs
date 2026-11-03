@@ -203,6 +203,10 @@ async fn serve_channel(
         doc.set_bytes(ctx.author_id, manifest_key(), sealed.to_vec())
             .await
             .map_err(|e| format!("channel doc {channel_id}: write manifest: {e}"))?;
+        log::info!(
+            "curator channel doc: {channel_id} is doc {}",
+            doc.id().fmt_short()
+        );
     }
 
     // Confirm before advertising — and confirm on every pass, not just after a write.
