@@ -568,10 +568,19 @@ impl ProtocolHandler for HeyHandler {
                 // Peer closed the connection: clean end of the session.
                 Err(_) => return Ok(()),
             };
-            let request = recv
-                .read_to_end(MAX_FRAME)
-                .await
-                .map_err(AcceptError::from_err)?;
+            let request = match recv.read_to_end(MAX_FRAME).await {
+                Ok(request) => request,
+                // Refused like any other frame we will not take. Returning here instead
+                // would drop `send`, and dropping a `SendStream` finishes it: the asker
+                // would read an empty reply, which is an answer, where a reset is nobody
+                // there.
+                Err(iroh::endpoint::ReadToEndError::TooLong) => {
+                    let _ = recv.stop(REFUSED);
+                    let _ = send.reset(REFUSED);
+                    continue;
+                }
+                Err(e) => return Err(AcceptError::from_err(e)),
+            };
             // One stream at a time per connection, so a `get` holds up the next stream
             // while it waits. The serve loop answers from memory, which keeps that short.
             if let Ok(served) = self.serve_get(connection.remote_id(), &request).await {
