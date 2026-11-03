@@ -49,6 +49,9 @@ thread_local! {
     static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The least severe span held: see `enabled`.
+const SPANS_FROM: Level = Level::INFO;
+
 fn level(l: &Level) -> log::Level {
     match *l {
         Level::ERROR => log::Level::Error,
@@ -108,6 +111,14 @@ impl Subscriber for ToLog {
     }
 
     fn enabled(&self, meta: &Metadata<'_>) -> bool {
+        // A span is never written, only carried by the events inside it, so the log's level
+        // filter is no reason to drop it: iroh opens `connect{peer, namespace}` at INFO
+        // around a WARN `sync failed`, and a dependency admitted at WARN would otherwise
+        // print that warning without saying which document or peer it was about. Held from
+        // INFO up; DEBUG and TRACE spans are opened too often to be worth the bookkeeping.
+        if meta.is_span() {
+            return *meta.level() <= SPANS_FROM;
+        }
         log::logger().enabled(
             &log::Metadata::builder()
                 .level(level(meta.level()))
@@ -118,14 +129,15 @@ impl Subscriber for ToLog {
 
     fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
         use tracing::level_filters::LevelFilter;
-        Some(match log::max_level() {
+        let events = match log::max_level() {
             log::LevelFilter::Off => LevelFilter::OFF,
             log::LevelFilter::Error => LevelFilter::ERROR,
             log::LevelFilter::Warn => LevelFilter::WARN,
             log::LevelFilter::Info => LevelFilter::INFO,
             log::LevelFilter::Debug => LevelFilter::DEBUG,
             log::LevelFilter::Trace => LevelFilter::TRACE,
-        })
+        };
+        Some(events.max(LevelFilter::from_level(SPANS_FROM)))
     }
 
     fn new_span(&self, attrs: &Attributes<'_>) -> Id {
@@ -258,16 +270,41 @@ mod tests {
             span.record("namespace", "0717");
             tracing::warn!(origin = "Accept", "sync failed");
             tracing::info!("not admitted");
+            drop(_in);
+
+            // An INFO span, below what the logger admits, still names its WARN events.
+            let connect = tracing::info_span!("connect", peer = %"4f13aa", namespace = %"70d080");
+            let _in = connect.enter();
+            tracing::warn!(origin = "Connect(DirectJoin)", "sync failed");
+            drop(_in);
+
+            // A DEBUG span is not held.
+            let fine = tracing::debug_span!("fine", n = 1);
+            let _in = fine.enter();
+            tracing::warn!("outside any held span");
         });
         let kept = KEPT.0.lock().unwrap();
         assert_eq!(
             *kept,
-            vec![(
-                log::Level::Warn,
-                module_path!().to_string(),
-                "accept{peer=7cec6d namespace=0717}: sync failed origin=Accept".to_string()
-            )],
-            "the span itself is not a line, and the event names it"
+            vec![
+                (
+                    log::Level::Warn,
+                    module_path!().to_string(),
+                    "accept{peer=7cec6d namespace=0717}: sync failed origin=Accept".to_string()
+                ),
+                (
+                    log::Level::Warn,
+                    module_path!().to_string(),
+                    "connect{peer=4f13aa namespace=70d080}: sync failed origin=Connect(DirectJoin)"
+                        .to_string()
+                ),
+                (
+                    log::Level::Warn,
+                    module_path!().to_string(),
+                    "outside any held span".to_string()
+                ),
+            ],
+            "no span is a line, an INFO span names its events, a DEBUG span is not held"
         );
     }
 }
