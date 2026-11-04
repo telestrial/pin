@@ -185,6 +185,25 @@ pub fn is_object_not_found(sdk_message: &str) -> bool {
     sdk_message.starts_with("Api(404, \"object not found")
 }
 
+/// How `download_item` begins an error for a share URL whose object the indexer does not
+/// hold — classified while the SDK's variant is still in hand, since the formatted message
+/// wraps the status where `is_object_not_found` cannot see it.
+pub const OBJECT_NOT_HELD: &str = "object not held";
+
+/// Whether a `download_item` error is `OBJECT_NOT_HELD`.
+pub fn is_object_not_held(error: &str) -> bool {
+    error.starts_with(OBJECT_NOT_HELD)
+}
+
+fn share_read_error(e: sia_storage::Error) -> String {
+    match e {
+        sia_storage::Error::App(m) if is_object_not_found(&m) => {
+            format!("{OBJECT_NOT_HELD}: object_from_share_url: {m}")
+        }
+        e => format!("object_from_share_url: {e}"),
+    }
+}
+
 /// What `Session::reclaim` did.
 #[derive(Debug)]
 pub struct Reclaimed {
@@ -657,7 +676,7 @@ impl Session {
             let obj = sdk
                 .object_from_share_url(url)
                 .await
-                .map_err(|e| format!("object_from_share_url: {e}"))?;
+                .map_err(share_read_error)?;
             read_object(&sdk, &obj).await
         })
         .await
@@ -696,7 +715,7 @@ impl Session {
             let obj = sdk
                 .object_from_share_url(url)
                 .await
-                .map_err(|e| format!("object_from_share_url: {e}"))?;
+                .map_err(share_read_error)?;
             sdk.pin_object(&obj)
                 .await
                 .map_err(|e| format!("pin: {e}"))?;
@@ -712,7 +731,7 @@ impl Session {
             let obj = sdk
                 .object_from_share_url(url)
                 .await
-                .map_err(|e| format!("object_from_share_url: {e}"))?;
+                .map_err(share_read_error)?;
             Ok(obj.id().to_string())
         })
         .await
@@ -866,6 +885,14 @@ mod tests {
     #[test]
     fn a_missing_object_reads_as_not_found() {
         assert!(is_object_not_found(&printed(404, "object not found\n")));
+    }
+
+    #[test]
+    fn a_share_url_whose_object_is_missing_reads_as_not_held() {
+        let missing = share_read_error(sia_storage::Error::App(printed(404, "object not found\n")));
+        assert!(is_object_not_held(&missing), "{missing}");
+        let other = share_read_error(sia_storage::Error::App(printed(500, "object not found\n")));
+        assert!(!is_object_not_held(&other), "{other}");
     }
 
     #[test]
