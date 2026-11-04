@@ -104,6 +104,11 @@ export function channel_check_followers(channel_id: string, head: number | null 
 export function channel_commit(app_key_hex: string, channel_key: Uint8Array, manifest_json: string): Promise<string>;
 
 /**
+ * What a deleted channel's manifest locator names, for the int tier's fake locator.
+ */
+export function channel_deleted_pointer(): string;
+
+/**
  * The namespace ids of every channel doc currently open. Lets the app avoid
  * re-importing one it already holds, and gives the Curate page something to show.
  */
@@ -135,6 +140,11 @@ export function channel_fetch_tallies(channel_key: Uint8Array, author: string, i
 export function channel_id(channel_key: Uint8Array): string;
 
 /**
+ * Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`.
+ */
+export function channel_mark_deleted(channel_key: Uint8Array): Promise<void>;
+
+/**
  * Open a sealed object of a given kind with K. The integration tier's fakes read the
  * channel's counts and words through this, so they check kind as the real fetches do.
  */
@@ -158,6 +168,18 @@ export function channel_open_follower_count(channel_key: Uint8Array, author: str
  * its tier keeps the profile under the content key. Pure: for a blob already in hand.
  */
 export function channel_open_profile(channel_key: Uint8Array, author: string, blob: string): string | undefined;
+
+/**
+ * `"deleted"`, `"gone"` or `undefined`, for a channel read's error message — see
+ * `pin_channel::read_error_kind`.
+ */
+export function channel_read_error_kind(message: string): string | undefined;
+
+/**
+ * The messages a channel read fails with when the channel is deleted and when its object
+ * is not held, for the int tier's fake locator to fail the same way.
+ */
+export function channel_read_errors(): string[];
 
 /**
  * Re-sign a channel's current pointer to refresh its TTL, without minting a new object.
@@ -1222,15 +1244,19 @@ export interface InitOutput {
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
+    readonly channel_deleted_pointer: () => [number, number];
     readonly channel_doc_namespaces: () => [number, number, number];
     readonly channel_fetch_conversations: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_fetch_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_id: (a: number, b: number) => [number, number, number, number];
+    readonly channel_mark_deleted: (a: number, b: number) => any;
     readonly channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_open_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly channel_open_profile: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly channel_read_error_kind: (a: number, b: number) => [number, number];
+    readonly channel_read_errors: () => [number, number];
     readonly channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_resolve_conversations_url: (a: number, b: number) => any;
@@ -1420,6 +1446,7 @@ export interface InitOutput {
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_destroy_closure: (a: number, b: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
+    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 
