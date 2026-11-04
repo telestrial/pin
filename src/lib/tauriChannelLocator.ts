@@ -59,6 +59,11 @@ export async function makeTauriChannelLocator() {
         itemUrl: itemURL,
       }),
 
+    markDeleted: (channelKey: Uint8Array) =>
+      invoke<void>('channel_mark_deleted', {
+        channelKey: Array.from(channelKey),
+      }),
+
     resolveConversationsUrl: async (channelKey: Uint8Array) =>
       (await invoke<string | null>('channel_resolve_conversations_url', {
         channelKey: [...channelKey],

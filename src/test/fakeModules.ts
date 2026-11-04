@@ -19,11 +19,13 @@
 
 import {
   channel_check_followers,
+  channel_deleted_pointer,
   channel_id,
   channel_open,
   channel_open_blob,
   channel_open_follower_count,
   channel_open_profile,
+  channel_read_errors,
   channel_seal,
   channel_seal_tallies,
   channel_sighting_after,
@@ -200,11 +202,14 @@ export function fakeChannelLocatorNativeModule() {
       const records = world.pkarr.get(locatorKeyFor(channelKey))
       const itemURL = records?.find((r) => r.name === '_c0')?.value
       if (!itemURL) return null
+      // As `pin_curator::resolve_channel` reports them, in its own words.
+      const [readDeleted, readGone] = channel_read_errors()
+      if (itemURL === channel_deleted_pointer()) throw new Error(readDeleted)
       const id = fakeObjectID(itemURL) ?? ''
       const bytes = world.objects.get(id)?.bytes
-      // The pointer outliving its object is a real state (grace deletion), and the
-      // caller treats it as a hard read failure rather than an absent channel.
-      if (!bytes) throw new Error(`Object not found: ${itemURL}`)
+      // The pointer outliving its object: deleted with its bytes reclaimed, or a pointer
+      // two generations old.
+      if (!bytes) throw new Error(`${readGone}: ${itemURL}`)
       const blob = new TextDecoder().decode(bytes)
       return {
         manifestJson: await channel_open_blob(
@@ -222,7 +227,7 @@ export function fakeChannelLocatorNativeModule() {
       const itemURL = world.pkarr
         .get(locatorKeyFor(channelKey))
         ?.find((r) => r.name === '_c0')?.value
-      if (!itemURL) return null
+      if (!itemURL || itemURL === channel_deleted_pointer()) return null
       const bytes = world.objects.get(fakeObjectID(itemURL) ?? '')?.bytes
       if (!bytes) throw new Error(`Object not found: ${itemURL}`)
       return (
@@ -237,6 +242,12 @@ export function fakeChannelLocatorNativeModule() {
     republishPointer: async (channelKey: Uint8Array, itemURL: string) => {
       getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
         { name: '_c0', value: itemURL },
+      ])
+    },
+
+    markChannelDeleted: async (channelKey: Uint8Array) => {
+      getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
+        { name: '_c0', value: channel_deleted_pointer() },
       ])
     },
 

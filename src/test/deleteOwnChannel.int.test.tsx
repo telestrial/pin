@@ -25,6 +25,9 @@ vi.mock('../lib/channelLocatorNative', async () =>
 )
 
 import { HomeFeed } from '../components/HomeFeed'
+import { buildHomeFeed } from '../core/feed'
+import type { ChannelManifest, SubscriptionRef } from '../core/types'
+import { makeLocatorReader } from '../lib/channelLocator'
 import { retractChannel } from '../lib/channelWrites'
 import { useChannelReader } from '../lib/hooks/useChannelReader'
 import { useReading } from '../lib/hooks/useReading'
@@ -120,5 +123,79 @@ describe('deleting your own channel', () => {
     expect(useFeedStore.getState().errors).toEqual([])
     expect(screen.queryByText(/failed to\s+load/)).toBeNull()
     expect(screen.queryByText('a post that goes')).toBeNull()
+  })
+})
+
+// A follower of the deleted channel: its posts and an error for it are what the feed must
+// not show. The author marks the locator deleted before reclaiming; where that mark never
+// landed, the read finds the reclaimed object instead, which is no failure either.
+describe('a follower reading a channel its author deleted', () => {
+  async function deleted(marked: boolean) {
+    const app = createFakeApp()
+    const alice = app.createAccount({
+      did: 'did:plc:alice',
+      handle: 'alice.test',
+    })
+    const doomed = await authorCreateChannel(alice, { name: 'Doomed' })
+    await publishTextPost(
+      alice,
+      { channelID: doomed.channelID, channelKey: doomed.channelKey },
+      'a post that goes',
+    )
+    const sub: SubscriptionRef = {
+      authorHandle: '',
+      authorDID: '',
+      didDht: alice.didDht,
+      channelID: doomed.channelID,
+      channelKey: doomed.channelKey,
+      addedAt: '2026-11-03T00:00:00.000Z',
+    }
+    const held: ChannelManifest = await makeLocatorReader()(
+      alice.didDht,
+      doomed.channelID,
+      doomed.channelKey,
+    )
+
+    mountAs(alice)
+    const pointers = new Map(app.world.pkarr)
+    const { objectIDs } = await retractChannel({
+      channelID: doomed.channelID,
+      channelKey: doomed.channelKey,
+    })
+    for (const id of objectIDs) await alice.client.deleteObject(id)
+    const moved = [...app.world.pkarr.keys()].filter(
+      (k) => app.world.pkarr.get(k) !== pointers.get(k),
+    )
+    expect(moved.length, 'the delete repointed the locator').toBe(1)
+    if (!marked) {
+      for (const k of moved) app.world.pkarr.set(k, pointers.get(k) ?? [])
+    }
+    return { sub, held }
+  }
+
+  it('shows nothing and no error when the locator says deleted', async () => {
+    const { sub, held } = await deleted(true)
+    const fresh = await buildHomeFeed([sub], makeLocatorReader(), {})
+    expect(fresh.errors).toEqual([])
+    expect(fresh.entries).toEqual([])
+    // A copy held from before goes too: its author said it is deleted.
+    const cached = await buildHomeFeed([sub], makeLocatorReader(), {
+      [sub.channelID]: held,
+    })
+    expect(cached.errors).toEqual([])
+    expect(cached.entries).toEqual([])
+  })
+
+  it('shows no error when the locator names a reclaimed object, and keeps a held copy', async () => {
+    const { sub, held } = await deleted(false)
+    const fresh = await buildHomeFeed([sub], makeLocatorReader(), {})
+    expect(fresh.errors).toEqual([])
+    expect(fresh.entries).toEqual([])
+    // A pointer two generations old reads the same, so what was held stays.
+    const cached = await buildHomeFeed([sub], makeLocatorReader(), {
+      [sub.channelID]: held,
+    })
+    expect(cached.errors).toEqual([])
+    expect(cached.entries.length).toBe(1)
   })
 })

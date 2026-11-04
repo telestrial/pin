@@ -211,6 +211,15 @@ export type FeedFetchResult = {
   manifests: Record<string, ChannelManifest>
 }
 
+/** A channel read that found the channel deleted: its author pointed its locator at the
+ *  deleted marker (`pin_channel::DELETED_POINTER`). */
+export class ChannelDeletedError extends Error {}
+
+/** A channel read whose locator names an object the indexer does not hold. Usually the
+ *  channel was deleted and its bytes reclaimed; a lagging relay handing out a pointer two
+ *  generations old looks the same, so this keeps what was held where deleted does not. */
+export class ChannelGoneError extends Error {}
+
 export type FetchChannel = (
   // The channel's author's did:dht, which its manifest must be signed by.
   author: string,
@@ -270,9 +279,14 @@ export async function buildHomeFeed(
     const sub = subscriptions[i]
     if (result.status === 'fulfilled') {
       pushEntries(sub, result.value)
+    } else if (result.reason instanceof ChannelDeletedError) {
+      // Its author said so. Nothing of it stays, not even a copy held from before.
     } else {
       const cached = prevManifests[sub.channelID]
-      if (cached) {
+      if (result.reason instanceof ChannelGoneError) {
+        // Gone or a stale pointer: what was held stays, and the absence is no failure.
+        if (cached) pushEntries(sub, cached)
+      } else if (cached) {
         // Keep last-known content — the DHT will catch up on a later refresh.
         pushEntries(sub, cached)
       } else {

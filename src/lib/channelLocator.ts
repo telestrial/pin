@@ -10,9 +10,15 @@
 // namespace and Pin's is per-channel K, so obscure channels stay unenumerable — you
 // can't derive a channel's locator without its K.
 
+import { channel_read_error_kind } from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64 } from '../core/crypto'
-import type { FetchChannel } from '../core/feed'
+import {
+  ChannelDeletedError,
+  ChannelGoneError,
+  type FetchChannel,
+} from '../core/feed'
 import { CHANNEL_MANIFEST_VERSION, type ChannelManifest } from '../core/types'
+import { ensureWasm } from '../core/wasm'
 import { warmChannelConversations } from './channelConversations'
 import {
   commitOwnManifest,
@@ -63,10 +69,12 @@ async function resolveChannelBytes(
   channelKeyB64: string,
   author: string,
 ): Promise<{ manifest: ChannelManifest; ciphertext: Uint8Array } | null> {
-  const resolved = await resolveLocator(
-    channelKeyFromBase64(channelKeyB64),
-    author,
-  )
+  let resolved: Awaited<ReturnType<typeof resolveLocator>>
+  try {
+    resolved = await resolveLocator(channelKeyFromBase64(channelKeyB64), author)
+  } catch (e) {
+    throw await typedReadError(e)
+  }
   if (!resolved) return null
 
   const manifest = JSON.parse(resolved.manifestJson)
@@ -80,6 +88,21 @@ async function resolveChannelBytes(
     // The blob as the doc cache stores it — byte-identical to what came off Sia, since
     // it is ASCII base64.
     ciphertext: new TextEncoder().encode(resolved.blob),
+  }
+}
+
+/** A channel read's error as `ChannelDeletedError` or `ChannelGoneError` when the Curator
+ *  says it is one (`pin_channel::read_error_kind`), unchanged otherwise. */
+async function typedReadError(e: unknown): Promise<unknown> {
+  const message = e instanceof Error ? e.message : String(e)
+  await ensureWasm()
+  switch (channel_read_error_kind(message)) {
+    case 'deleted':
+      return new ChannelDeletedError(message)
+    case 'gone':
+      return new ChannelGoneError(message)
+    default:
+      return e
   }
 }
 

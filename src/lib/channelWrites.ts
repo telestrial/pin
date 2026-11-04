@@ -21,6 +21,7 @@ import {
   repostToChannel,
   unpinChannel,
 } from '../core/channels'
+import { channelKeyFromBase64 } from '../core/crypto'
 import type { SiaClient } from '../core/siaClient'
 import type { ChannelManifest, ItemRef, RepostRef } from '../core/types'
 import { useAuthStore } from '../stores/auth'
@@ -30,6 +31,7 @@ import {
   forgetOwnManifest,
   resolveChannelViaLocator,
 } from './channelLocator'
+import { markChannelDeleted } from './channelLocatorNative'
 import { deriveDidDht } from './pkarr'
 import {
   channelPublishKey,
@@ -283,6 +285,15 @@ export async function retractChannel(
     current = await loadCurrentManifest(channel)
   } catch {
     // Locator unresolvable — treat as already gone; enumerate nothing.
+  }
+
+  // Before any byte is reclaimed, so a reader learns the channel is deleted rather than
+  // finding a pointer to nothing. Not fatal: a reader that never sees the marker reads the
+  // reclaimed object as gone, which keeps it off every screen as an error too.
+  try {
+    await markChannelDeleted(channelKeyFromBase64(channel.channelKey))
+  } catch (e) {
+    console.warn(`retract ${channel.channelID}: could not mark deleted:`, e)
   }
 
   const { objectIDs, urls } = await unpinChannel(current, protectedObjectIDs)
