@@ -166,6 +166,18 @@ pub async fn channel_republish_pointer(
         .await
 }
 
+/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`.
+#[tauri::command]
+pub async fn channel_mark_deleted(
+    state: tauri::State<'_, SiaState>,
+    channel_key: Vec<u8>,
+) -> Result<(), String> {
+    let key = key32(&channel_key)?;
+    state
+        .run(move |_| async move { pin_channel::mark_deleted(&key).await })
+        .await
+}
+
 /// Where a channel's conversations currently are, without fetching them.
 #[tauri::command]
 pub async fn channel_resolve_conversations_url(

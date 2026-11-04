@@ -193,6 +193,7 @@ pub fn run() {
             curator::access_deny,
             curator::members_remove,
             channel::channel_republish_pointer,
+            channel::channel_mark_deleted,
             channel::channel_resolve_conversations_url,
             channel::channel_fetch_conversations,
             channel::channel_resolve_tallies_url,

@@ -950,8 +950,13 @@ pub async fn resolve_channel(
     let Some((item_url, served)) = found else {
         return Ok(None);
     };
+    if item_url == pin_channel::DELETED_POINTER {
+        return Err(pin_channel::READ_DELETED.to_string());
+    }
     let (manifest_json, blob, content) =
-        open_served_or_fetch(sia, holdings, channel_key, &item_url, served, author).await?;
+        open_served_or_fetch(sia, holdings, channel_key, &item_url, served, author)
+            .await
+            .map_err(pin_channel::gone_if_not_found)?;
     Ok(Some(pin_channel::Resolved {
         manifest_json,
         blob,
@@ -1011,6 +1016,9 @@ pub async fn resolve_channel_profile(
     let Some((item_url, served)) = found else {
         return Ok(None);
     };
+    if item_url == pin_channel::DELETED_POINTER {
+        return Ok(None);
+    }
     if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
         if let Ok(profile) =
             pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))

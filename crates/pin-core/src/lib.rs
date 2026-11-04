@@ -1969,6 +1969,36 @@ pub async fn channel_republish_pointer(
         .map_err(je)
 }
 
+/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`.
+#[wasm_bindgen]
+pub async fn channel_mark_deleted(channel_key: &[u8]) -> Result<(), JsValue> {
+    let key = key32(channel_key)?;
+    pin_channel::mark_deleted(&key).await.map_err(je)
+}
+
+/// What a deleted channel's manifest locator names, for the int tier's fake locator.
+#[wasm_bindgen]
+pub fn channel_deleted_pointer() -> String {
+    pin_channel::DELETED_POINTER.to_string()
+}
+
+/// The messages a channel read fails with when the channel is deleted and when its object
+/// is not held, for the int tier's fake locator to fail the same way.
+#[wasm_bindgen]
+pub fn channel_read_errors() -> Vec<String> {
+    vec![
+        pin_channel::READ_DELETED.to_string(),
+        pin_channel::READ_GONE.to_string(),
+    ]
+}
+
+/// `"deleted"`, `"gone"` or `undefined`, for a channel read's error message — see
+/// `pin_channel::read_error_kind`.
+#[wasm_bindgen]
+pub fn channel_read_error_kind(message: &str) -> Option<String> {
+    pin_channel::read_error_kind(message).map(str::to_string)
+}
+
 /// Open a sealed manifest blob with K — the path a CACHED copy takes, so that a cached
 /// read and a fresh resolve decode identically, with what this tab holds for a manifest
 /// whose head carries no read key.

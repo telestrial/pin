@@ -324,6 +324,51 @@ pub async fn publish(
     .await
 }
 
+/// What a channel's manifest pointer names once its author has deleted it, in place of a
+/// Sia URL.
+///
+/// An empty record would do as much for a reader, and could not be told from one that
+/// expired: an author offline past Mainline's ~2h expiry leaves nothing at the locator
+/// too, and their channel is not deleted. So deletion is said positively, at the locator
+/// every reader already resolves, by every road the pointer travels.
+pub const DELETED_POINTER: &str = "deleted";
+
+/// How a channel read reports the locator naming `DELETED_POINTER`.
+pub const READ_DELETED: &str = "channel deleted";
+
+/// How a channel read reports that the object the locator names is not held by the
+/// indexer. Usually the channel was deleted and its bytes reclaimed, but a reader handed a
+/// pointer two generations old by a lagging relay sees the same, since keep-two reclaims
+/// the generation before last; so it is not `READ_DELETED`, and a reader keeps what it had.
+pub const READ_GONE: &str = "channel object gone";
+
+/// Point a channel's manifest locator at `DELETED_POINTER`.
+pub async fn mark_deleted(channel_key: &[u8; 32]) -> Result<(), String> {
+    repoint(manifest_pointer(channel_key), DELETED_POINTER).await
+}
+
+/// Which of the two a channel read's error is, from its message: `"deleted"`, `"gone"`, or
+/// `None` for any other failure. A message is all that crosses to the frontend.
+pub fn read_error_kind(message: &str) -> Option<&'static str> {
+    if message.starts_with(READ_DELETED) {
+        Some("deleted")
+    } else if message.starts_with(READ_GONE) {
+        Some("gone")
+    } else {
+        None
+    }
+}
+
+/// `READ_GONE` for a download that failed because the indexer holds no such object, the
+/// error unchanged otherwise.
+pub fn gone_if_not_found(error: String) -> String {
+    if pin_sia::is_object_not_held(&error) {
+        format!("{READ_GONE}: {error}")
+    } else {
+        error
+    }
+}
+
 /// Re-sign a channel's CURRENT pointer to refresh its TTL, without minting a new object.
 ///
 /// The URL is passed in rather than resolved first, and that is deliberate: resolving
@@ -638,6 +683,24 @@ fn open_payload(
 
 #[cfg(test)]
 mod tests {
+    /// A read of a deleted channel and a read of one whose object is not held come back as
+    /// different kinds, and nothing else comes back as either.
+    #[test]
+    fn a_channel_read_error_says_deleted_or_gone_and_nothing_else_does() {
+        assert_eq!(super::read_error_kind(super::READ_DELETED), Some("deleted"));
+        let not_held = format!(
+            "{}: object_from_share_url: Api(404, \"object not found\\n\")",
+            pin_sia::OBJECT_NOT_HELD
+        );
+        assert_eq!(
+            super::read_error_kind(&super::gone_if_not_found(not_held)),
+            Some("gone")
+        );
+        let unreachable = "object_from_share_url: app error: timed out".to_string();
+        assert_eq!(super::gone_if_not_found(unreachable.clone()), unreachable);
+        assert_eq!(super::read_error_kind(&unreachable), None);
+    }
+
     #[test]
     fn a_members_only_channel_seals_without_a_read_key_at_its_epoch() {
         let app_key = [1u8; 32];
