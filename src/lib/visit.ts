@@ -42,20 +42,28 @@ export async function visitPerson(
   return JSON.parse(await visit_person(appKeyHex, did)) as Visit
 }
 
+/** How current a read is (`pin_curator::Freshness`): `fresh` when the channel's pointer
+ *  named it now, `held` when the pointer named nothing or nobody answered and this is what
+ *  this identity read last — what an author offline past the pointer's expiry leaves. */
+export type Freshness = 'fresh' | 'held'
+
 /** What opening a channel found. `membersOnly` is a channel whose posts only its members
  *  may read, with the profile its page shows; `notInvited` one only members may see at
- *  all; `opening` one this identity is a member of and holds no key for yet. */
+ *  all; `opening` one this identity is a member of and holds no key for yet; `absent`
+ *  nothing published and nothing held; `deleted` one its author deleted. */
 export type ChannelVisit =
   | {
       kind: 'read'
       manifest: ChannelManifest
       tallies: Record<string, Aggregate> | null
       conversations: Record<string, Conversation> | null
+      freshness: Freshness
     }
-  | { kind: 'membersOnly'; profile: ChannelProfile }
+  | { kind: 'membersOnly'; profile: ChannelProfile; freshness: Freshness }
   | { kind: 'notInvited' }
   | { kind: 'opening' }
   | { kind: 'absent' }
+  | { kind: 'deleted' }
   | { kind: 'unreachable'; reason: string }
 
 /** A page landing on a channel: the Curator reads it, records the sighting, and answers

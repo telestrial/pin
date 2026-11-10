@@ -1,0 +1,158 @@
+// A channel whose author has gone offline, opened again.
+//
+// The pointer expires about two hours after its author's last instance stops re-signing it,
+// while the manifest it named stays on Sia. A channel this identity has read before is then
+// read from the URL it read it from, and the page says that is what it is showing. The order
+// is Rust's (`pin_curator::ladder::decide`, through `ladder_decide` in the fake visit); these
+// check the page's half, end to end over the fake network.
+
+import { cleanup, render, screen } from '@testing-library/react'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+
+vi.mock('../lib/docs', async () =>
+  (await import('./fakeModules')).fakeDocsModule(),
+)
+vi.mock('../lib/gestures', async () =>
+  (await import('./fakeModules')).fakeGesturesModule(),
+)
+vi.mock('../lib/pkarr', async () =>
+  (await import('./fakeModules')).fakePkarrModule(),
+)
+vi.mock('../lib/channelLocatorNative', async () =>
+  (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
+)
+vi.mock('../lib/visit', async () =>
+  (await import('./fakeModules')).fakeVisitModule(),
+)
+
+import { ChannelView } from '../components/channel/ChannelView'
+import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
+import type { ChannelManifest } from '../core/types'
+import {
+  didOfSync,
+  fakeDocStore as docStore,
+  expireChannelPointer,
+  fakeChannelLocatorNativeModule,
+  publishInWorld,
+  unanswerChannelPointer,
+} from './fakeModules'
+import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+
+const THEIR_APP_KEY = '33'.repeat(32)
+const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
+const HELD_NOTICE = /Couldn’t reach the author\. Showing what you last read/
+
+let THEM = ''
+let CHANNEL = ''
+beforeAll(async () => {
+  THEM = didOfSync(THEIR_APP_KEY)
+  CHANNEL = await deriveChannelID(channelKeyFromBase64(KEY))
+})
+
+function publish() {
+  publishInWorld(
+    THEIR_APP_KEY,
+    channelKeyFromBase64(KEY),
+    JSON.stringify({
+      version: 1,
+      name: 'Their channel',
+      description: 'theirs',
+      authorPubkey: 'ed25519:aa',
+      authorDidDht: THEM,
+      publishedAt: '2026-09-01T00:00:00.000Z',
+      visibility: 'public',
+      comments: true,
+      items: [],
+    } as unknown as ChannelManifest),
+  )
+}
+
+function view() {
+  return render(
+    <ChannelView
+      authorHandle={THEM}
+      authorDid={THEM}
+      channelID={CHANNEL}
+      channelKey={KEY}
+      onItemClick={() => {}}
+      onChannelClick={() => {}}
+      onHandleClick={() => {}}
+      onBack={() => {}}
+      sidebar={null}
+      rightSidebar={null}
+    />,
+  )
+}
+
+/** Open the channel once, so a sighting holds the URL it was read from. */
+async function openOnce() {
+  view()
+  await screen.findByRole('heading', { name: 'Their channel' })
+  expect(screen.queryByText(HELD_NOTICE)).toBeNull()
+  cleanup()
+}
+
+describe('integration: a channel whose author has gone offline', () => {
+  beforeEach(() => {
+    resetAllStores()
+    docStore.clear()
+    mountAs(
+      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
+    )
+    publish()
+  })
+  afterEach(cleanup)
+
+  it('shows what was read last when the pointer has expired, and says so', async () => {
+    await openOnce()
+    expireChannelPointer(channelKeyFromBase64(KEY))
+
+    view()
+    expect(
+      await screen.findByRole('heading', { name: 'Their channel' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(HELD_NOTICE)).toBeInTheDocument()
+  })
+
+  it('shows what was read last when nobody answers', async () => {
+    await openOnce()
+    unanswerChannelPointer(channelKeyFromBase64(KEY))
+
+    view()
+    await screen.findByRole('heading', { name: 'Their channel' })
+    expect(screen.getByText(HELD_NOTICE)).toBeInTheDocument()
+    expect(
+      screen.queryByText('Couldn’t reach this channel right now.'),
+    ).toBeNull()
+  })
+
+  it('says a channel never read could not be reached when nobody answers', async () => {
+    unanswerChannelPointer(channelKeyFromBase64(KEY))
+
+    view()
+    expect(
+      await screen.findByText('Couldn’t reach this channel right now.'),
+    ).toBeInTheDocument()
+  })
+
+  it('says a deleted channel was deleted, whatever was read before', async () => {
+    await openOnce()
+    await fakeChannelLocatorNativeModule().markChannelDeleted(
+      channelKeyFromBase64(KEY),
+    )
+
+    view()
+    expect(
+      await screen.findByText('This channel was deleted.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('heading')).toBeNull()
+  })
+})

@@ -92,6 +92,10 @@ function useBrowsedChannel(
   // The read did not reach anybody — which says nothing about the channel, so the page
   // says it could not look rather than showing an empty channel or a closed door.
   const [unreachable, setUnreachable] = useState(false)
+  // The pointer named nothing or nobody answered, and what is shown is what this identity
+  // read last — its author is offline, or the network is.
+  const [held, setHeld] = useState(false)
+  const [deleted, setDeleted] = useState(false)
   // Bumped when a key for this channel is climbed to, which is what reads it again.
   const [attempt, setAttempt] = useState(0)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -103,6 +107,8 @@ function useBrowsedChannel(
     setLocked(null)
     setProfile(null)
     setUnreachable(false)
+    setHeld(false)
+    setDeleted(false)
     if (!enabled || !channelKey || !appKeyHex) return
     setLoading(true)
     // The Curator reads it and records the sighting; the page shows what it found. A read
@@ -114,11 +120,16 @@ function useBrowsedChannel(
         switch (visit.kind) {
           case 'read':
             setManifest(visit.manifest)
+            setHeld(visit.freshness === 'held')
             holdVisited(channelID, visit)
             break
           case 'membersOnly':
             setProfile(visit.profile)
+            setHeld(visit.freshness === 'held')
             setLocked('members-only')
+            break
+          case 'deleted':
+            setDeleted(true)
             break
           case 'notInvited':
             setLocked('not-invited')
@@ -172,7 +183,16 @@ function useBrowsedChannel(
   }, [locked, channelID])
 
   const retry = () => setAttempt((n) => n + 1)
-  return { manifest, loading, locked, profile, unreachable, retry }
+  return {
+    manifest,
+    loading,
+    locked,
+    profile,
+    unreachable,
+    held,
+    deleted,
+    retry,
+  }
 }
 
 export function ChannelView({
@@ -431,7 +451,7 @@ export function ChannelView({
   if (
     (browsing || watching) &&
     !manifest &&
-    (browsed.locked || browsed.unreachable) &&
+    (browsed.locked || browsed.unreachable || browsed.deleted) &&
     !profileOnly
   ) {
     return (
@@ -447,7 +467,11 @@ export function ChannelView({
               >
                 Back
               </button>
-              {browsed.unreachable ? (
+              {browsed.deleted ? (
+                <p className="text-sm text-neutral-700">
+                  This channel was deleted.
+                </p>
+              ) : browsed.unreachable ? (
                 <div className="space-y-2">
                   <p className="text-sm text-neutral-700">
                     Couldn’t reach this channel right now.
@@ -747,6 +771,19 @@ export function ChannelView({
                     __html: renderMarkdown(description),
                   }}
                 />
+              )}
+              {browsing && browsed.held && (
+                <p className="text-xs text-neutral-500 mt-2">
+                  Couldn’t reach the author. Showing what you last read here.{' '}
+                  <button
+                    type="button"
+                    onClick={browsed.retry}
+                    disabled={loading}
+                    className="underline hover:text-neutral-900 cursor-pointer disabled:opacity-50"
+                  >
+                    Try again
+                  </button>
+                </p>
               )}
               <p className="text-xs text-neutral-500 mt-2">
                 {profileOnly ? (
