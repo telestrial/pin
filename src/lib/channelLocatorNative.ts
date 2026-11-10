@@ -65,6 +65,14 @@ export type ResolvedLocator = {
   held: boolean
 }
 
+/** Where a channel's tallies are. `held` when read from a URL this identity held because
+ *  the pointer named nothing or nobody answered: shown, never cached as current. Mirrors
+ *  `pin_curator::TalliesAt`. */
+export type TalliesAt = {
+  url: string
+  held: boolean
+}
+
 /** The session-bound half of the round-trip, per platform. */
 interface ChannelLocatorTransport {
   commitOwnManifest(
@@ -86,7 +94,11 @@ interface ChannelLocatorTransport {
   resolveProfile(channelKey: Uint8Array, author: string): Promise<string | null>
   republishPointer(channelKey: Uint8Array, itemURL: string): Promise<void>
   markDeleted(channelKey: Uint8Array): Promise<void>
-  resolveTalliesUrl(channelKey: Uint8Array): Promise<string | null>
+  resolveTalliesUrl(
+    channelKey: Uint8Array,
+    author: string,
+    appKeyHex: string | undefined,
+  ): Promise<TalliesAt | null>
   fetchTallies(
     channelKey: Uint8Array,
     author: string,
@@ -162,9 +174,14 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
       await ensureWasm()
       return channel_mark_deleted(channelKey)
     },
-    resolveTalliesUrl: async (channelKey) => {
+    resolveTalliesUrl: async (channelKey, author, appKeyHex) => {
       await ensureWasm()
-      return (await channel_resolve_tallies_url(channelKey)) ?? null
+      const json = await channel_resolve_tallies_url(
+        channelKey,
+        author,
+        appKeyHex,
+      )
+      return json === undefined ? null : (JSON.parse(json) as TalliesAt)
     },
     fetchTallies: async (channelKey, author, itemURL, appKeyHex) => {
       await ensureWasm()
@@ -257,15 +274,21 @@ export async function republishPointer(
   return (await transport()).republishPointer(channelKey, itemURL)
 }
 
-/** Where a channel's tallies currently are, or null when none are published — which is
- *  ordinary and common, since a channel nobody has endorsed has no tallies object.
+/** Where a channel's tallies are, read along the ladder (`pin_curator::locate_tallies`), or
+ *  null when none are published and none are held — which is ordinary and common, since a
+ *  channel nobody has endorsed has no tallies object.
  *
  *  Split from the fetch because the URL is a content address: a caller holding the one it
  *  last read knows from this alone that the counts are unchanged, and skips the download. */
 export async function resolveTalliesUrl(
   channelKey: Uint8Array,
-): Promise<string | null> {
-  return (await transport()).resolveTalliesUrl(channelKey)
+  author: string,
+): Promise<TalliesAt | null> {
+  return (await transport()).resolveTalliesUrl(
+    channelKey,
+    author,
+    await appKeyHex(),
+  )
 }
 
 /** Download and open a channel's tallies at a URL already resolved for it, returning the

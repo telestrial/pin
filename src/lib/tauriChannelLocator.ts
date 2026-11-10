@@ -5,7 +5,11 @@
 // serde derives the wasm path returns, so both hops deliver one shape and there is no
 // per-platform mapping to keep in step.
 
-import type { PublishedLocator, ResolvedLocator } from './channelLocatorNative'
+import type {
+  PublishedLocator,
+  ResolvedLocator,
+  TalliesAt,
+} from './channelLocatorNative'
 
 export async function makeTauriChannelLocator() {
   const { invoke } = await import('@tauri-apps/api/core')
@@ -80,9 +84,15 @@ export async function makeTauriChannelLocator() {
         itemUrl: itemURL,
         appKeyHex,
       }),
-    resolveTalliesUrl: async (channelKey: Uint8Array) =>
-      (await invoke<string | null>('channel_resolve_tallies_url', {
+    resolveTalliesUrl: async (
+      channelKey: Uint8Array,
+      author: string,
+      appKeyHex: string | undefined,
+    ) =>
+      (await invoke<TalliesAt | null>('channel_resolve_tallies_url', {
         channelKey: Array.from(channelKey),
+        author,
+        appKeyHex,
       })) ?? null,
 
     fetchTallies: (

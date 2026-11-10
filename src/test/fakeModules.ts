@@ -146,12 +146,13 @@ export function publishInWorld(
   return { locatorKey: locatorKeyFor(channelKey), objectId: id, itemURL, blob }
 }
 
+// A channel's tallies live under their OWN pkarr key, not the manifest's. Modelled that way
+// here too: sharing one key would let a test pass over a arrangement where publishing
+// counts overwrote the pointer to the posts.
+const talliesKeyFor = (channelKey: Uint8Array) =>
+  `eng-${fakePublicKey(channelKey)}`
+
 export function fakeChannelLocatorNativeModule() {
-  // A channel's tallies live under their OWN pkarr key, not the manifest's. Modelled
-  // that way here too: sharing one key would let a test pass over a arrangement where
-  // publishing counts overwrote the pointer to the posts.
-  const talliesKeyFor = (channelKey: Uint8Array) =>
-    `eng-${fakePublicKey(channelKey)}`
   // And conversations under a third key, for the same reason: a shared one would let a test
   // pass over an arrangement where publishing the words overwrote the pointer to the counts.
   const conversationsKeyFor = (channelKey: Uint8Array) =>
@@ -270,10 +271,12 @@ export function fakeChannelLocatorNativeModule() {
     openBlob: async (channelKey: Uint8Array, author: string, blob: string) =>
       channel_open_blob(channelKey, author, blob, undefined),
 
-    resolveTalliesUrl: async (channelKey: Uint8Array) =>
-      getCurrentWorld()
-        .pkarr.get(talliesKeyFor(channelKey))
-        ?.find((r) => r.name === '_e0')?.value ?? null,
+    resolveTalliesUrl: async (channelKey: Uint8Array) => {
+      const picked = pickTalliesURL(channelKey)
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind !== 'url') return null
+      return { url: picked.url, held: picked.freshness === 'held' }
+    },
 
     fetchTallies: async (
       channelKey: Uint8Array,
@@ -301,10 +304,10 @@ export function fakeChannelLocatorNativeModule() {
       viewer: string | undefined,
     ) => {
       const world = getCurrentWorld()
-      const itemURL = world.pkarr
-        .get(talliesKeyFor(channelKey))
-        ?.find((r) => r.name === '_e0')?.value
-      if (!itemURL) return null
+      const picked = pickTalliesURL(channelKey)
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind !== 'url') return null
+      const itemURL = picked.url
       const id = fakeObjectID(itemURL) ?? ''
       const bytes = world.objects.get(id)?.bytes
       if (!bytes) throw new Error(`Object not found: ${itemURL}`)
@@ -317,12 +320,20 @@ export function fakeChannelLocatorNativeModule() {
       const json = sealedTallies.get(id)
       if (json === undefined) throw new Error(`no read key for ${itemURL}`)
       const { deriveChannelID } = await import('../core/crypto')
-      return channel_check_followers(
-        await deriveChannelID(channelKey),
-        head,
-        json,
-        viewer,
-      )
+      const audit = JSON.parse(
+        channel_check_followers(
+          await deriveChannelID(channelKey),
+          head,
+          json,
+          viewer,
+        ),
+      ) as { problems: string[]; held: boolean }
+      // As `audit_followers` marks a held list.
+      if (picked.freshness === 'held') {
+        audit.held = true
+        audit.problems = audit.problems.filter((p) => p !== 'you')
+      }
+      return JSON.stringify(audit)
     },
 
     fetchFollowerCount: async (
@@ -426,6 +437,12 @@ export function publishFakeConversations(
  *
  *  `followers`, when given, is a private channel's: the count goes in the head and the
  *  tallies are sealed for members only. */
+/** Take a channel's tallies pointer off the DHT, leaving the object: what an author offline
+ *  past the pointer's expiry leaves. */
+export function expireFakeTallies(channelKey: Uint8Array): void {
+  getCurrentWorld().pkarr.delete(talliesKeyFor(channelKey))
+}
+
 export function publishFakeTallies(
   authorAppKeyHex: string,
   channelKey: Uint8Array,
@@ -750,6 +767,7 @@ export function fakeVisitModule() {
           undefined,
           undefined,
           undefined,
+          undefined,
           profile,
           now,
         )
@@ -782,6 +800,18 @@ export function fakeVisitModule() {
       } catch {
         conversationsJson = undefined
       }
+      let talliesJson: string | undefined
+      let talliesURL: string | undefined
+      try {
+        const at = await locator.resolveTalliesUrl(channelKey)
+        talliesURL = at?.url
+        talliesJson = at
+          ? await locator.fetchTallies(channelKey, author, at.url)
+          : '{}'
+      } catch {
+        talliesJson = undefined
+        talliesURL = undefined
+      }
       if (author !== own) {
         const seen = channel_sighting_after(
           heldJson,
@@ -792,19 +822,11 @@ export function fakeVisitModule() {
           manifestURL,
           conversationsJson,
           conversationsURL,
+          talliesURL,
           undefined,
           now,
         )
         if (seen) await putSighting(rkey, seen)
-      }
-      let talliesJson: string | undefined
-      try {
-        const url = await locator.resolveTalliesUrl(channelKey)
-        talliesJson = url
-          ? await locator.fetchTallies(channelKey, author, url)
-          : '{}'
-      } catch {
-        talliesJson = undefined
       }
       return {
         kind: 'read',
@@ -848,6 +870,30 @@ function pickManifestURL(channelKey: Uint8Array): Picked {
     pulled ??
     (sighting
       ? (JSON.parse(sighting) as { manifestURL?: string }).manifestURL
+      : undefined)
+  return JSON.parse(ladder_decide(answered, named, held)) as Picked
+}
+
+/** A channel's tallies URL by the same order (`pin_curator::locate_tallies`): the pointer,
+ *  then the pull loop's tally mark, then the sighting's. */
+function pickTalliesURL(channelKey: Uint8Array): Picked {
+  const key = talliesKeyFor(channelKey)
+  const answered = !fakeUnansweredKeys.has(key)
+  const named = answered
+    ? getCurrentWorld()
+        .pkarr.get(key)
+        ?.find((r) => r.name === '_e0')?.value
+    : undefined
+  const channelID = channel_id(channelKey)
+  const mark = fakeDocStore.get(`tally-pull/${channelID}`)
+  const pulled = mark
+    ? (JSON.parse(new TextDecoder().decode(mark)) as { url?: string }).url
+    : undefined
+  const sighting = heldSighting(sighting_channel_rkey(channelID))
+  const held =
+    pulled ??
+    (sighting
+      ? (JSON.parse(sighting) as { talliesURL?: string }).talliesURL
       : undefined)
   return JSON.parse(ladder_decide(answered, named, held)) as Picked
 }

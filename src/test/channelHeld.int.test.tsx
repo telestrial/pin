@@ -41,15 +41,24 @@ import {
   resolveChannelProfile,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
+import { warmChannelTallies } from '../lib/channelTallies'
+import { visitChannel } from '../lib/visit'
 import {
   didOfSync,
   fakeDocStore as docStore,
   expireChannelPointer,
+  expireFakeTallies,
   fakeChannelLocatorNativeModule,
+  publishFakeTallies,
   publishInWorld,
   unanswerChannelPointer,
 } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  type FakeAccount,
+  mountAs,
+  resetAllStores,
+} from './setupFakeApp'
 
 const MY_APP_KEY = '44'.repeat(32)
 
@@ -108,12 +117,12 @@ async function openOnce() {
 }
 
 describe('integration: a channel whose author has gone offline', () => {
+  let me: FakeAccount
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    me = createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' })
+    mountAs(me)
     publish()
   })
   afterEach(cleanup)
@@ -175,6 +184,33 @@ describe('integration: a channel whose author has gone offline', () => {
     const read = makeCachingLocatorReader(MY_APP_KEY, new Set())
     await read(THEM, CHANNEL, KEY, true)
     await vi.waitFor(() => expect(docStore.has(`sub/${CHANNEL}`)).toBe(true))
+  })
+
+  it('shows the counts read last when the tallies pointer has expired', async () => {
+    const counts = { 'subject-1': { kinds: { like: { count: 2 } } } }
+    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
+    const first = await visitChannel(me.appKeyHex, KEY, THEM)
+    expect(first.kind === 'read' && first.tallies).toEqual(counts)
+
+    expireFakeTallies(channelKeyFromBase64(KEY))
+    const held = await visitChannel(me.appKeyHex, KEY, THEM)
+    expect(held.kind === 'read' && held.tallies).toEqual(counts)
+  })
+
+  it('does not cache counts read from a held tallies URL', async () => {
+    const counts = { 'subject-1': { kinds: { like: { count: 2 } } } }
+    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
+    await visitChannel(me.appKeyHex, KEY, THEM)
+    const cached = () =>
+      [...docStore.keys()].filter((k) => k.startsWith('tally/'))
+
+    expireFakeTallies(channelKeyFromBase64(KEY))
+    await warmChannelTallies(me.appKeyHex, CHANNEL, KEY, THEM)
+    expect(cached()).toEqual([])
+
+    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
+    await warmChannelTallies(me.appKeyHex, CHANNEL, KEY, THEM)
+    expect(cached()).toHaveLength(1)
   })
 
   it('says a deleted channel was deleted, whatever was read before', async () => {

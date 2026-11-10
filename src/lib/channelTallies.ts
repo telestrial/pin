@@ -139,9 +139,9 @@ export async function resolveFollowerCount(
   author: string,
 ): Promise<number | null> {
   const k = channelKeyFromBase64(channelKeyB64)
-  const itemURL = await resolveTalliesUrl(k)
-  if (!itemURL) return null
-  return fetchFollowerCount(k, author, itemURL)
+  const at = await resolveTalliesUrl(k, author)
+  if (!at) return null
+  return fetchFollowerCount(k, author, at.url)
 }
 
 /** Who follows a private channel, as a member or its author is shown it, and what in it
@@ -152,6 +152,9 @@ export type FollowerAudit = {
   count: number
   followers: string[]
   problems: string[]
+  /** Read from tallies this identity held, because their pointer named nothing or nobody
+   *  answered: anybody who followed since is missing from it. */
+  held: boolean
 }
 
 /** Read a private channel's published follower set and check it. Null when no tallies are
@@ -186,10 +189,11 @@ export async function warmChannelTallies(
 ): Promise<void> {
   try {
     const k = channelKeyFromBase64(channelKeyB64)
-    const itemURL = await resolveTalliesUrl(k)
-    if (!itemURL) return
+    const at = await resolveTalliesUrl(k, author)
+    // A held read is not cached as the counts they are now.
+    if (!at || at.held) return
 
-    const map = JSON.parse(await fetchTallies(k, author, itemURL)) as Record<
+    const map = JSON.parse(await fetchTallies(k, author, at.url)) as Record<
       string,
       Aggregate
     >
