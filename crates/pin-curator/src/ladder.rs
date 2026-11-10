@@ -118,6 +118,30 @@ pub fn decide(pointer: Result<Option<String>, String>, held: Option<String>) -> 
     }
 }
 
+/// The order over a pointer read through [`crate::peer::read_pointer`] — the path a page's
+/// read takes, which races the owner's instances against the DHT — and the URL held for it.
+/// Answers with where the pointer was read from, when anything answered.
+pub(crate) fn after_peer_read(
+    read: Result<crate::peer::PointerRead, String>,
+    held: Option<String>,
+) -> (Pointer, Option<crate::peer::Source>) {
+    match read {
+        Ok((Some((url, served)), from)) => match decide(Ok(Some(url)), None) {
+            Pointer::Url { url, freshness, .. } => (
+                Pointer::Url {
+                    url,
+                    served,
+                    freshness,
+                },
+                Some(from),
+            ),
+            other => (other, Some(from)),
+        },
+        Ok((None, from)) => (decide(Ok(None), held), Some(from)),
+        Err(reason) => (decide(Err(reason), held), None),
+    }
+}
+
 /// The manifest URL this identity holds for a channel: where the pull loop last read it
 /// from, for a channel this identity reads, else where a visit or the queue last read it.
 /// The pull loop's comes first because it re-reads on a cadence and a sighting is only as
@@ -220,6 +244,51 @@ mod tests {
             read(&world, None).await,
             Pointer::Nothing(Missed::Unknown(_))
         ));
+    }
+
+    /// A PAGE'S READ WALKS THE SAME ORDER: a fresh answer keeps the object a peer served,
+    /// an empty or unanswered one falls to the held URL with no object, and a deleted one
+    /// ends the read.
+    #[test]
+    fn a_peer_read_walks_the_same_order() {
+        use crate::peer::Source;
+        let served = Some(b"blob".to_vec());
+        assert_eq!(
+            after_peer_read(
+                Ok((Some(("sia://new".into(), served.clone())), Source::Peer)),
+                Some("sia://old".into())
+            ),
+            (
+                Pointer::Url {
+                    url: "sia://new".into(),
+                    served,
+                    freshness: Freshness::Fresh,
+                },
+                Some(Source::Peer)
+            )
+        );
+        assert_eq!(
+            after_peer_read(Ok((None, Source::NoPeers)), Some("sia://old".into())),
+            (held_url("sia://old"), Some(Source::NoPeers))
+        );
+        assert_eq!(
+            after_peer_read(Err("nobody".into()), Some("sia://old".into())),
+            (held_url("sia://old"), None)
+        );
+        assert_eq!(
+            after_peer_read(Ok((None, Source::NoPeers)), None),
+            (Pointer::Nothing(Missed::Absent), Some(Source::NoPeers))
+        );
+        assert_eq!(
+            after_peer_read(
+                Ok((
+                    Some((pin_channel::DELETED_POINTER.into(), None)),
+                    Source::NoPeers
+                )),
+                Some("sia://old".into())
+            ),
+            (Pointer::Deleted, Some(Source::NoPeers))
+        );
     }
 
     /// A POINTER MARKED DELETED ENDS THE READ: a held URL is not a way around the author

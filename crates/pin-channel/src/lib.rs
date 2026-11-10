@@ -143,6 +143,10 @@ pub struct Resolved {
     /// artifacts too.
     #[serde(skip)]
     pub content: ContentKey,
+    /// Read from a URL this identity held because the pointer named nothing or nobody
+    /// answered (`pin_curator::ladder`), rather than from what the pointer says now. Shown,
+    /// never written back as current.
+    pub held: bool,
 }
 
 /// Which of a channel's published artifacts a pointer names: the pkarr key it is signed
@@ -419,6 +423,7 @@ pub async fn fetch(
         manifest_json,
         blob,
         content,
+        held: false,
     })
 }
 
@@ -823,9 +828,10 @@ mod tests {
                 epoch: 0,
                 key: [0u8; 32],
             },
+            held: false,
         })
         .unwrap();
-        assert_eq!(keys(resolved), ["blob", "manifestJson"]);
+        assert_eq!(keys(resolved), ["blob", "held", "manifestJson"]);
     }
 
     // A channel advertises two artifacts, and getting the pair wrong fails QUIETLY:

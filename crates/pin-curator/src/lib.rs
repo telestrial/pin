@@ -934,12 +934,14 @@ pub async fn fetch_channel_object(
 }
 
 /// Read a channel's manifest from K, opening it with what this identity holds. `None` when
-/// the locator resolves to nothing, which is ordinary.
+/// the locator resolves to nothing and nothing is held for it, which is ordinary.
 ///
-/// Asks the author's own instances first when an endpoint is given and the crawl knows
-/// where they are (`get`), and the DHT and Sia otherwise or as well — see
-/// `peer::read_pointer`. A served object is opened exactly as a downloaded one, and one
-/// that will not open is downloaded instead.
+/// Walks [`ladder`]: the author's own instances first when an endpoint is given and the
+/// crawl knows where they are (`get`), and the DHT otherwise or as well — see
+/// `peer::read_pointer` — then the URL this identity last read the manifest from, when the
+/// pointer named nothing or nobody answered. A served object is opened exactly as a
+/// downloaded one, and one that will not open is downloaded instead. `held` on the answer
+/// says it came from the held URL.
 pub async fn resolve_channel(
     sia: &pin_sia::Session,
     holdings: &Holdings<'_>,
@@ -947,14 +949,17 @@ pub async fn resolve_channel(
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<pin_channel::Resolved>, String> {
-    let (found, from) = manifest_pointer(holdings, readers, channel_key, author).await?;
-    log_read(channel_key, "manifest", from);
-    let Some((item_url, served)) = found else {
-        return Ok(None);
-    };
-    if item_url == pin_channel::DELETED_POINTER {
-        return Err(pin_channel::READ_DELETED.to_string());
-    }
+    let (item_url, served, freshness) =
+        match manifest_pointer(holdings, readers, channel_key, author, "manifest").await {
+            ladder::Pointer::Url {
+                url,
+                served,
+                freshness,
+            } => (url, served, freshness),
+            ladder::Pointer::Deleted => return Err(pin_channel::READ_DELETED.to_string()),
+            ladder::Pointer::Nothing(ladder::Missed::Absent) => return Ok(None),
+            ladder::Pointer::Nothing(ladder::Missed::Unknown(reason)) => return Err(reason),
+        };
     let (manifest_json, blob, content) =
         open_served_or_fetch(sia, holdings, channel_key, &item_url, served, author)
             .await
@@ -963,6 +968,7 @@ pub async fn resolve_channel(
         manifest_json,
         blob,
         content,
+        held: freshness == ladder::Freshness::Held,
     }))
 }
 
@@ -1003,9 +1009,11 @@ async fn open_served_or_fetch(
 /// What a channel's page shows to somebody holding only K: its profile, as JSON, read from
 /// the head of its current manifest and checked against `author`.
 ///
-/// `None` when nothing is published at the locator, or when the channel's tier keeps its
-/// profile under the content key — a secret channel, whose page shows nothing to anyone
-/// who is not a member. Both read as "no page here", which is what a caller shows.
+/// `None` when nothing is published at the locator and nothing is held for it, when the
+/// channel is deleted, or when the channel's tier keeps its profile under the content key —
+/// a secret channel, whose page shows nothing to anyone who is not a member. All read as
+/// "no page here", which is what a caller shows. Walks [`ladder`] as [`resolve_channel`]
+/// does.
 pub async fn resolve_channel_profile(
     sia: &pin_sia::Session,
     holdings: &Holdings<'_>,
@@ -1013,14 +1021,14 @@ pub async fn resolve_channel_profile(
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<Option<String>, String> {
-    let (found, from) = manifest_pointer(holdings, readers, channel_key, author).await?;
-    log_read(channel_key, "profile", from);
-    let Some((item_url, served)) = found else {
-        return Ok(None);
-    };
-    if item_url == pin_channel::DELETED_POINTER {
-        return Ok(None);
-    }
+    let (item_url, served) =
+        match manifest_pointer(holdings, readers, channel_key, author, "profile").await {
+            ladder::Pointer::Url { url, served, .. } => (url, served),
+            ladder::Pointer::Deleted | ladder::Pointer::Nothing(ladder::Missed::Absent) => {
+                return Ok(None)
+            }
+            ladder::Pointer::Nothing(ladder::Missed::Unknown(reason)) => return Err(reason),
+        };
     if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
         if let Ok(profile) =
             pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
@@ -1036,17 +1044,54 @@ pub async fn resolve_channel_profile(
 /// Where a page's read of a channel was answered from. A page is opened by somebody, so this
 /// is one line per visit; the pull loop counts instead, since it reads every channel on a
 /// cadence.
-fn log_read(channel_key: &[u8; 32], what: &str, from: peer::Source) {
-    let id = pin_crypto::channel_id(channel_key);
-    log::info!(
-        "curator read: {} {what} from {from}",
-        id.chars().take(8).collect::<String>()
-    );
+fn log_read(
+    channel_key: &[u8; 32],
+    what: &str,
+    pointer: &ladder::Pointer,
+    from: Option<peer::Source>,
+) {
+    let id: String = pin_crypto::channel_id(channel_key)
+        .chars()
+        .take(8)
+        .collect();
+    let from = from.map_or_else(|| "nobody".to_string(), |f| f.to_string());
+    match pointer {
+        ladder::Pointer::Url {
+            freshness: ladder::Freshness::Held,
+            ..
+        } => log::info!("curator read: {id} {what} held (the pointer from {from} named nothing)"),
+        ladder::Pointer::Url { .. } => log::info!("curator read: {id} {what} from {from}"),
+        ladder::Pointer::Deleted => log::info!("curator read: {id} {what} deleted (from {from})"),
+        ladder::Pointer::Nothing(_) => {
+            log::info!("curator read: {id} {what} nothing (from {from}, nothing held)")
+        }
+    }
 }
 
-/// A channel's manifest pointer — its URL, and the object when a peer served it — from the
-/// author's instances when they answer, from the DHT otherwise.
+/// A channel's manifest pointer read by [`ladder`]: from the author's instances when they
+/// answer, from the DHT otherwise, and the URL this identity last read the manifest from
+/// when neither named one. The object comes along when a peer served it.
 async fn manifest_pointer(
+    holdings: &Holdings<'_>,
+    readers: Option<&peer::ReadEndpoints>,
+    channel_key: &[u8; 32],
+    author: &str,
+    what: &str,
+) -> ladder::Pointer {
+    let channel_id = pin_crypto::channel_id(channel_key);
+    let held = match holdings.doc {
+        Some((doc, blobs, author_id)) => {
+            ladder::held_manifest_url(doc, blobs, author_id, &channel_id).await
+        }
+        None => None,
+    };
+    let read = read_manifest_pointer(holdings, readers, channel_key, author).await;
+    let (pointer, from) = ladder::after_peer_read(read, held);
+    log_read(channel_key, what, &pointer, from);
+    pointer
+}
+
+async fn read_manifest_pointer(
     holdings: &Holdings<'_>,
     readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
@@ -1569,7 +1614,8 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         // have counts that have, so neither half's skip may stand in for the other's.
         pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
 
-        let pointer = manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
+        let pointer =
+            read_manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
         let (item_url, served) = match pointer {
             Ok((Some(found), from)) => {
                 if from == peer::Source::Peer {
