@@ -2136,11 +2136,27 @@ async fn fetch_object(
         .map_err(je)
 }
 
+/// Where a channel's tallies are (`pin_curator::locate_tallies`), as JSON `{"url":…,
+/// "held":…}`, or `undefined` when nothing is published and nothing is held.
 #[wasm_bindgen]
-pub async fn channel_resolve_tallies_url(channel_key: &[u8]) -> Result<Option<String>, JsValue> {
-    pin_channel::resolve_tallies_url(&key32(channel_key)?)
+pub async fn channel_resolve_tallies_url(
+    channel_key: &[u8],
+    author: String,
+    app_key_hex: Option<String>,
+) -> Result<Option<String>, JsValue> {
+    let key = key32(channel_key)?;
+    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
+    let eng = engine().ok();
+    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
+    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
+    let readers = eng.as_ref().map(|e| &e.readers);
+    pin_curator::locate_tallies(&holdings, readers, &key, &author)
         .await
-        .map_err(je)
+        .map_err(je)?
+        .map(|at| {
+            serde_json::to_string(&at).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+        })
+        .transpose()
 }
 
 /// Download and open a channel's tallies at a URL already resolved for it. Returns the
@@ -2199,9 +2215,11 @@ pub async fn channel_audit_followers(
     let eng = engine().ok();
     let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
     let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
+    let readers = eng.as_ref().map(|e| &e.readers);
     let audit = pin_curator::followers::audit_followers(
         &sia(),
         &holdings,
+        readers,
         &key,
         &author,
         viewer.as_deref(),
@@ -2589,8 +2607,8 @@ pub fn directory_record_from(
 
 /// The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
 /// would say nothing new. `manifest_json` when the visit read the channel, with
-/// `conversations_json` when its conversations read too, each with the URL it was read from;
-/// `profile_json` when only its profile could be. For the integration tier's fake visit,
+/// `conversations_json` when its conversations read too, each with the URL it was read from,
+/// and `tallies_url` when its counts read; `profile_json` when only its profile could be. For the integration tier's fake visit,
 /// which does the reading and leaves the rule to Rust.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
@@ -2603,6 +2621,7 @@ pub fn channel_sighting_after(
     manifest_url: Option<String>,
     conversations_json: Option<String>,
     conversations_url: Option<String>,
+    tallies_url: Option<String>,
     profile_json: Option<String>,
     now_iso: &str,
 ) -> Result<Option<String>, JsValue> {
@@ -2628,6 +2647,7 @@ pub fn channel_sighting_after(
             manifest_url: manifest_url.as_deref(),
             conversations: conversations.as_ref(),
             conversations_url: conversations_url.as_deref(),
+            tallies_url: tallies_url.as_deref(),
         },
         (None, Some(profile)) => pin_curator::sightings::Seen::Profile(profile),
         (None, None) => return Err(JsValue::from_str("a manifest or a profile is needed")),

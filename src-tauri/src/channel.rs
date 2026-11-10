@@ -220,16 +220,26 @@ pub async fn channel_fetch_conversations(
         .await
 }
 
-/// Where a channel's tallies currently are, without fetching them. Needs no session,
-/// like `channel_republish_pointer`, and runs here for the same reason.
+/// Where a channel's tallies are (`pin_curator::locate_tallies`), or `None` when nothing is
+/// published and nothing is held.
 #[tauri::command]
 pub async fn channel_resolve_tallies_url(
     state: tauri::State<'_, SiaState>,
+    curator: tauri::State<'_, crate::curator::CuratorState>,
     channel_key: Vec<u8>,
-) -> Result<Option<String>, String> {
+    author: String,
+    app_key_hex: Option<String>,
+) -> Result<Option<pin_curator::TalliesAt>, String> {
     let key = key32(&channel_key)?;
+    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
+    let engine = crate::curator::current_engine(&curator).ok();
+    let readers = crate::curator::current_readers(&curator);
     state
-        .run(move |_| async move { pin_channel::resolve_tallies_url(&key).await })
+        .run(move |_| async move {
+            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
+            let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
+            pin_curator::locate_tallies(&holdings, readers.as_ref(), &key, &author).await
+        })
         .await
 }
 
@@ -248,6 +258,7 @@ pub async fn channel_audit_followers(
     let key = key32(&channel_key)?;
     let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
     let engine = crate::curator::current_engine(&curator).ok();
+    let readers = crate::curator::current_readers(&curator);
     state
         .run(move |s| async move {
             let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
@@ -255,6 +266,7 @@ pub async fn channel_audit_followers(
             let audit = pin_curator::followers::audit_followers(
                 &s,
                 &holdings,
+                readers.as_ref(),
                 &key,
                 &author,
                 viewer.as_deref(),
