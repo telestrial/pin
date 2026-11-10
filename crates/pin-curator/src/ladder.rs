@@ -188,6 +188,38 @@ pub(crate) async fn held_conversations_url(
         .and_then(|s| s.conversations_url)
 }
 
+/// The tallies URL this identity holds for a channel: where the pull loop last read them
+/// from, for a channel this identity reads, else where a visit last read them.
+pub(crate) async fn held_tallies_url(
+    doc: &iroh_docs::api::Doc,
+    blobs: &iroh_blobs::api::Store,
+    author_id: iroh_docs::AuthorId,
+    channel_id: &str,
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Mark {
+        url: String,
+    }
+    let pulled = crate::read_record(
+        doc,
+        blobs,
+        author_id,
+        pin_derive::TALLY_PULL_COLLECTION,
+        channel_id,
+    )
+    .await
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_slice::<Mark>(&raw).ok())
+    .map(|mark| mark.url);
+    if pulled.is_some() {
+        return pulled;
+    }
+    crate::sightings::channel_sighting(doc, blobs, author_id, channel_id)
+        .await
+        .and_then(|s| s.tallies_url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

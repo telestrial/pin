@@ -90,6 +90,13 @@ pub struct ChannelSighting {
         skip_serializing_if = "Option::is_none"
     )]
     pub conversations_url: Option<String>,
+    /// The tallies object the counts were last read from, for when the pointer names none.
+    #[serde(
+        rename = "talliesURL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tallies_url: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -189,6 +196,13 @@ pub async fn visit_channel<N: crate::net::Network>(
             &channel_id,
         )
         .await,
+        held_tallies: crate::ladder::held_tallies_url(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &channel_id,
+        )
+        .await,
     };
 
     let key = match pin_channel::manifest_locator_key(channel_key) {
@@ -237,7 +251,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                     reason: format!("unsupported channel manifest version {}", manifest.version),
                 };
             }
-            let ((conversations_url, conversations), tallies) =
+            let ((conversations_url, conversations), (tallies_url, tallies)) =
                 n0_future::future::zip(reading.conversations(&manifest), reading.tallies()).await;
             if !own {
                 let seen = Seen::Manifest {
@@ -245,6 +259,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                     manifest_url: Some(&url),
                     conversations: conversations.as_ref(),
                     conversations_url: conversations_url.as_deref(),
+                    tallies_url: tallies_url.as_deref(),
                 };
                 record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
                 let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
@@ -330,6 +345,8 @@ struct Reading<'a, N> {
     named: bool,
     /// The conversations URL this identity read last, for when their pointer names none.
     held_conversations: Option<String>,
+    /// The tallies URL this identity read last, likewise.
+    held_tallies: Option<String>,
 }
 
 /// What opening one of a channel's objects came to.
@@ -435,22 +452,36 @@ impl<N: crate::net::Network> Reading<'_, N> {
         (Some(url), read)
     }
 
-    /// Every count the channel publishes, by subject: its posts', its comments' and its own.
-    /// Empty when it publishes none; `None` when they could not be read.
-    async fn tallies(&self) -> Option<BTreeMap<String, serde_json::Value>> {
-        let key = pin_channel::tallies_locator_key(self.channel_key).ok()?;
-        let (records, served) = self
-            .net
-            .read_owned(&key, self.author, self.named)
-            .await
-            .ok()?;
-        let Some(url) = pin_channel::tallies_url_in(&records) else {
-            return Some(BTreeMap::new());
+    /// Every count the channel publishes, by subject: its posts', its comments' and its own,
+    /// with the object they were read from. Empty with no object when it publishes none;
+    /// `None` when they could not be read.
+    ///
+    /// Through the ladder, so a pointer that names nothing falls to the URL read last.
+    async fn tallies(&self) -> (Option<String>, Option<BTreeMap<String, serde_json::Value>>) {
+        let Ok(key) = pin_channel::tallies_locator_key(self.channel_key) else {
+            return (None, None);
         };
-        match self.open(&url, served, pin_channel::Kind::Tallies).await {
+        let (url, served) = match crate::ladder::read_pointer(
+            self.net,
+            &key,
+            self.author,
+            self.named,
+            pin_channel::tallies_url_in,
+            self.held_tallies.clone(),
+        )
+        .await
+        {
+            Pointer::Url { url, served, .. } => (url, served),
+            Pointer::Deleted | Pointer::Nothing(Missed::Absent) => {
+                return (None, Some(BTreeMap::new()))
+            }
+            Pointer::Nothing(Missed::Unknown(_)) => return (None, None),
+        };
+        let read = match self.open(&url, served, pin_channel::Kind::Tallies).await {
             Opened::Payload(json) => serde_json::from_str(&json).ok(),
             _ => None,
-        }
+        };
+        (read.is_some().then_some(url), read)
     }
 }
 
@@ -546,6 +577,8 @@ pub enum Seen<'a> {
         /// The conversations object read, when `conversations` is `Some`; `None` there means
         /// it publishes none.
         conversations_url: Option<&'a str>,
+        /// The tallies object read; `None` when they were not read, which keeps the one held.
+        tallies_url: Option<&'a str>,
     },
     /// Only its profile: a channel only members may read.
     Profile(&'a serde_json::Value),
@@ -567,6 +600,10 @@ pub fn sighting_after(
     now_iso: &str,
     viewed: bool,
 ) -> Option<ChannelSighting> {
+    let read_tallies = match &seen {
+        Seen::Manifest { tallies_url, .. } => tallies_url.map(str::to_string),
+        Seen::Profile(_) => None,
+    };
     let (name, visibility, comments, mut people, keep_commenters, manifest_url, mut conv_url) =
         match seen {
             Seen::Manifest {
@@ -574,6 +611,7 @@ pub fn sighting_after(
                 manifest_url,
                 conversations,
                 conversations_url,
+                ..
             } => (
                 manifest.name.clone(),
                 manifest.visibility,
@@ -610,6 +648,7 @@ pub fn sighting_after(
         }
         conv_url = held.conversations_url.clone();
     }
+    let tallies_url = read_tallies.or_else(|| held.and_then(|h| h.tallies_url.clone()));
     let (looked_on, days_visited) = match (viewed, held) {
         (true, held) => {
             let today = day_of(now_iso);
@@ -631,6 +670,7 @@ pub fn sighting_after(
         days_visited,
         manifest_url,
         conversations_url: conv_url,
+        tallies_url,
     };
     (held != Some(&fresh)).then_some(fresh)
 }
@@ -751,6 +791,7 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
         named: member,
         // Fresh answers only: nothing here is shown, and a held URL would read as unchanged.
         held_conversations: None,
+        held_tallies: None,
     };
     let Ok(key) = pin_channel::manifest_locator_key(channel_key) else {
         return ChannelRead::Not;
@@ -822,6 +863,7 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
                 manifest_url: Some(&url),
                 conversations: conversations.as_ref(),
                 conversations_url: conv_url.as_deref(),
+                tallies_url: None,
             };
             record_channel(ctx, channel_key, author, own_did, seen, now_iso, false).await;
             crate::discover::ask_about_unread(
@@ -1625,9 +1667,10 @@ mod tests {
     /// AN AUTHOR GONE OFFLINE LEAVES THEIR CHANNEL READABLE FROM WHAT WAS READ BEFORE.
     ///
     /// John opens a channel, which records where its manifest and conversations were read
-    /// from. The author goes offline long enough for both pointers to expire, so the DHT
+    /// from. The author goes offline long enough for every pointer to expire, so the DHT
     /// answers that nothing is published; the objects are still on Sia. Opening the channel
-    /// again reads them from the URLs held, says so, and names the same commenters. The same
+    /// again reads them — manifest, conversations and counts — from the URLs held, says so,
+    /// and names the same commenters. The same
     /// when nobody answers at all.
     #[tokio::test]
     async fn an_expired_pointer_reads_the_manifest_held() {
@@ -1643,6 +1686,17 @@ mod tests {
             &manifest("public", true, MENTIONED),
             Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
         );
+        let tallies = serde_json::json!({ "subject-1": { "kinds": { "like": { "count": 2 } } } });
+        let sealing = pin_channel::author_sealing_at(&AUTHOR, &OPEN, 1, false);
+        let blob = pin_channel::seal(
+            &sealing,
+            pin_channel::Kind::Tallies,
+            tallies.to_string().as_bytes(),
+        )
+        .expect("seal");
+        world.put_blob("sia://t1", blob.into_bytes());
+        let tallies_key = pin_channel::tallies_locator_key(&OPEN).unwrap();
+        world.put_packet(&tallies_key, pin_channel::tallies_records("sia://t1"));
         let first =
             super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
         assert!(
@@ -1660,13 +1714,14 @@ mod tests {
         let conversations_key = pin_channel::conversations_locator_key(&OPEN).unwrap();
         world.put_packet(&manifest_key, vec![]);
         world.put_packet(&conversations_key, vec![]);
+        world.put_packet(&tallies_key, vec![]);
         let expired =
             super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T10:00:00.000Z").await;
         let ChannelVisit::Read {
             manifest,
             conversations,
+            tallies: shown_tallies,
             freshness,
-            ..
         } = expired
         else {
             panic!("read from what is held: {expired:?}");
@@ -1679,8 +1734,14 @@ mod tests {
                 .contains_key("subject-1"),
             "the held conversations"
         );
+        assert_eq!(
+            shown_tallies.expect("tallies read")["subject-1"],
+            tallies["subject-1"],
+            "the held tallies"
+        );
         let sighting = held(&john, &OPEN).await.expect("recorded");
         assert_eq!(how_of(&sighting, COMMENTER), vec![How::Commented]);
+        assert_eq!(sighting.tallies_url.as_deref(), Some("sia://t1"));
 
         world.make_unreachable(&manifest_key);
         let unanswered =
