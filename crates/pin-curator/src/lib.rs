@@ -83,6 +83,7 @@ mod gesture;
 mod identity;
 mod instance;
 mod keepalive;
+pub mod ladder;
 pub mod members;
 pub mod membership;
 mod mentions;
@@ -131,6 +132,7 @@ pub use instance::{
 pub use keepalive::{
     keep_alive_once, run_keep_alive_loop, KeepAliveContext, KeepAliveOutcome, SettingsLocator,
 };
+pub use ladder::Freshness;
 pub use own_manifest::{
     after_publish_json, commit_own_manifest, stamp_conversations, OwnManifestContext,
 };

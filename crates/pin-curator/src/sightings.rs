@@ -27,6 +27,7 @@ use pin_manifest::{ChannelManifest, ChannelVisibility};
 use serde::{Deserialize, Serialize};
 
 use crate::discover::DiscoverContext;
+use crate::ladder::{Freshness, Missed, Pointer};
 
 /// How a sighting names somebody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -114,20 +115,31 @@ pub enum ChannelVisit {
     /// cached for a channel this identity neither reads nor owns. Either is `None` when it
     /// would not read, which says nothing about what was published; empty when the channel
     /// publishes none.
+    ///
+    /// `freshness` says whether the pointer named the manifest now, or whether it named
+    /// nothing (or nobody answered) and this is the manifest this identity read last — what
+    /// an author offline past the pointer's expiry leaves readable.
     Read {
         manifest: serde_json::Value,
         tallies: Option<BTreeMap<String, serde_json::Value>>,
         conversations: Option<BTreeMap<String, Conversation>>,
+        freshness: Freshness,
     },
     /// Only members may read its posts, and this identity is not one: its profile, which is
-    /// what its page shows.
-    MembersOnly { profile: serde_json::Value },
+    /// what its page shows, and how current it is, as for `Read`.
+    MembersOnly {
+        profile: serde_json::Value,
+        freshness: Freshness,
+    },
     /// Only members may see it at all, and this identity is not one.
     NotInvited,
     /// This identity holds a membership and has not yet climbed to the key it opens with.
     Opening,
-    /// Somebody answered and nothing is published at its locator.
+    /// Somebody answered, nothing is published at its locator, and this identity holds no
+    /// earlier read of it.
     Absent,
+    /// Its author marked it deleted.
+    Deleted,
     /// Nobody answered, or what was published would not open. Says nothing about it.
     Unreachable { reason: String },
 }
@@ -170,18 +182,41 @@ pub async fn visit_channel<N: crate::net::Network>(
         channel_key,
         author,
         named,
+        held_conversations: crate::ladder::held_conversations_url(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &channel_id,
+        )
+        .await,
     };
 
     let key = match pin_channel::manifest_locator_key(channel_key) {
         Ok(key) => key,
         Err(reason) => return ChannelVisit::Unreachable { reason },
     };
-    let (records, served) = match ctx.net.read_owned(&key, author, named).await {
-        Ok(read) => read,
-        Err(reason) => return ChannelVisit::Unreachable { reason },
-    };
-    let Some(url) = pin_channel::manifest_url_in(&records) else {
-        return ChannelVisit::Absent;
+    let held =
+        crate::ladder::held_manifest_url(&ctx.doc, &ctx.blobs, ctx.author_id, &channel_id).await;
+    let (url, served, freshness) = match crate::ladder::read_pointer(
+        &ctx.net,
+        &key,
+        author,
+        named,
+        pin_channel::manifest_url_in,
+        held,
+    )
+    .await
+    {
+        Pointer::Url {
+            url,
+            served,
+            freshness,
+        } => (url, served, freshness),
+        Pointer::Deleted => return logged(&channel_id, ChannelVisit::Deleted),
+        Pointer::Nothing(Missed::Absent) => return logged(&channel_id, ChannelVisit::Absent),
+        Pointer::Nothing(Missed::Unknown(reason)) => {
+            return logged(&channel_id, ChannelVisit::Unreachable { reason })
+        }
     };
 
     let visit = match reading
@@ -225,6 +260,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                 manifest: value,
                 tallies,
                 conversations,
+                freshness,
             }
         }
         Opened::KeyNotHeld(_) if member => ChannelVisit::Opening,
@@ -239,13 +275,15 @@ pub async fn visit_channel<N: crate::net::Network>(
                     };
                     let seen = Seen::Profile(&profile);
                     record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
-                    ChannelVisit::MembersOnly { profile }
+                    ChannelVisit::MembersOnly { profile, freshness }
                 }
                 Ok(None) => ChannelVisit::NotInvited,
                 Err(reason) => ChannelVisit::Unreachable { reason },
             }
         }
-        Opened::Failed(reason) => ChannelVisit::Unreachable { reason },
+        Opened::Failed(reason) => ChannelVisit::Unreachable {
+            reason: pin_channel::gone_if_not_found(reason),
+        },
     };
     // Whoever's channel this is was looked at too: their whole server — profile, every other
     // channel, everybody those name — goes on the queue at `Seen`. Read even when held, since
@@ -258,17 +296,27 @@ pub async fn visit_channel<N: crate::net::Network>(
     {
         ctx.asks.resolve(author, crate::Priority::Seen);
     }
+    logged(&channel_id, visit)
+}
+
+/// Log what a visit came to, and hand it back.
+fn logged(channel_id: &str, visit: ChannelVisit) -> ChannelVisit {
+    let held = |freshness: &Freshness| match freshness {
+        Freshness::Fresh => "",
+        Freshness::Held => " (held: the pointer named nothing)",
+    };
+    let what = match &visit {
+        ChannelVisit::Read { freshness, .. } => format!("read{}", held(freshness)),
+        ChannelVisit::MembersOnly { freshness, .. } => format!("members only{}", held(freshness)),
+        ChannelVisit::NotInvited => "not invited".into(),
+        ChannelVisit::Opening => "opening".into(),
+        ChannelVisit::Absent => "absent".into(),
+        ChannelVisit::Deleted => "deleted".into(),
+        ChannelVisit::Unreachable { reason } => format!("unreachable: {reason}"),
+    };
     log::info!(
-        "curator visit: {} {}",
-        channel_id.chars().take(8).collect::<String>(),
-        match &visit {
-            ChannelVisit::Read { .. } => "read",
-            ChannelVisit::MembersOnly { .. } => "members only",
-            ChannelVisit::NotInvited => "not invited",
-            ChannelVisit::Opening => "opening",
-            ChannelVisit::Absent => "absent",
-            ChannelVisit::Unreachable { .. } => "unreachable",
-        }
+        "curator visit: {} {what}",
+        channel_id.chars().take(8).collect::<String>()
     );
     visit
 }
@@ -280,6 +328,8 @@ struct Reading<'a, N> {
     channel_key: &'a [u8; 32],
     author: &'a str,
     named: bool,
+    /// The conversations URL this identity read last, for when their pointer names none.
+    held_conversations: Option<String>,
 }
 
 /// What opening one of a channel's objects came to.
@@ -329,10 +379,24 @@ impl<N: crate::net::Network> Reading<'_, N> {
     /// Where the channel's conversations are published: `Ok(None)` when it publishes none,
     /// with the object the author's instance served beside the pointer, if any. `Err` when
     /// nobody answered.
+    ///
+    /// Through the ladder, so a pointer that names nothing falls to the URL read last.
     async fn conversations_pointer(&self) -> Result<(Option<String>, Option<Vec<u8>>), String> {
         let key = pin_channel::conversations_locator_key(self.channel_key)?;
-        let (records, served) = self.net.read_owned(&key, self.author, self.named).await?;
-        Ok((pin_channel::conversations_url_in(&records), served))
+        match crate::ladder::read_pointer(
+            self.net,
+            &key,
+            self.author,
+            self.named,
+            pin_channel::conversations_url_in,
+            self.held_conversations.clone(),
+        )
+        .await
+        {
+            Pointer::Url { url, served, .. } => Ok((Some(url), served)),
+            Pointer::Deleted | Pointer::Nothing(Missed::Absent) => Ok((None, None)),
+            Pointer::Nothing(Missed::Unknown(reason)) => Err(reason),
+        }
     }
 
     /// The conversations at `url`, by subject, or `None` when they would not open.
@@ -685,6 +749,8 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
         channel_key,
         author,
         named: member,
+        // Fresh answers only: nothing here is shown, and a held URL would read as unchanged.
+        held_conversations: None,
     };
     let Ok(key) = pin_channel::manifest_locator_key(channel_key) else {
         return ChannelRead::Not;
@@ -1074,10 +1140,12 @@ mod tests {
             manifest,
             tallies: shown_tallies,
             conversations: shown_conversations,
+            freshness,
         } = visit
         else {
             panic!("read: {visit:?}");
         };
+        assert_eq!(freshness, super::Freshness::Fresh);
         assert_eq!(manifest["name"], "theirs");
         // What the page shows beside the posts comes back with them.
         assert_eq!(
@@ -1443,9 +1511,10 @@ mod tests {
             "2026-10-21T10:00:00.000Z",
         )
         .await;
-        let ChannelVisit::MembersOnly { profile } = visit else {
+        let ChannelVisit::MembersOnly { profile, freshness } = visit else {
             panic!("members only: {visit:?}");
         };
+        assert_eq!(freshness, super::Freshness::Fresh);
         assert_eq!(profile["name"], "theirs");
         let sighting = held(&john, &CLOSED).await.expect("recorded");
         assert_eq!(sighting.comments, None);
@@ -1551,5 +1620,117 @@ mod tests {
             (sighting.looked_on.as_str(), sighting.days_visited),
             ("2026-10-23", 2)
         );
+    }
+
+    /// AN AUTHOR GONE OFFLINE LEAVES THEIR CHANNEL READABLE FROM WHAT WAS READ BEFORE.
+    ///
+    /// John opens a channel, which records where its manifest and conversations were read
+    /// from. The author goes offline long enough for both pointers to expire, so the DHT
+    /// answers that nothing is published; the objects are still on Sia. Opening the channel
+    /// again reads them from the URLs held, says so, and names the same commenters. The same
+    /// when nobody answers at all.
+    #[tokio::test]
+    async fn an_expired_pointer_reads_the_manifest_held() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            Some(("sia://c1", &conversations(COMMENTER, NAMED_IN_COMMENT))),
+        );
+        let first =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        assert!(
+            matches!(
+                first,
+                ChannelVisit::Read {
+                    freshness: super::Freshness::Fresh,
+                    ..
+                }
+            ),
+            "{first:?}"
+        );
+
+        let manifest_key = pin_channel::manifest_locator_key(&OPEN).unwrap();
+        let conversations_key = pin_channel::conversations_locator_key(&OPEN).unwrap();
+        world.put_packet(&manifest_key, vec![]);
+        world.put_packet(&conversations_key, vec![]);
+        let expired =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T10:00:00.000Z").await;
+        let ChannelVisit::Read {
+            manifest,
+            conversations,
+            freshness,
+            ..
+        } = expired
+        else {
+            panic!("read from what is held: {expired:?}");
+        };
+        assert_eq!(freshness, super::Freshness::Held);
+        assert_eq!(manifest["name"], "theirs");
+        assert!(
+            conversations
+                .expect("conversations read")
+                .contains_key("subject-1"),
+            "the held conversations"
+        );
+        let sighting = held(&john, &OPEN).await.expect("recorded");
+        assert_eq!(how_of(&sighting, COMMENTER), vec![How::Commented]);
+
+        world.make_unreachable(&manifest_key);
+        let unanswered =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T10:00:00.000Z").await;
+        assert!(
+            matches!(
+                unanswered,
+                ChannelVisit::Read {
+                    freshness: super::Freshness::Held,
+                    ..
+                }
+            ),
+            "{unanswered:?}"
+        );
+    }
+
+    /// A CHANNEL ITS AUTHOR DELETED READS AS DELETED, held manifest or not.
+    #[tokio::test]
+    async fn a_deleted_channel_reads_as_deleted() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        world.put_packet(
+            &pin_channel::manifest_locator_key(&OPEN).unwrap(),
+            pin_channel::manifest_records(pin_channel::DELETED_POINTER),
+        );
+        let visit =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T10:00:00.000Z").await;
+        assert_eq!(visit, ChannelVisit::Deleted);
+    }
+
+    /// A CHANNEL NEVER READ AND NOT PUBLISHED IS ABSENT: nothing held to fall back on.
+    #[tokio::test]
+    async fn a_channel_never_read_and_not_published_is_absent() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        let visit =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        assert_eq!(visit, ChannelVisit::Absent);
     }
 }
