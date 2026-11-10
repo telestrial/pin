@@ -231,11 +231,11 @@ export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Arra
 /**
  * The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
  * would say nothing new. `manifest_json` when the visit read the channel, with
- * `conversations_json` when its conversations read too; `profile_json` when only its
- * profile could be. For the integration tier's fake visit, which does the reading and
- * leaves the rule to Rust.
+ * `conversations_json` when its conversations read too, each with the URL it was read from;
+ * `profile_json` when only its profile could be. For the integration tier's fake visit,
+ * which does the reading and leaves the rule to Rust.
  */
-export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, conversations_json: string | null | undefined, profile_json: string | null | undefined, now_iso: string): string | undefined;
+export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string): string | undefined;
 
 /**
  * The collection holding the comments this identity has written.
@@ -570,6 +570,14 @@ export function join_inbox_collection(): string;
  * The collection this identity's own requests to read private channels live in.
  */
 export function join_request_collection(): string;
+
+/**
+ * `pin_curator::ladder::decide` for the int tier's fake reads: what the pointer answered
+ * (`answered` false when nobody did; `pointer_url` the URL it named, absent when none) and
+ * the URL held for it, to `{"kind":"url","url","freshness"}`, `{"kind":"deleted"}`,
+ * `{"kind":"absent"}` or `{"kind":"unknown"}`.
+ */
+export function ladder_decide(answered: boolean, pointer_url?: string | null, held?: string | null): string;
 
 /**
  * Every record in the doc, as `{collection, rkey}` pairs (JSON). Used to snapshot the
@@ -1264,7 +1272,7 @@ export interface InitOutput {
     readonly channel_resolve_tallies_url: (a: number, b: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
+    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
     readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];
@@ -1314,6 +1322,7 @@ export interface InitOutput {
     readonly join_denied_collection: () => [number, number];
     readonly join_inbox_collection: () => [number, number];
     readonly join_request_collection: () => [number, number];
+    readonly ladder_decide: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly list_all: () => any;
     readonly list_records: (a: number, b: number) => any;
     readonly manifest_add_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

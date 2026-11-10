@@ -1982,6 +1982,29 @@ pub fn channel_deleted_pointer() -> String {
     pin_channel::DELETED_POINTER.to_string()
 }
 
+/// `pin_curator::ladder::decide` for the int tier's fake reads: what the pointer answered
+/// (`answered` false when nobody did; `pointer_url` the URL it named, absent when none) and
+/// the URL held for it, to `{"kind":"url","url","freshness"}`, `{"kind":"deleted"}`,
+/// `{"kind":"absent"}` or `{"kind":"unknown"}`.
+#[wasm_bindgen]
+pub fn ladder_decide(answered: bool, pointer_url: Option<String>, held: Option<String>) -> String {
+    use pin_curator::ladder::{decide, Missed, Pointer};
+    let pointer = if answered {
+        Ok(pointer_url)
+    } else {
+        Err("nobody answered".to_string())
+    };
+    match decide(pointer, held) {
+        Pointer::Url { url, freshness, .. } => {
+            serde_json::json!({ "kind": "url", "url": url, "freshness": freshness })
+        }
+        Pointer::Deleted => serde_json::json!({ "kind": "deleted" }),
+        Pointer::Nothing(Missed::Absent) => serde_json::json!({ "kind": "absent" }),
+        Pointer::Nothing(Missed::Unknown(_)) => serde_json::json!({ "kind": "unknown" }),
+    }
+    .to_string()
+}
+
 /// The messages a channel read fails with when the channel is deleted and when its object
 /// is not held, for the int tier's fake locator to fail the same way.
 #[wasm_bindgen]
@@ -2546,9 +2569,9 @@ pub fn directory_record_from(
 
 /// The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
 /// would say nothing new. `manifest_json` when the visit read the channel, with
-/// `conversations_json` when its conversations read too; `profile_json` when only its
-/// profile could be. For the integration tier's fake visit, which does the reading and
-/// leaves the rule to Rust.
+/// `conversations_json` when its conversations read too, each with the URL it was read from;
+/// `profile_json` when only its profile could be. For the integration tier's fake visit,
+/// which does the reading and leaves the rule to Rust.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn channel_sighting_after(
@@ -2557,7 +2580,9 @@ pub fn channel_sighting_after(
     author: &str,
     own_did: &str,
     manifest_json: Option<String>,
+    manifest_url: Option<String>,
     conversations_json: Option<String>,
+    conversations_url: Option<String>,
     profile_json: Option<String>,
     now_iso: &str,
 ) -> Result<Option<String>, JsValue> {
@@ -2580,9 +2605,9 @@ pub fn channel_sighting_after(
     let seen = match (&manifest, &profile) {
         (Some(manifest), _) => pin_curator::sightings::Seen::Manifest {
             manifest,
-            manifest_url: None,
+            manifest_url: manifest_url.as_deref(),
             conversations: conversations.as_ref(),
-            conversations_url: None,
+            conversations_url: conversations_url.as_deref(),
         },
         (None, Some(profile)) => pin_curator::sightings::Seen::Profile(profile),
         (None, None) => return Err(JsValue::from_str("a manifest or a profile is needed")),

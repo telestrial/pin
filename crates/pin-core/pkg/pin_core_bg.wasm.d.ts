@@ -31,7 +31,7 @@ export const channel_resolve_profile: (a: number, b: number, c: number, d: numbe
 export const channel_resolve_tallies_url: (a: number, b: number) => any;
 export const channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-export const channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
+export const channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number) => [number, number, number, number];
 export const comment_collection: () => [number, number];
 export const comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const comment_files_collection: () => [number, number];
@@ -81,6 +81,7 @@ export const join_decision_collection: () => [number, number];
 export const join_denied_collection: () => [number, number];
 export const join_inbox_collection: () => [number, number];
 export const join_request_collection: () => [number, number];
+export const ladder_decide: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const list_all: () => any;
 export const list_records: (a: number, b: number) => any;
 export const manifest_add_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

@@ -41,6 +41,7 @@ import {
   endorse_collection,
   gesture_record,
   gesture_rkey,
+  ladder_decide,
   manifest_stamp_conversations,
   membership_collection,
   person_sighting_after,
@@ -110,6 +111,17 @@ function fakePublicKey(seed: Uint8Array): string {
 // sealed manifest would fail against a fake rather than against the code.
 function locatorKeyFor(channelKey: Uint8Array): string {
   return `loc-${fakePublicKey(channelKey)}`
+}
+
+/** A channel's manifest pointer expired: its author offline past Mainline's ~2h, the DHT
+ *  answering that nothing is published, the object still held. */
+export function expireChannelPointer(channelKey: Uint8Array): void {
+  getCurrentWorld().pkarr.delete(locatorKeyFor(channelKey))
+}
+
+/** Nobody answers for a channel's manifest pointer. */
+export function unanswerChannelPointer(channelKey: Uint8Array): void {
+  fakeUnansweredKeys.add(locatorKeyFor(channelKey))
 }
 
 /** Publish a channel's manifest into the fake world alone — the object and the pointer, and
@@ -638,17 +650,59 @@ export function fakeVisitModule() {
         derive_did_dht_seed(hexToBytes(appKeyHex)),
       )}`
       const channelID = channel_id(channelKey)
-      if (fakeUnansweredKeys.has(locatorKeyFor(channelKey))) {
-        return { kind: 'unreachable', reason: `${channelID}: nobody answered` }
-      }
-      const locator = fakeChannelLocatorNativeModule()
+      const world = getCurrentWorld()
       const rkey = sighting_channel_rkey(channelID)
       const now = new Date().toISOString()
+      const heldJson = heldSighting(rkey)
+      const held = heldJson
+        ? (JSON.parse(heldJson) as {
+            manifestURL?: string
+            conversationsURL?: string
+          })
+        : undefined
+      // The order Rust reads by (`pin_curator::ladder::decide`): the pointer, then the URL
+      // this identity read last.
+      const pick = (
+        key: string,
+        prefix: string,
+        heldURL: string | undefined,
+      ):
+        | { kind: 'url'; url: string; freshness: 'fresh' | 'held' }
+        | { kind: 'deleted' }
+        | { kind: 'absent' }
+        | { kind: 'unknown' } => {
+        const answered = !fakeUnansweredKeys.has(key)
+        const named = answered
+          ? world.pkarr.get(key)?.find((r) => r.name === prefix)?.value
+          : undefined
+        return JSON.parse(ladder_decide(answered, named, heldURL))
+      }
+      const manifestPick = pick(
+        locatorKeyFor(channelKey),
+        '_c0',
+        held?.manifestURL,
+      )
+      if (manifestPick.kind === 'unknown') {
+        return { kind: 'unreachable', reason: `${channelID}: nobody answered` }
+      }
+      if (manifestPick.kind === 'absent') return { kind: 'absent' }
+      if (manifestPick.kind === 'deleted') return { kind: 'deleted' }
+      const { url: manifestURL, freshness } = manifestPick
+      const bytes = world.objects.get(fakeObjectID(manifestURL) ?? '')?.bytes
+      if (!bytes) {
+        const [, readGone] = channel_read_errors()
+        return { kind: 'unreachable', reason: `${readGone}: ${manifestURL}` }
+      }
+      const blob = new TextDecoder().decode(bytes)
+      const locator = fakeChannelLocatorNativeModule()
       let manifestJson: string | undefined
       try {
-        const resolved = await locator.resolveLocator(channelKey, author)
-        if (!resolved) return { kind: 'absent' }
-        manifestJson = resolved.manifestJson
+        manifestJson = await channel_open_blob(
+          channelKey,
+          author,
+          blob,
+          undefined,
+        )
       } catch (err) {
         const text = String(err)
         const keyNotHeld =
@@ -660,38 +714,59 @@ export function fakeVisitModule() {
         if (fakeDocStore.has(`${membership_collection()}/${channelID}`)) {
           return { kind: 'opening' }
         }
-        const profile = await locator.resolveProfile(channelKey, author)
+        const profile = channel_open_profile(channelKey, author, blob) ?? null
         if (!profile) return { kind: 'notInvited' }
         const seen = channel_sighting_after(
-          heldSighting(rkey),
+          heldJson,
           channelKey,
           author,
           own,
+          undefined,
+          undefined,
           undefined,
           undefined,
           profile,
           now,
         )
         if (seen) await putSighting(rkey, seen)
-        return { kind: 'membersOnly', profile: JSON.parse(profile) }
+        return {
+          kind: 'membersOnly',
+          profile: JSON.parse(profile),
+          freshness,
+        }
       }
       let conversationsJson: string | undefined
+      let conversationsURL: string | undefined
       try {
-        const url = await locator.resolveConversationsUrl(channelKey)
-        conversationsJson = url
-          ? await locator.fetchConversations(channelKey, author, url)
+        const conversationsPick = JSON.parse(
+          ladder_decide(
+            true,
+            (await locator.resolveConversationsUrl(channelKey)) ?? undefined,
+            held?.conversationsURL,
+          ),
+        ) as { kind: string; url?: string }
+        conversationsURL =
+          conversationsPick.kind === 'url' ? conversationsPick.url : undefined
+        conversationsJson = conversationsURL
+          ? await locator.fetchConversations(
+              channelKey,
+              author,
+              conversationsURL,
+            )
           : '{}'
       } catch {
         conversationsJson = undefined
       }
       if (author !== own) {
         const seen = channel_sighting_after(
-          heldSighting(rkey),
+          heldJson,
           channelKey,
           author,
           own,
           manifestJson,
+          manifestURL,
           conversationsJson,
+          conversationsURL,
           undefined,
           now,
         )
@@ -714,6 +789,7 @@ export function fakeVisitModule() {
           conversationsJson === undefined
             ? null
             : JSON.parse(conversationsJson),
+        freshness,
       }
     },
   }
