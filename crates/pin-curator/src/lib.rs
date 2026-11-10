@@ -1097,6 +1097,27 @@ async fn read_manifest_pointer(
     channel_key: &[u8; 32],
     author: &str,
 ) -> Result<peer::PointerRead, String> {
+    let key = pin_channel::manifest_locator_key(channel_key)?;
+    read_channel_pointer(
+        holdings,
+        readers,
+        channel_key,
+        author,
+        &key,
+        pin_channel::manifest_url_in,
+    )
+    .await
+}
+
+/// Read one of a channel's pointers, `key`, racing the author's instances against the DHT.
+async fn read_channel_pointer(
+    holdings: &Holdings<'_>,
+    readers: Option<&peer::ReadEndpoints>,
+    channel_key: &[u8; 32],
+    author: &str,
+    key: &str,
+    url_in: fn(&[pin_pkarr::TxtRecord]) -> Option<String>,
+) -> Result<peer::PointerRead, String> {
     let endpoint = match readers {
         Some(r) => Some(
             r.for_channel(holdings, &pin_crypto::channel_id(channel_key), author)
@@ -1110,15 +1131,61 @@ async fn read_manifest_pointer(
         }
         _ => Vec::new(),
     };
-    let key = pin_channel::manifest_locator_key(channel_key)?;
     peer::read_pointer(
         endpoint,
         &addrs,
-        &key,
-        pin_channel::manifest_url_in,
-        pin_pkarr::lookup_records(&key),
+        key,
+        url_in,
+        pin_pkarr::lookup_records(key),
     )
     .await
+}
+
+/// Where a channel's tallies are, read along the ladder (`ladder`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TalliesAt {
+    pub url: String,
+    /// Read from a URL this identity held, because the pointer named nothing or nobody
+    /// answered: shown, never cached as current.
+    pub held: bool,
+}
+
+/// Where a channel's tallies are: the author's instances, the DHT, then a URL this identity
+/// read them from earlier. `Ok(None)` when nothing is published and nothing is held, which
+/// is ordinary — a channel nobody has endorsed has no tallies. `Err` when nobody answered
+/// and nothing is held.
+pub async fn locate_tallies(
+    holdings: &Holdings<'_>,
+    readers: Option<&peer::ReadEndpoints>,
+    channel_key: &[u8; 32],
+    author: &str,
+) -> Result<Option<TalliesAt>, String> {
+    let channel_id = pin_crypto::channel_id(channel_key);
+    let held = match holdings.doc {
+        Some((doc, blobs, author_id)) => {
+            ladder::held_tallies_url(doc, blobs, author_id, &channel_id).await
+        }
+        None => None,
+    };
+    let key = pin_channel::tallies_locator_key(channel_key)?;
+    let read = read_channel_pointer(
+        holdings,
+        readers,
+        channel_key,
+        author,
+        &key,
+        pin_channel::tallies_url_in,
+    )
+    .await;
+    match ladder::after_peer_read(read, held).0 {
+        ladder::Pointer::Url { url, freshness, .. } => Ok(Some(TalliesAt {
+            url,
+            held: freshness == ladder::Freshness::Held,
+        })),
+        ladder::Pointer::Deleted | ladder::Pointer::Nothing(ladder::Missed::Absent) => Ok(None),
+        ladder::Pointer::Nothing(ladder::Missed::Unknown(reason)) => Err(reason),
+    }
 }
 
 /// Whether one of this identity's channels is one only its members may read.

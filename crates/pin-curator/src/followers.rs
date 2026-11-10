@@ -32,6 +32,10 @@ pub struct FollowerAudit {
     /// `you` (the viewer follows the channel and is not on the list), `no-list` (a count
     /// with no set beside it).
     pub problems: Vec<&'static str>,
+    /// Read from tallies this identity held, because their pointer named nothing or nobody
+    /// answered (`crate::ladder`). Shown, never taken to say who is NOT on the list: anybody
+    /// who followed since is missing from it, so `you` is never reported on a held list.
+    pub held: bool,
 }
 
 /// Check a private channel's published follower set against what it claims.
@@ -92,17 +96,21 @@ pub fn check_followers(
 }
 
 /// Read a private channel's follower set from its published tallies and check it, opening
-/// the body with what this identity holds. `None` when no tallies are published.
+/// the body with what this identity holds. `None` when no tallies are published. The tallies
+/// are found along the ladder (`crate::locate_tallies`), so a channel whose author is offline
+/// past their pointer's expiry reads from where they were read last.
 pub async fn audit_followers(
     sia: &pin_sia::Session,
     holdings: &crate::Holdings<'_>,
+    readers: Option<&crate::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
     viewer: Option<&str>,
 ) -> Result<Option<FollowerAudit>, String> {
-    let Some(item_url) = pin_channel::resolve_tallies_url(channel_key).await? else {
+    let Some(at) = crate::locate_tallies(holdings, readers, channel_key, author).await? else {
         return Ok(None);
     };
+    let item_url = at.url.clone();
     let (json, blob, _) = crate::fetch_channel_object(
         sia,
         holdings,
@@ -114,7 +122,16 @@ pub async fn audit_followers(
     .await?;
     let head =
         pin_channel::open_follower_count(channel_key, &blob, pin_channel::Signer::Author(author))?;
-    check_followers(&pin_crypto::channel_id(channel_key), head, &json, viewer).map(Some)
+    let audit = check_followers(&pin_crypto::channel_id(channel_key), head, &json, viewer)?;
+    Ok(Some(if at.held { as_held(audit) } else { audit }))
+}
+
+/// An audit of tallies this identity held: marked held, and never saying the viewer is
+/// missing, since a list read before they followed would not name them.
+fn as_held(mut audit: FollowerAudit) -> FollowerAudit {
+    audit.held = true;
+    audit.problems.retain(|p| *p != "you");
+    audit
 }
 
 #[cfg(test)]
@@ -205,5 +222,20 @@ mod tests {
     fn nobody_following_is_a_zero_and_nothing_to_flag() {
         let audit = check(&serde_json::json!({}), Some(0), None);
         assert_eq!(audit, FollowerAudit::default());
+    }
+
+    /// A HELD LIST IS MARKED HELD AND NEVER SAYS THE VIEWER IS MISSING; every other finding
+    /// stands.
+    #[test]
+    fn a_held_list_never_reports_the_viewer_missing() {
+        let audit = FollowerAudit {
+            count: 1,
+            followers: vec!["did:dht:a".into()],
+            problems: vec!["set", "you"],
+            held: false,
+        };
+        let held = as_held(audit);
+        assert!(held.held);
+        assert_eq!(held.problems, vec!["set"]);
     }
 }

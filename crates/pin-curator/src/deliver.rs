@@ -548,10 +548,15 @@ async fn members_of(
         app_key: Some(&ctx.app_key),
     };
     let Some(audit) =
-        crate::followers::audit_followers(sia, &holdings, &key, &author, None).await?
+        crate::followers::audit_followers(sia, &holdings, None, &key, &author, None).await?
     else {
         return Ok(None);
     };
+    // A held list predates whoever followed since, so it cannot say somebody is outside the
+    // audience: read again later.
+    if audit.held {
+        return Err("the follower list read is held".into());
+    }
     // A list whose records do not verify names people nobody signed for.
     if audit.problems.contains(&"unsigned") {
         return Ok(None);
