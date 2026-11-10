@@ -3,7 +3,7 @@ import type { ReachFetcher } from '../core/network'
 import type { SiaClient } from '../core/siaClient'
 import { readDirectory } from './directories'
 import { resolveIdentityDoc } from './identityDoc'
-import { visitPerson } from './visit'
+import { lookUpPerson } from './visit'
 
 // The two fields a reach walk reads out of somebody's directory: who they point at. Narrow
 // on purpose, because it is the shape BOTH backings have to produce — a record the crawl holds and a document resolved over the
@@ -54,7 +54,7 @@ export function makeReach(
           }
           // Never read, so the Curator reads them and records what it read: the walk pays
           // the lookup once, and every later walk is a doc read.
-          const visit = await visitPerson(appKeyHex, didDht).catch(() => null)
+          const visit = await lookUpPerson(appKeyHex, didDht).catch(() => null)
           return visit?.kind === 'read' ? fromDoc(visit.record) : null
         }
         // Read over the network directly, recording nothing: anyone at all without an

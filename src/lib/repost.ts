@@ -50,7 +50,6 @@
 // new address, where an un-advertised channel can be advertised again.
 
 import type { FeedChannel, FeedEntry } from '../core/feed'
-import type { SiaClient } from '../core/siaClient'
 import type {
   ChannelImage,
   ChannelManifest,
@@ -60,7 +59,8 @@ import type {
 } from '../core/types'
 import type { PublishedComment } from './channelConversations'
 import { resolveChannelViaLocator } from './channelLocator'
-import { resolveIdentityDoc } from './identityDoc'
+import type { DirectoryChannel } from './directories'
+import { lookUpPerson } from './visit'
 
 /** What a portal names. Just the address — the parts of a `RepostRef` that identify the
  *  source, without the parts that are about this copy of it.
@@ -172,6 +172,10 @@ export type ReadConversation = (
   target: PortalTarget,
 ) => Promise<PublishedComment[] | null>
 
+/** What a portal needs of its author's directory: the channels it advertises, and whether
+ *  it was read now or is the record held for them. */
+type Directory = { channels: DirectoryChannel[]; held: boolean }
+
 export type PortalResolver = {
   resolve: (target: PortalTarget) => Promise<PortalOutcome>
 }
@@ -186,25 +190,35 @@ export type PortalResolver = {
  *  Promises are memoized rather than results, so two portals into one channel resolved
  *  concurrently share the one read instead of racing two. */
 export function makePortalResolver(
-  client: SiaClient,
+  appKeyHex: string,
   held: HeldChannels = () => null,
   warm: WarmChannel = () => {},
   conversation: ReadConversation = async () => null,
 ): PortalResolver {
-  const directories = new Map<
-    string,
-    Promise<Awaited<ReturnType<typeof resolveIdentityDoc>> | undefined>
-  >()
+  const directories = new Map<string, Promise<Directory | null | undefined>>()
   const manifests = new Map<string, Promise<ChannelManifest | null>>()
   // Counts are per channel rather than per post, so ten portals into one source want one
   // read of them — the same amortization the two memos above are for.
   const warmed = new Set<string>()
 
-  // undefined = the read failed (unreachable); null = read fine, nothing published.
+  // undefined = the read failed (unreachable); null = read fine, nothing published. Along
+  // the ladder, so an author offline past their packet's expiry is read from the record
+  // held for them, marked `held`.
   const directory = (didDht: string) => {
     let p = directories.get(didDht)
     if (!p) {
-      p = resolveIdentityDoc(client, didDht).catch(() => undefined)
+      p = lookUpPerson(appKeyHex, didDht).then(
+        (read): Directory | null | undefined =>
+          read.kind === 'read'
+            ? {
+                channels: read.record.channels,
+                held: read.freshness === 'held',
+              }
+            : read.kind === 'absent'
+              ? null
+              : undefined,
+        () => undefined,
+      )
       directories.set(didDht, p)
     }
     return p
@@ -247,7 +261,10 @@ export function makePortalResolver(
       const advertised = doc.channels.find(
         (c) => c.channelID === target.channelID,
       )
-      if (!advertised) return { state: 'unavailable' }
+      // Only a directory read now says the author stopped sharing it: a held one predates
+      // whatever they advertised since.
+      if (!advertised)
+        return { state: doc.held ? 'unreachable' : 'unavailable' }
 
       const source = await manifest(advertised.key, target.didDht)
       // A pointer that does not answer says nothing about the post. Propagation lag on

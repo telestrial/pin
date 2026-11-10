@@ -47,7 +47,6 @@ export function heldChannels(): HeldChannels {
 }
 
 export function usePortalResolution() {
-  const client = useAuthStore((s) => s.client)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
   const manifests = useFeedStore((s) => s.manifests)
   // A pass in flight, and whether the world moved while it ran. Without the second
@@ -65,7 +64,7 @@ export function usePortalResolution() {
     .join(',')
 
   useEffect(() => {
-    if (!client || wanted === '') return
+    if (!appKeyHex || wanted === '') return
     let cancelled = false
 
     const pass = async () => {
@@ -82,10 +81,9 @@ export function usePortalResolution() {
           // read; keeping it any longer would start skipping the directory read that
           // tells us whether the author still advertises the channel at all.
           const resolver = makePortalResolver(
-            client,
+            appKeyHex,
             heldChannels(),
             (channelID, channelKey, author, manifest) => {
-              if (!appKeyHex) return
               // Unawaited, like every other read of a channel's engagement: the posts are
               // what the row is waiting on, and counts arriving a moment behind them is
               // the ordinary shape of this.
@@ -103,7 +101,6 @@ export function usePortalResolution() {
             // subscribed. Null when nothing is cached, which reads as unreachable rather
             // than as the comment being gone.
             async (target) => {
-              if (!appKeyHex) return null
               const held = await readConversation(appKeyHex, {
                 channelID: target.channelID,
                 publishedAt: target.publishedAt,
@@ -127,5 +124,5 @@ export function usePortalResolution() {
     return () => {
       cancelled = true
     }
-  }, [client, appKeyHex, wanted])
+  }, [appKeyHex, wanted])
 }

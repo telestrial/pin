@@ -1,12 +1,13 @@
 import { useAuthStore } from '../stores/auth'
 import { flushSettingsBestEffort } from './hooks/useSettingsSync'
-import { resolveIdentityDoc } from './identityDoc'
+import { lookUpPerson } from './visit'
 
 // Following a CHANNEL watches it.
 //
 // A `FollowEdge` carries no K, and doesn't need to: a public channel advertises its K in
-// its author's directory, so following one resolves that directory and keeps the one
-// channel. Following a PERSON is different and needs none of this — it reads their profile
+// its author's directory, so following one reads that directory — along the ladder, so an
+// author offline past their packet's expiry is read from the record held for them — and
+// keeps the one channel. Following a PERSON is different and needs none of this — it reads their profile
 // feed out of the crawl's record of them (see lib/reading.ts), so nothing is copied into
 // the watches and nothing has to be swept back out.
 
@@ -16,10 +17,13 @@ export async function watchOneChannel(
   channelID: string,
 ): Promise<boolean> {
   const auth = useAuthStore.getState()
-  if (!auth.client) return false
+  if (!auth.storedKeyHex) return false
   if (auth.subscriptions.some((s) => s.channelID === channelID)) return false
-  const doc = await resolveIdentityDoc(auth.client, didDht).catch(() => null)
-  const channel = doc?.channels.find((c) => c.channelID === channelID)
+  const read = await lookUpPerson(auth.storedKeyHex, didDht).catch(() => null)
+  const channel =
+    read?.kind === 'read'
+      ? read.record.channels.find((c) => c.channelID === channelID)
+      : undefined
   if (!channel) return false
   useAuthStore.getState().addSubscription({
     authorHandle: '',

@@ -578,66 +578,87 @@ export function fakePkarrModule() {
 // lib/visit replacement
 // ---------------------------------------------------------------------------
 
-// A page landing on somebody. The reading is faked — the fake world's packets and objects
-// stand in for the DHT and Sia — and the rule is Rust's: `directory_record_from` makes the
-// record exactly as `pin_curator::visit_person` does. What is mirrored here is only the
-// glue around it, as `visit_person` has it: this identity is never read, nobody answering
-// is unreachable, a packet naming no directory is absent, a blob that will not download is
-// unreachable, and an unchanged record is not written again.
+// Reading somebody. The reading is faked — the fake world's packets and objects stand in
+// for the DHT and Sia — and the rule is Rust's: `directory_record_from` makes the record
+// exactly as `pin_curator::look_up_person` does. What is mirrored here is only the glue
+// around it, as `look_up_person` has it: this identity is never read, nobody answering is
+// unreachable, a packet naming no directory is absent, a blob that will not download is
+// unreachable, an unchanged record is not written again, and a miss with a record held
+// answers that record, held. A visit is the same read plus a person sighting.
+async function fakeLookUpPerson(appKeyHex: string, did: string) {
+  await ensureWasm()
+  const own = `did:dht:${pkarr_public_key(
+    derive_did_dht_seed(hexToBytes(appKeyHex)),
+  )}`
+  if (did === own) {
+    return {
+      kind: 'unreachable',
+      reason: 'this identity is not read over the network',
+    }
+  }
+  const rkey = `${directory_collection()}/${did}`
+  const missed = (miss: Record<string, unknown>) => {
+    const held = fakeDocStore.get(rkey)
+    return held
+      ? {
+          kind: 'read',
+          record: JSON.parse(new TextDecoder().decode(held)),
+          freshness: 'held',
+        }
+      : miss
+  }
+  const key = keyOf(did)
+  if (fakeUnansweredKeys.has(key)) {
+    return missed({ kind: 'unreachable', reason: `${did}: nobody answered` })
+  }
+  const world = getCurrentWorld()
+  const txt = JSON.stringify(world.pkarr.get(key) ?? [])
+  const url = pkarr_rejoin_txt(txt, '_dir')
+  if (!url) return missed({ kind: 'absent' })
+  const id = fakeObjectID(url)
+  const object = id ? world.objects.get(id) : undefined
+  if (!object) {
+    return missed({
+      kind: 'unreachable',
+      reason: `${did}: directory: not found`,
+    })
+  }
+  const made = directory_record_from(
+    txt,
+    new TextDecoder().decode(object.bytes),
+    new Date().toISOString(),
+  )
+  if (!made) return missed({ kind: 'absent' })
+  const record = JSON.parse(made)
+  const held = fakeDocStore.get(rkey)
+  const substance = (r: Record<string, unknown>) =>
+    JSON.stringify({ ...r, seenAt: '' })
+  if (
+    !held ||
+    substance(JSON.parse(new TextDecoder().decode(held))) !== substance(record)
+  ) {
+    await fakeDocsModule().putRecord(
+      directory_collection(),
+      did,
+      new TextEncoder().encode(made),
+    )
+  }
+  return { kind: 'read', record, freshness: 'fresh' }
+}
+
 export function fakeVisitModule() {
   return {
+    lookUpPerson: fakeLookUpPerson,
     visitPerson: async (appKeyHex: string, did: string) => {
-      await ensureWasm()
-      const own = `did:dht:${pkarr_public_key(
-        derive_did_dht_seed(hexToBytes(appKeyHex)),
-      )}`
-      if (did === own) {
-        return {
-          kind: 'unreachable',
-          reason: 'this identity is not read over the network',
-        }
-      }
-      const key = keyOf(did)
-      if (fakeUnansweredKeys.has(key)) {
-        return { kind: 'unreachable', reason: `${did}: nobody answered` }
-      }
-      const world = getCurrentWorld()
-      const txt = JSON.stringify(world.pkarr.get(key) ?? [])
-      const url = pkarr_rejoin_txt(txt, '_dir')
-      if (!url) return { kind: 'absent' }
-      const id = fakeObjectID(url)
-      const object = id ? world.objects.get(id) : undefined
-      if (!object) {
-        return { kind: 'unreachable', reason: `${did}: directory: not found` }
-      }
-      const made = directory_record_from(
-        txt,
-        new TextDecoder().decode(object.bytes),
-        new Date().toISOString(),
-      )
-      if (!made) return { kind: 'absent' }
-      const record = JSON.parse(made)
-      const rkey = `${directory_collection()}/${did}`
-      const held = fakeDocStore.get(rkey)
-      const substance = (r: Record<string, unknown>) =>
-        JSON.stringify({ ...r, seenAt: '' })
-      if (
-        !held ||
-        substance(JSON.parse(new TextDecoder().decode(held))) !==
-          substance(record)
-      ) {
-        await fakeDocsModule().putRecord(
-          directory_collection(),
-          did,
-          new TextEncoder().encode(made),
+      const visit = await fakeLookUpPerson(appKeyHex, did)
+      if (visit.kind === 'read') {
+        const seen = person_sighting_after(
+          heldSighting(sighting_person_rkey(did)),
+          new Date().toISOString(),
         )
+        if (seen) await putSighting(sighting_person_rkey(did), seen)
       }
-      const seen = person_sighting_after(
-        heldSighting(sighting_person_rkey(did)),
-        new Date().toISOString(),
-      )
-      if (seen) await putSighting(sighting_person_rkey(did), seen)
-      return { kind: 'read', record }
+      return visit
     },
 
     // The reading over the fake world, through the fake channel round-trip; what the visit

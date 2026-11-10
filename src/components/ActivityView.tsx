@@ -83,7 +83,6 @@ export function ActivityView({
   onHandleClick: (handle: string) => void
 }) {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
-  const client = useAuthStore((s) => s.client)
   const myChannels = useAuthStore((s) => s.myChannels)
   const entries = useFeedStore((s) => s.entries)
   const [limit, setLimit] = useState(PAGE)
@@ -170,9 +169,9 @@ export function ActivityView({
     void (async () => {
       const post =
         onOwnPost ??
-        (at && client
+        (at && storedKeyHex
           ? await postAt(at, entries, (t) =>
-              makePortalResolver(client, heldChannels()).resolve(t),
+              makePortalResolver(storedKeyHex, heldChannels()).resolve(t),
             )
           : null)
       if (post) onOpenEntry(commentEntry(post, record))
@@ -182,9 +181,9 @@ export function ActivityView({
   // A post that mentioned you: out of the feed when it holds it, else resolved.
   const openPost = (at: PostCoords) => {
     void (async () => {
-      const post = client
+      const post = storedKeyHex
         ? await postAt(at, entries, (t) =>
-            makePortalResolver(client, heldChannels()).resolve(t),
+            makePortalResolver(storedKeyHex, heldChannels()).resolve(t),
           )
         : null
       if (post) onOpenEntry(post)

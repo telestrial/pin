@@ -158,9 +158,7 @@ describe('integration: a channel whose author has gone offline', () => {
     expect((await resolveChannelViaLocator(KEY, THEM))?.name).toBe(
       'Their channel',
     )
-    expect((await resolveChannelProfile(KEY, THEM))?.name).toBe(
-      'Their channel',
-    )
+    expect((await resolveChannelProfile(KEY, THEM))?.name).toBe('Their channel')
   })
 
   it('does not cache a held read as the channel it is now', async () => {

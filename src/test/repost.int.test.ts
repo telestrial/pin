@@ -22,6 +22,11 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+// Wrapped so a case can count the directory reads a resolver makes.
+vi.mock('../lib/visit', async () => {
+  const fake = (await import('./fakeModules')).fakeVisitModule()
+  return { ...fake, lookUpPerson: vi.fn(fake.lookUpPerson) }
+})
 
 import { deletePublishedItem } from '../core/channels'
 import { channelKeyFromBase64 } from '../core/crypto'
@@ -40,6 +45,7 @@ import {
   makePortalResolver,
   targetOf,
 } from '../lib/repost'
+import { lookUpPerson } from '../lib/visit'
 import {
   fakeDocStore as docStore,
   publishFakeDirectory,
@@ -134,6 +140,7 @@ describe('integration: resolving a portal', () => {
 
   beforeEach(() => {
     resetAllStores()
+    docStore.clear()
     app = createFakeApp()
     author = app.createAccount({ did: 'did:src', handle: 'src' })
     SOURCE_DID = author.didDht
@@ -145,7 +152,7 @@ describe('integration: resolving a portal', () => {
   it('reads the post through the directory, with nothing subscribed', async () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
 
@@ -164,7 +171,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       () => null,
       () => {},
       hostPublishes([
@@ -189,7 +196,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       () => null,
       () => {},
       hostPublishes([
@@ -213,7 +220,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       () => null,
       () => {},
       async () => null,
@@ -230,7 +237,7 @@ describe('integration: resolving a portal', () => {
     let asked = false
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       () => null,
       () => {},
       async () => {
@@ -249,7 +256,7 @@ describe('integration: resolving a portal', () => {
     const { manifest } = await deletePublishedItem(current, item.id)
     await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('deleted')
@@ -262,7 +269,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unavailable')
@@ -273,7 +280,7 @@ describe('integration: resolving a portal', () => {
     await advertise([])
     await advertise([channel])
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('resolved')
@@ -285,7 +292,38 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     unpublishFakeDirectory(SOURCE_DID)
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+      portal(channel.channelID, item),
+    )
+    expect(outcome.state).toBe('unreachable')
+  })
+
+  it('reads the directory held for an author whose packet has aged off', async () => {
+    // Read once, so their record is held; then their packet is gone. What the held record
+    // advertises still opens.
+    const { channel, item } = await aChannelWorthReposting(author)
+    await makePortalResolver(reader.appKeyHex).resolve(
+      portal(channel.channelID, item),
+    )
+    unpublishFakeDirectory(SOURCE_DID)
+
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+      portal(channel.channelID, item),
+    )
+    expect(outcome.state).toBe('resolved')
+  })
+
+  it('reports a channel a held directory does not advertise as unreachable', async () => {
+    // A held directory predates whatever the author advertised since, so a channel missing
+    // from it says nothing about whether they share it.
+    const { channel, item } = await aChannelWorthReposting(author)
+    await advertise([])
+    await makePortalResolver(reader.appKeyHex).resolve(
+      portal(channel.channelID, item),
+    )
+    unpublishFakeDirectory(SOURCE_DID)
+
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unreachable')
@@ -297,7 +335,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     unpublishFakeLocator(channelKeyFromBase64(channel.channelKey))
 
-    const outcome = await makePortalResolver(reader.client).resolve(
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unreachable')
@@ -311,17 +349,16 @@ describe('integration: resolving a portal', () => {
     const second = await publishTextPost(author, channel, 'and this one')
     const third = await publishTextPost(author, channel, 'and this')
 
-    const downloads = vi.spyOn(reader.client, 'downloadItem')
-    const resolver = makePortalResolver(reader.client)
+    vi.mocked(lookUpPerson).mockClear()
+    const resolver = makePortalResolver(reader.appKeyHex)
     const outcomes = await Promise.all([
       resolver.resolve(portal(channel.channelID, second)),
       resolver.resolve(portal(channel.channelID, third)),
     ])
 
     expect(outcomes.map((o) => o.state)).toEqual(['resolved', 'resolved'])
-    // The directory blob, once. The manifest doesn't come through the client at all —
-    // the locator round-trip is Rust — so this counts the read the resolver itself makes.
-    expect(downloads).toHaveBeenCalledTimes(1)
+    // The directory, once.
+    expect(lookUpPerson).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -342,6 +379,7 @@ describe('integration: resolving a portal into a channel the reader already hold
 
   beforeEach(() => {
     resetAllStores()
+    docStore.clear()
     app = createFakeApp()
     author = app.createAccount({ did: 'did:src', handle: 'src' })
     SOURCE_DID = author.didDht
@@ -363,7 +401,7 @@ describe('integration: resolving a portal into a channel the reader already hold
     unpublishFakeDirectory(SOURCE_DID)
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       subscribedTo(channel),
     ).resolve(portal(channel.channelID, item))
 
@@ -378,7 +416,7 @@ describe('integration: resolving a portal into a channel the reader already hold
     await advertise([])
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       subscribedTo(channel),
     ).resolve(portal(channel.channelID, item))
 
@@ -392,7 +430,7 @@ describe('integration: resolving a portal into a channel the reader already hold
     await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
     const outcome = await makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       subscribedTo(channel),
     ).resolve(portal(channel.channelID, item))
 
@@ -406,14 +444,14 @@ describe('integration: resolving a portal into a channel the reader already hold
     unpublishFakeDirectory(SOURCE_DID)
     unpublishFakeLocator(channelKeyFromBase64(channel.channelKey))
 
-    const downloads = vi.spyOn(reader.client, 'downloadItem')
-    const outcome = await makePortalResolver(reader.client, () => ({
+    vi.mocked(lookUpPerson).mockClear()
+    const outcome = await makePortalResolver(reader.appKeyHex, () => ({
       channelKey: channel.channelKey,
       manifest: inHand,
     })).resolve(portal(channel.channelID, item))
 
     expect(outcome.state).toBe('resolved')
-    expect(downloads).not.toHaveBeenCalled()
+    expect(lookUpPerson).not.toHaveBeenCalled()
   })
 
   it('falls to the author for a channel it holds nothing for', async () => {
@@ -421,9 +459,10 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
 
-    const outcome = await makePortalResolver(reader.client, () => null).resolve(
-      portal(channel.channelID, item),
-    )
+    const outcome = await makePortalResolver(
+      reader.appKeyHex,
+      () => null,
+    ).resolve(portal(channel.channelID, item))
 
     expect(outcome.state).toBe('unavailable')
   })
@@ -467,7 +506,7 @@ describe('integration: a portal brings the source’s counts with it', () => {
   function warming(held: HeldChannels = () => null) {
     const reads: Promise<void>[] = []
     const resolver = makePortalResolver(
-      reader.client,
+      reader.appKeyHex,
       held,
       (channelID, channelKey, author) => {
         reads.push(

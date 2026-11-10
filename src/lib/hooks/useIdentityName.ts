@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { readDirectory } from '../directories'
-import { visitPerson } from '../visit'
+import { lookUpPerson } from '../visit'
 
 // What a did:dht's identity-doc says about them, as anything rendering a person needs it.
 // A subset of the profile record rather than the record itself, so a caller can't come to
@@ -69,8 +69,8 @@ function resolve(
     const held = await fromIndex(appKeyHex, didDht).catch(() => undefined)
     if (held !== undefined) return held
     // Nothing held, so the Curator reads them — and records them, which makes the next
-    // session a doc read.
-    const visit = await visitPerson(appKeyHex, didDht)
+    // session a doc read. A name in a row is not somebody looking at them, so no visit.
+    const visit = await lookUpPerson(appKeyHex, didDht)
     if (visit.kind === 'unreachable') throw new Error(visit.reason)
     return visit.kind === 'read' && visit.record.profile
       ? displayable(visit.record.profile)
