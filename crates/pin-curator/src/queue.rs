@@ -472,7 +472,7 @@ pub(crate) async fn read_server<N: crate::net::Network>(
 ) -> ServerRead {
     let (visit, freshness) = read_person_reporting(ctx, did, now_iso).await;
     let (outcome, channels) = match visit {
-        Visit::Read { record } => (
+        Visit::Read { record, .. } => (
             Outcome::Read,
             read_channels(ctx, own_did, did, &record.channels, now_iso).await,
         ),

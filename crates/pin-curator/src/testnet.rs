@@ -5748,7 +5748,7 @@ mod visibility {
 
         world.publish("did:dht:there", "sia://there-dir", directory("there", &[]));
         let visit = crate::visit_person(&ctx, &me.did, "did:dht:there", at).await;
-        let crate::Visit::Read { record } = visit else {
+        let crate::Visit::Read { record, .. } = visit else {
             panic!("read: {visit:?}");
         };
         assert_eq!(record.profile.unwrap()["username"], "there");
@@ -5780,6 +5780,68 @@ mod visibility {
             crate::Visit::Unreachable { .. }
         ));
         assert!(me.held(&me.did).await.is_none(), "never recorded");
+    }
+
+    /// A LOOK-UP FALLS TO WHAT IS HELD WHEN THEIR PACKET IS GONE: an identity offline past its
+    /// packet's expiry, or one nobody can reach, answers with the record held for them,
+    /// marked held; one read now is fresh. Only a visit counts as looking at them.
+    #[tokio::test]
+    async fn a_look_up_falls_to_the_held_record_when_their_packet_is_gone() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let ctx = me.discover_ctx();
+        let at = "2026-11-10T00:00:00.000Z";
+        let them = "did:dht:asleep";
+        let fresh = crate::ladder::Freshness::Fresh;
+        let held = crate::ladder::Freshness::Held;
+
+        world.publish(them, "sia://asleep-dir", directory("asleep", &[]));
+        let crate::Visit::Read { freshness, .. } =
+            crate::look_up_person(&ctx, &me.did, them, at).await
+        else {
+            panic!("read");
+        };
+        assert_eq!(freshness, fresh);
+        assert!(
+            crate::sightings::person_sighting(&me.doc, &me.blobs, me.author_id, them)
+                .await
+                .is_none(),
+            "a look-up is not a look"
+        );
+
+        // Their packet aged off the DHT: absent, and the held record answers.
+        world.put_packet(them, Vec::new());
+        let visit = crate::look_up_person(&ctx, &me.did, them, at).await;
+        let crate::Visit::Read { record, freshness } = visit else {
+            panic!("held: {visit:?}");
+        };
+        assert_eq!(freshness, held);
+        assert_eq!(record.profile.unwrap()["username"], "asleep");
+
+        // Nobody answers: the same.
+        world.make_unreachable(them);
+        assert!(matches!(
+            crate::look_up_person(&ctx, &me.did, them, at).await,
+            crate::Visit::Read { freshness: f, .. } if f == held
+        ));
+
+        // A visit answers the same, and counts as looking at them.
+        assert!(matches!(
+            crate::visit_person(&ctx, &me.did, them, at).await,
+            crate::Visit::Read { freshness: f, .. } if f == held
+        ));
+        assert!(
+            crate::sightings::person_sighting(&me.doc, &me.blobs, me.author_id, them)
+                .await
+                .is_some()
+        );
+
+        // Nothing held: the miss as it was.
+        world.make_unreachable("did:dht:never");
+        assert!(matches!(
+            crate::look_up_person(&ctx, &me.did, "did:dht:never", at).await,
+            crate::Visit::Unreachable { .. }
+        ));
     }
 
     /// Somebody seated in an own channel is read as they are seated, beside the discovery

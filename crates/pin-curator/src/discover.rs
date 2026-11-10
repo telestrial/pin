@@ -751,8 +751,15 @@ pub fn directory_record(
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Visit {
-    /// Their directory, as recorded.
-    Read { record: DirectoryRecord },
+    /// Their directory: as just read and recorded when `freshness` is fresh, and as this
+    /// identity holds it when held — their pointer named nothing or nobody answered, which
+    /// is what an identity offline past its packet's expiry leaves (`crate::ladder`). A held
+    /// record may be shown and used for what it names; it never says anything is GONE,
+    /// since something published after it was read is not in it.
+    Read {
+        record: DirectoryRecord,
+        freshness: crate::ladder::Freshness,
+    },
     /// Somebody answered and they publish no directory.
     Absent,
     /// Nobody answered, or their directory would not download. Says nothing about them.
@@ -813,7 +820,13 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
         let fresh = with_reach(held, &resolved, now_iso);
         record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
         ask_about_unread(ctx, did, leads_of(&fresh), NAMED_BY_A_READ).await;
-        return (Visit::Read { record: fresh }, Freshness::Unchanged);
+        return (
+            Visit::Read {
+                record: fresh,
+                freshness: crate::ladder::Freshness::Fresh,
+            },
+            Freshness::Unchanged,
+        );
     }
     let blob = match download_directory_blob(&ctx.net, did, &url).await {
         Ok(blob) => blob,
@@ -841,17 +854,40 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
     } else {
         Freshness::New
     };
-    (Visit::Read { record: fresh }, freshness)
+    (
+        Visit::Read {
+            record: fresh,
+            freshness: crate::ladder::Freshness::Fresh,
+        },
+        freshness,
+    )
 }
 
-/// A screen landing on somebody: read them now, record what was read, and answer with it.
-///
-/// Read directly rather than through the resolution queue or a discovery pass, because the page
-/// waits on it. Through the crawl's network, so their own instances are asked first.
-///
-/// This identity is answered from nothing: local state holds it, and the crawl never
-/// records it.
+/// A screen landing on somebody: [`look_up_person`], and a sighting of them when it found
+/// them, since they were looked at.
 pub async fn visit_person<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    did: &str,
+    now_iso: &str,
+) -> Visit {
+    let visit = look_up_person(ctx, own_did, did, now_iso).await;
+    if let Visit::Read { .. } = visit {
+        crate::sightings::record_person(&ctx.doc, &ctx.blobs, ctx.author_id, did, now_iso).await;
+    }
+    visit
+}
+
+/// Read somebody for a screen that waits on it — a page, a name, a portal, a follow — and
+/// record what was read. Walks the ladder (`crate::ladder`): their own instances, then the
+/// DHT, and the record held for them when their pointer names nothing or nobody answers.
+/// Records no sighting, so a read that is not somebody looking at them (a feed's portals, a
+/// name in a row) is not counted as one.
+///
+/// Read directly rather than through the resolution queue or a discovery pass, because the
+/// screen waits on it. This identity is answered from nothing: local state holds it, and
+/// the crawl never records it.
+pub async fn look_up_person<N: crate::net::Network>(
     ctx: &DiscoverContext<N>,
     own_did: &str,
     did: &str,
@@ -864,12 +900,18 @@ pub async fn visit_person<N: crate::net::Network>(
     }
     let visit = read_person(ctx, did, now_iso).await;
     if let Visit::Read { .. } = visit {
-        crate::sightings::record_person(&ctx.doc, &ctx.blobs, ctx.author_id, did, now_iso).await;
-        // The page has what it waits on; the rest of their server — every channel, and
-        // everybody those name — is read by the queue, soon, since they were looked at.
+        // The screen has what it waits on; the rest of their server — every channel, and
+        // everybody those name — is read by the queue, soon.
         ctx.asks.resolve(did, crate::Priority::Seen);
+        return visit;
     }
-    visit
+    match read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did).await {
+        Some(record) => Visit::Read {
+            record,
+            freshness: crate::ladder::Freshness::Held,
+        },
+        None => visit,
+    }
 }
 
 /// Put everybody outstanding on the resolution queue: everyone known to exist and never
