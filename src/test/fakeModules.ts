@@ -210,13 +210,15 @@ export function fakeChannelLocatorNativeModule() {
     },
 
     resolveLocator: async (channelKey: Uint8Array, author: string) => {
+      await ensureWasm()
       const world = getCurrentWorld()
-      const records = world.pkarr.get(locatorKeyFor(channelKey))
-      const itemURL = records?.find((r) => r.name === '_c0')?.value
-      if (!itemURL) return null
+      const picked = pickManifestURL(channelKey)
       // As `pin_curator::resolve_channel` reports them, in its own words.
       const [readDeleted, readGone] = channel_read_errors()
-      if (itemURL === channel_deleted_pointer()) throw new Error(readDeleted)
+      if (picked.kind === 'absent') return null
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind === 'deleted') throw new Error(readDeleted)
+      const itemURL = picked.url
       const id = fakeObjectID(itemURL) ?? ''
       const bytes = world.objects.get(id)?.bytes
       // The pointer outliving its object: deleted with its bytes reclaimed, or a pointer
@@ -231,15 +233,17 @@ export function fakeChannelLocatorNativeModule() {
           undefined,
         ),
         blob,
+        held: picked.freshness === 'held',
       }
     },
 
     resolveProfile: async (channelKey: Uint8Array, author: string) => {
+      await ensureWasm()
       const world = getCurrentWorld()
-      const itemURL = world.pkarr
-        .get(locatorKeyFor(channelKey))
-        ?.find((r) => r.name === '_c0')?.value
-      if (!itemURL || itemURL === channel_deleted_pointer()) return null
+      const picked = pickManifestURL(channelKey)
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind !== 'url') return null
+      const itemURL = picked.url
       const bytes = world.objects.get(fakeObjectID(itemURL) ?? '')?.bytes
       if (!bytes) throw new Error(`Object not found: ${itemURL}`)
       return (
@@ -796,6 +800,37 @@ export function fakeVisitModule() {
 }
 
 /** A sighting the fake doc holds, as JSON. */
+type Picked =
+  | { kind: 'url'; url: string; freshness: 'fresh' | 'held' }
+  | { kind: 'deleted' }
+  | { kind: 'absent' }
+  | { kind: 'unknown' }
+
+/** A channel's manifest URL by Rust's order (`pin_curator::ladder::decide`): the pointer,
+ *  then the URL this identity holds for it — the pull mark's, else the sighting's, as
+ *  `ladder::held_manifest_url` reads them. */
+function pickManifestURL(channelKey: Uint8Array): Picked {
+  const key = locatorKeyFor(channelKey)
+  const answered = !fakeUnansweredKeys.has(key)
+  const named = answered
+    ? getCurrentWorld()
+        .pkarr.get(key)
+        ?.find((r) => r.name === '_c0')?.value
+    : undefined
+  const channelID = channel_id(channelKey)
+  const mark = fakeDocStore.get(`pull/${channelID}`)
+  const pulled = mark
+    ? (JSON.parse(new TextDecoder().decode(mark)) as { url?: string }).url
+    : undefined
+  const sighting = heldSighting(sighting_channel_rkey(channelID))
+  const held =
+    pulled ??
+    (sighting
+      ? (JSON.parse(sighting) as { manifestURL?: string }).manifestURL
+      : undefined)
+  return JSON.parse(ladder_decide(answered, named, held)) as Picked
+}
+
 function heldSighting(rkey: string): string | undefined {
   const held = fakeDocStore.get(`${sighting_collection()}/${rkey}`)
   return held ? new TextDecoder().decode(held) : undefined

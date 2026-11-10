@@ -29,7 +29,7 @@ import { useFeedStore } from '../stores/feed'
 import {
   commitChannelManifest,
   forgetOwnManifest,
-  resolveChannelViaLocator,
+  resolveChannelBytes,
 } from './channelLocator'
 import { markChannelDeleted } from './channelLocatorNative'
 import { deriveDidDht } from './pkarr'
@@ -120,11 +120,18 @@ async function loadCurrentManifest(channel: Channel): Promise<ChannelManifest> {
   if (cached) return cached
   // Signed by this identity, whose did the AppKey derives.
   const { did } = await deriveDidDht(Uint8Array.fromHex(appKey()))
-  const resolved = await resolveChannelViaLocator(channel.channelKey, did)
+  const resolved = await resolveChannelBytes(channel.channelKey, did)
   if (!resolved) {
     throw new Error(`Channel ${channel.channelID} not found (no locator)`)
   }
-  return resolved
+  // A held read may be a generation behind one of this identity's other devices, and a
+  // commit built on it would overwrite that one.
+  if (resolved.held) {
+    throw new Error(
+      `Channel ${channel.channelID}: its pointer could not be read, only an earlier copy`,
+    )
+  }
+  return resolved.manifest
 }
 
 // Reflect a freshly-committed manifest in the feed store without a re-read:

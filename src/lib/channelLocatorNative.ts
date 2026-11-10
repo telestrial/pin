@@ -56,8 +56,14 @@ export type PublishedLocator = {
 }
 
 /** A resolved channel: the manifest's JSON, plus the exact blob it was sealed in so a
- *  caller can cache that blob verbatim. */
-export type ResolvedLocator = { manifestJson: string; blob: string }
+ *  caller can cache that blob verbatim. `held` when it was read from a URL this identity
+ *  held because the pointer named nothing or nobody answered (`pin_curator::ladder`):
+ *  shown, never cached as current. Mirrors `pin_channel::Resolved`. */
+export type ResolvedLocator = {
+  manifestJson: string
+  blob: string
+  held: boolean
+}
 
 /** The session-bound half of the round-trip, per platform. */
 interface ChannelLocatorTransport {

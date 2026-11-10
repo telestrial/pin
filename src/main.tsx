@@ -640,7 +640,7 @@ if (import.meta.env.DEV || inTauri()) {
       try {
         const live = await locator.resolveLocator(k, sub.didDht ?? '')
         lines.push(
-          `  live:   ${live ? describe(live.manifestJson) : '(locator resolves to nothing)'}`,
+          `  live:   ${live ? `${describe(live.manifestJson)}${live.held ? ' (held: the pointer named nothing)' : ''}` : '(locator resolves to nothing)'}`,
         )
       } catch (e) {
         lines.push(`  live:   FAILED ${e}`)

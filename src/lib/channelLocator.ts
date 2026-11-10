@@ -63,12 +63,17 @@ export async function decodeChannelManifest(
 }
 
 /** Resolve a channel from its K, returning BOTH the parsed manifest and the raw
- *  ciphertext bytes (so a caller can cache the exact blob). Null when the locator
- *  isn't published / resolvable. */
-async function resolveChannelBytes(
+ *  ciphertext bytes (so a caller can cache the exact blob), and whether it was read from
+ *  a held URL rather than from what the pointer says now. Null when the locator isn't
+ *  published / resolvable and nothing is held for it. */
+export async function resolveChannelBytes(
   channelKeyB64: string,
   author: string,
-): Promise<{ manifest: ChannelManifest; ciphertext: Uint8Array } | null> {
+): Promise<{
+  manifest: ChannelManifest
+  ciphertext: Uint8Array
+  held: boolean
+} | null> {
   let resolved: Awaited<ReturnType<typeof resolveLocator>>
   try {
     resolved = await resolveLocator(channelKeyFromBase64(channelKeyB64), author)
@@ -88,6 +93,7 @@ async function resolveChannelBytes(
     // The blob as the doc cache stores it — byte-identical to what came off Sia, since
     // it is ASCII base64.
     ciphertext: new TextEncoder().encode(resolved.blob),
+    held: resolved.held,
   }
 }
 
@@ -290,7 +296,9 @@ export function makeCachingLocatorReader(
     if (!resolved) {
       throw new Error(`Channel ${channelID} not resolvable (no locator)`)
     }
-    if (!ownedChannelIDs.has(channelID)) {
+    // A held read is what this identity read before, not what the pointer says now, so it
+    // is not cached as though it were.
+    if (!ownedChannelIDs.has(channelID) && !resolved.held) {
       void cacheSubscribedManifest(appKeyHex, channelID, resolved.ciphertext)
     }
     // Counts and conversations travel with the channel they belong to: a read that had to

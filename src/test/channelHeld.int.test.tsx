@@ -37,6 +37,11 @@ import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import {
+  makeCachingLocatorReader,
+  resolveChannelProfile,
+  resolveChannelViaLocator,
+} from '../lib/channelLocator'
+import {
   didOfSync,
   fakeDocStore as docStore,
   expireChannelPointer,
@@ -45,6 +50,8 @@ import {
   unanswerChannelPointer,
 } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+
+const MY_APP_KEY = '44'.repeat(32)
 
 const THEIR_APP_KEY = '33'.repeat(32)
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
@@ -141,6 +148,35 @@ describe('integration: a channel whose author has gone offline', () => {
     expect(
       await screen.findByText('Couldn’t reach this channel right now.'),
     ).toBeInTheDocument()
+  })
+
+  it('reads a channel read before from the URL it was read from, for every reader of K', async () => {
+    await openOnce()
+    expireChannelPointer(channelKeyFromBase64(KEY))
+
+    // Profile cards, portals and invitations read through these.
+    expect((await resolveChannelViaLocator(KEY, THEM))?.name).toBe(
+      'Their channel',
+    )
+    expect((await resolveChannelProfile(KEY, THEM))?.name).toBe(
+      'Their channel',
+    )
+  })
+
+  it('does not cache a held read as the channel it is now', async () => {
+    await openOnce()
+    expireChannelPointer(channelKeyFromBase64(KEY))
+
+    const read = makeCachingLocatorReader(MY_APP_KEY, new Set())
+    expect((await read(THEM, CHANNEL, KEY, true)).name).toBe('Their channel')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(docStore.has(`sub/${CHANNEL}`)).toBe(false)
+  })
+
+  it('caches a fresh read', async () => {
+    const read = makeCachingLocatorReader(MY_APP_KEY, new Set())
+    await read(THEM, CHANNEL, KEY, true)
+    await vi.waitFor(() => expect(docStore.has(`sub/${CHANNEL}`)).toBe(true))
   })
 
   it('says a deleted channel was deleted, whatever was read before', async () => {
