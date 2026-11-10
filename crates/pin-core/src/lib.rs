@@ -1090,11 +1090,27 @@ pub async fn start_engagement_loop(
     Ok(())
 }
 
-/// A page landing on somebody: read them now through the crawl's network, record them, and
-/// answer with what was found — `{"kind":"read","record":…}`, `{"kind":"absent"}` or
-/// `{"kind":"unreachable","reason":…}`. Needs the engine, not the discovery loop.
+/// A page landing on somebody (`pin_curator::visit_person`): read them along the ladder,
+/// record them and the sighting, and answer with what was found — `{"kind":"read","record":
+/// …,"freshness":"fresh"|"held"}`, `{"kind":"absent"}` or `{"kind":"unreachable","reason":
+/// …}`. Needs the engine, not the discovery loop.
 #[wasm_bindgen]
 pub async fn visit_person(app_key_hex: String, did: String) -> Result<String, JsValue> {
+    read_person_command(app_key_hex, did, true).await
+}
+
+/// Read somebody for a screen that is not looking at them — a name, a portal, a follow
+/// (`pin_curator::look_up_person`): as `visit_person`, with no sighting.
+#[wasm_bindgen]
+pub async fn look_up_person(app_key_hex: String, did: String) -> Result<String, JsValue> {
+    read_person_command(app_key_hex, did, false).await
+}
+
+async fn read_person_command(
+    app_key_hex: String,
+    did: String,
+    looked_at: bool,
+) -> Result<String, JsValue> {
     let eng = engine()?;
     let app_key = decode_app_key(&app_key_hex)
         .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
@@ -1117,7 +1133,11 @@ pub async fn visit_person(app_key_hex: String, did: String) -> Result<String, Js
         asks: eng.asks.clone(),
     };
     let now: String = js_sys::Date::new_0().to_iso_string().into();
-    let visit = pin_curator::visit_person(&ctx, &own_did, &did, &now).await;
+    let visit = if looked_at {
+        pin_curator::visit_person(&ctx, &own_did, &did, &now).await
+    } else {
+        pin_curator::look_up_person(&ctx, &own_did, &did, &now).await
+    };
     serde_json::to_string(&visit).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 

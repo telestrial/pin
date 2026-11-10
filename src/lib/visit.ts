@@ -7,6 +7,7 @@
 // browser, from the native Curator over IPC on desktop.
 
 import {
+  look_up_person,
   visit_channel,
   visit_person,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -21,25 +22,48 @@ import { openDocs } from './docs'
 import { inTauri } from './openExternal'
 
 /** What reading somebody found. `absent` is somebody answering that they publish no
- *  directory; `unreachable` is nobody answering, which says nothing about them. */
+ *  directory; `unreachable` is nobody answering, which says nothing about them. A `held`
+ *  read is the record this identity holds for them, answered because their pointer named
+ *  nothing or nobody answered: it may be shown and used for what it names, and never says
+ *  anything is gone, since what was published after it was read is not in it. */
 export type Visit =
-  | { kind: 'read'; record: DirectoryRecord }
+  | { kind: 'read'; record: DirectoryRecord; freshness: Freshness }
   | { kind: 'absent' }
   | { kind: 'unreachable'; reason: string }
 
+/** A page landing on somebody (`pin_curator::visit_person`): read along the ladder,
+ *  recorded, and counted as looking at them. */
 export async function visitPerson(
   appKeyHex: string,
   did: string,
 ): Promise<Visit> {
+  return readPerson(appKeyHex, did, 'curator_visit_person', visit_person)
+}
+
+/** Read somebody for a screen that is not looking at them — a name, a portal, a follow
+ *  (`pin_curator::look_up_person`): as `visitPerson`, counted as no look. */
+export async function lookUpPerson(
+  appKeyHex: string,
+  did: string,
+): Promise<Visit> {
+  return readPerson(appKeyHex, did, 'curator_look_up_person', look_up_person)
+}
+
+async function readPerson(
+  appKeyHex: string,
+  did: string,
+  command: string,
+  inTab: (appKeyHex: string, did: string) => Promise<string>,
+): Promise<Visit> {
   if (inTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
     return JSON.parse(
-      await invoke<string>('curator_visit_person', { appKeyHex, did }),
+      await invoke<string>(command, { appKeyHex, did }),
     ) as Visit
   }
   await openDocs(appKeyHex)
   await ensureWasm()
-  return JSON.parse(await visit_person(appKeyHex, did)) as Visit
+  return JSON.parse(await inTab(appKeyHex, did)) as Visit
 }
 
 /** How current a read is (`pin_curator::Freshness`): `fresh` when the channel's pointer

@@ -597,6 +597,12 @@ export function list_all(): Promise<string>;
 export function list_records(collection: string): Promise<any>;
 
 /**
+ * Read somebody for a screen that is not looking at them — a name, a portal, a follow
+ * (`pin_curator::look_up_person`): as `visit_person`, with no sighting.
+ */
+export function look_up_person(app_key_hex: string, did: string): Promise<string>;
+
+/**
  * Circulate somebody else's post in this channel, as a reference to it.
  */
 export function manifest_add_repost(manifest_json: string, repost_json: string, now: string): string;
@@ -1222,9 +1228,10 @@ export function thread_rkey(channel_id: string, subject: string): string;
 export function visit_channel(app_key_hex: string, channel_key: Uint8Array, author: string): Promise<string>;
 
 /**
- * A page landing on somebody: read them now through the crawl's network, record them, and
- * answer with what was found — `{"kind":"read","record":…}`, `{"kind":"absent"}` or
- * `{"kind":"unreachable","reason":…}`. Needs the engine, not the discovery loop.
+ * A page landing on somebody (`pin_curator::visit_person`): read them along the ladder,
+ * record them and the sighting, and answer with what was found — `{"kind":"read","record":
+ * …,"freshness":"fresh"|"held"}`, `{"kind":"absent"}` or `{"kind":"unreachable","reason":
+ * …}`. Needs the engine, not the discovery loop.
  */
 export function visit_person(app_key_hex: string, did: string): Promise<string>;
 
@@ -1325,6 +1332,7 @@ export interface InitOutput {
     readonly ladder_decide: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly list_all: () => any;
     readonly list_records: (a: number, b: number) => any;
+    readonly look_up_person: (a: number, b: number, c: number, d: number) => any;
     readonly manifest_add_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_append_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_build_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

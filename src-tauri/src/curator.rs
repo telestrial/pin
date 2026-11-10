@@ -1791,9 +1791,7 @@ pub async fn curator_start_engagement(
 /// for is noticed, and how often the held network is queued to be read again.
 const DISCOVER_CADENCE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// A page landing on somebody: read them now through the crawl's network, record them, and
-/// answer with what was found, as JSON — the desktop half of pin-core's `visit_person`.
-/// Needs the engine, not the discovery loop.
+/// A page landing on somebody: the desktop half of pin-core's `visit_person`.
 #[tauri::command]
 pub async fn curator_visit_person(
     curator: tauri::State<'_, CuratorState>,
@@ -1801,20 +1799,46 @@ pub async fn curator_visit_person(
     app_key_hex: String,
     did: String,
 ) -> Result<String, String> {
-    let engine = current_engine(&curator)?;
+    read_person_command(&curator, &sia, app_key_hex, did, true).await
+}
+
+/// Read somebody for a screen that is not looking at them: the desktop half of pin-core's
+/// `look_up_person`.
+#[tauri::command]
+pub async fn curator_look_up_person(
+    curator: tauri::State<'_, CuratorState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
+    app_key_hex: String,
+    did: String,
+) -> Result<String, String> {
+    read_person_command(&curator, &sia, app_key_hex, did, false).await
+}
+
+async fn read_person_command(
+    curator: &CuratorState,
+    sia: &crate::sia::SiaState,
+    app_key_hex: String,
+    did: String,
+    looked_at: bool,
+) -> Result<String, String> {
+    let engine = current_engine(curator)?;
     let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
     let own_did = crate::identity::did_dht(&crate::identity::derive_identity(&app_key)?);
     let ctx = pin_curator::DiscoverContext {
         doc: engine.doc.clone(),
         blobs: (*engine.blobs).clone(),
         author_id: engine.author_id,
-        net: crawl_network(&curator, &engine, sia.session()),
+        net: crawl_network(curator, &engine, sia.session()),
         app_key,
         asks: engine.asks.clone(),
     };
     let now = now_iso();
     sia.run(move |_| async move {
-        let visit = pin_curator::visit_person(&ctx, &own_did, &did, &now).await;
+        let visit = if looked_at {
+            pin_curator::visit_person(&ctx, &own_did, &did, &now).await
+        } else {
+            pin_curator::look_up_person(&ctx, &own_did, &did, &now).await
+        };
         serde_json::to_string(&visit).map_err(|e| format!("encode: {e}"))
     })
     .await

@@ -84,6 +84,7 @@ export const join_request_collection: () => [number, number];
 export const ladder_decide: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const list_all: () => any;
 export const list_records: (a: number, b: number) => any;
+export const look_up_person: (a: number, b: number, c: number, d: number) => any;
 export const manifest_add_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_append_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_build_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

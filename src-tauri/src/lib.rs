@@ -181,6 +181,7 @@ pub fn run() {
             curator::curator_activity_page,
             curator::curator_mention_candidates,
             curator::curator_visit_person,
+            curator::curator_look_up_person,
             curator::curator_visit_channel,
             curator::curator_activity_mark_shown,
             curator::curator_moderation_read,
