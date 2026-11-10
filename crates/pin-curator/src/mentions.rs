@@ -471,6 +471,50 @@ pub(crate) async fn take_pointers<N: crate::net::Network>(
     }
 }
 
+/// What the author's directory says about the channel a pointer names.
+enum Advertised {
+    Key([u8; 32]),
+    /// Read now, and the channel is not in it.
+    NotAdvertised,
+    /// Not read now, and nothing held names it either.
+    Unknown,
+}
+
+/// K for the channel a pointer names, from its author's directory: read now, else the record
+/// held for them (`crate::ladder`). Only a directory read now says the channel is NOT
+/// advertised, since a held one predates anything published after it.
+async fn advertised_key<N: crate::net::Network>(
+    ctx: &EngagementContext<N>,
+    post: &SubjectRef,
+) -> Advertised {
+    let fresh = match crate::discover::resolve_directory(&ctx.net, &post.did_dht).await {
+        Ok(found) => crate::discover::download_directory_blob(&ctx.net, &post.did_dht, &found.url)
+            .await
+            .ok(),
+        Err(_) => None,
+    };
+    if let Some(directory) = fresh {
+        return directory
+            .get("channels")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+            .find(|c| c.get("channelID").and_then(|v| v.as_str()) == Some(&post.channel_id))
+            .and_then(|c| c.get("key").and_then(|v| v.as_str()))
+            .and_then(pin_crypto::channel_key_from_base64)
+            .map_or(Advertised::NotAdvertised, Advertised::Key);
+    }
+    crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &post.did_dht)
+        .await
+        .and_then(|held| {
+            held.channels
+                .into_iter()
+                .find(|c| c.channel_id == post.channel_id)
+        })
+        .and_then(|c| pin_crypto::channel_key_from_base64(&c.key))
+        .map_or(Advertised::Unknown, Advertised::Key)
+}
+
 /// Read the post a pointer names, and say whether it mentions `own_did`.
 async fn check<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
@@ -490,29 +534,11 @@ async fn check<N: crate::net::Network>(
         .and_then(|s| pin_crypto::channel_key_from_base64(&s.channel_key));
     let k = match held {
         Some(k) => k,
-        None => {
-            let Ok(found) = crate::discover::resolve_directory(&ctx.net, &post.did_dht).await
-            else {
-                return Checked::Unknown;
-            };
-            let Ok(directory) =
-                crate::discover::download_directory_blob(&ctx.net, &post.did_dht, &found.url).await
-            else {
-                return Checked::Unknown;
-            };
-            let advertised = directory
-                .get("channels")
-                .and_then(|c| c.as_array())
-                .into_iter()
-                .flatten()
-                .find(|c| c.get("channelID").and_then(|v| v.as_str()) == Some(&post.channel_id))
-                .and_then(|c| c.get("key").and_then(|v| v.as_str()))
-                .and_then(pin_crypto::channel_key_from_base64);
-            match advertised {
-                Some(k) => k,
-                None => return Checked::Unreadable,
-            }
-        }
+        None => match advertised_key(ctx, post).await {
+            Advertised::Key(k) => k,
+            Advertised::NotAdvertised => return Checked::Unreadable,
+            Advertised::Unknown => return Checked::Unknown,
+        },
     };
     if pin_crypto::channel_id(&k) != post.channel_id {
         return Checked::Unreadable;
@@ -521,13 +547,26 @@ async fn check<N: crate::net::Network>(
     let Ok(locator) = pin_channel::manifest_locator_key(&k) else {
         return Checked::Unreadable;
     };
-    // An empty answer is not "nothing published": a relay that refused or could not reach
-    // the DHT answers exactly the same, so it is read again rather than believed.
-    let Ok(records) = ctx.net.resolve(&locator).await else {
-        return Checked::Unknown;
-    };
-    let Some(url) = pin_channel::manifest_url_in(&records) else {
-        return Checked::Unknown;
+    // Along the ladder: the author's instances, the DHT, then a URL held for the channel. An
+    // empty or unanswered pointer with nothing held is read again rather than believed,
+    // since a relay that refused or could not reach the DHT answers exactly the same.
+    let held =
+        crate::ladder::held_manifest_url(&ctx.doc, &ctx.blobs, ctx.author_id, &post.channel_id)
+            .await;
+    let (url, freshness) = match crate::ladder::read_pointer(
+        &ctx.net,
+        &locator,
+        &post.did_dht,
+        false,
+        pin_channel::manifest_url_in,
+        held,
+    )
+    .await
+    {
+        crate::ladder::Pointer::Url { url, freshness, .. } => (url, freshness),
+        // The author deleted the channel, and the post with it.
+        crate::ladder::Pointer::Deleted => return Checked::DoesNot,
+        crate::ladder::Pointer::Nothing(_) => return Checked::Unknown,
     };
     let Ok(bytes) = ctx.net.download(&url).await else {
         return Checked::Unknown;
@@ -558,10 +597,12 @@ async fn check<N: crate::net::Network>(
     let names = mentions_in(&manifest, &post.channel_id, &post.did_dht, own_did)
         .iter()
         .any(|(_, p)| p.published_at.as_deref() == Some(at));
-    if names {
-        Checked::Names
-    } else {
-        Checked::DoesNot
+    match (names, freshness) {
+        (true, _) => Checked::Names,
+        (false, crate::ladder::Freshness::Fresh) => Checked::DoesNot,
+        // A held manifest predates anything published after it was read, so a post missing
+        // from it may simply be newer.
+        (false, crate::ladder::Freshness::Held) => Checked::Unknown,
     }
 }
 
@@ -873,5 +914,76 @@ mod tests {
         let recalled = pass("2026-10-02T00:00:03.000Z", false).await;
         assert_eq!(recalled.dismissed, 1, "the post no longer names him");
         assert_eq!(listed(&john).await.len(), 1);
+    }
+
+    /// A POINTER INTO A CHANNEL WHOSE AUTHOR HAS GONE QUIET IS READ FROM WHAT IS HELD, and a
+    /// held read only ever holds. The author's packet and the channel's pointer have both
+    /// aged off; john holds their directory and the manifest's URL from earlier reads. A post
+    /// naming him is held. One the held manifest does not carry, and one into a channel the
+    /// held directory does not advertise, wait rather than being dismissed, since either may
+    /// be newer than the read.
+    #[tokio::test]
+    async fn a_pointer_into_a_quiet_channel_is_read_from_what_is_held() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        john.follows(&[]).await;
+        let author = crate::own_did(&AUTHOR);
+        let channel = pin_crypto::channel_id(&K);
+        world.publish(
+            &author,
+            "sia://author-dir",
+            serde_json::json!({
+                "channels": [{
+                    "channelID": channel,
+                    "key": pin_crypto::channel_key_to_base64(&K),
+                    "name": "theirs",
+                }],
+            }),
+        );
+        john.hop_one(&author).await;
+        let naming = "2026-10-01T00:00:01.000Z";
+        let sealing = pin_channel::author_sealing(&AUTHOR, &K);
+        let blob = pin_channel::seal(
+            &sealing,
+            pin_channel::Kind::Manifest,
+            manifest(&[(naming, Some(&john.did))]).as_bytes(),
+        )
+        .expect("seal");
+        world.put_blob("sia://m1", blob.into_bytes());
+        crate::write_record(
+            &john.doc,
+            john.author_id,
+            pin_derive::PULL_COLLECTION,
+            &channel,
+            serde_json::to_vec(&serde_json::json!({"url": "sia://m1"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        world.put_packet(&author, Vec::new());
+        world.put_packet(&pin_channel::manifest_locator_key(&K).unwrap(), Vec::new());
+
+        let ctx = john.engagement_ctx();
+        let knock = |channel_id: &str, at: &str| {
+            let post = SubjectRef {
+                did_dht: author.clone(),
+                channel_id: channel_id.to_string(),
+                published_at: Some(at.to_string()),
+                attachment: None,
+            };
+            assert!(pin_rpc::HeyHandler::new(ctx.inbox.clone())
+                .accept_knock(&pin_rpc::hey_request(&super::pointer_knock(&post))));
+        };
+        knock(&channel, naming);
+        knock(&channel, "2026-10-01T00:00:09.000Z");
+        knock(&pin_crypto::channel_id(&OTHER), naming);
+        let taken = crate::take_knocks(&ctx, &john.did, "2026-10-02T00:00:00.000Z".into())
+            .await
+            .expect("knocks")
+            .mentions;
+        assert_eq!(
+            (taken.pointed, taken.held, taken.dismissed, taken.pending),
+            (3, 1, 0, 2),
+            "held the one the held manifest names; the post it does not carry and the channel              the held directory does not advertise both wait",
+        );
     }
 }
