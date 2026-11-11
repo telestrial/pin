@@ -358,6 +358,15 @@ async fn climb<N: Network>(
         .map_err(|e| Failure::Refused(format!("member-tree locator: {e}")))?;
     // Asked of the author's own instances first, as a member — a seat is what they serve the
     // pointer to — and the DHT otherwise.
+    //
+    // By the one route (`peer::read_owned`) and deliberately NOT down the rest of the ladder
+    // (`crate::ladder`): no held URL stands in when the pointer names nothing. What a member
+    // holds is the KEY the last climb reached, and an author who is away cannot rotate it, so
+    // an absent pointer reads as unpublished and that key stays current. A held tree URL
+    // would buy nothing, and could do harm: nothing refuses an epoch that goes backwards, so
+    // climbing a tree older than the last one read could put a superseded key back. The one
+    // case a held URL would help — a new member whose first climb comes after the author's
+    // pointer has expired — has nothing held anyway.
     let (records, _, _) = net
         .read_owned(&locator, &membership.author, true)
         .await
