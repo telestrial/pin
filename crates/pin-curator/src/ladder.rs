@@ -108,6 +108,13 @@ pub fn decide(pointer: Result<Option<String>, String>, held: Option<String>) -> 
         Ok(None) => Missed::Absent,
         Err(reason) => Missed::Unknown(reason),
     };
+    fall_back(missed, held)
+}
+
+/// The second rung alone: the pointer named nothing, for the reason `missed`, so a URL held
+/// for it stands in. For a caller that needs to see why the pointer missed before the held
+/// URL hides it (`crate::gone`).
+pub fn fall_back(missed: Missed, held: Option<String>) -> Pointer {
     match held.filter(|url| !url.is_empty() && url != pin_channel::DELETED_POINTER) {
         Some(url) => Pointer::Url {
             url,

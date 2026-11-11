@@ -80,6 +80,7 @@ mod due;
 mod engagement;
 pub mod followers;
 mod gesture;
+pub mod gone;
 mod identity;
 mod instance;
 mod keepalive;
