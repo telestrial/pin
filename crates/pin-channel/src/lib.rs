@@ -493,15 +493,6 @@ pub async fn republish_tallies_pointer(
     repoint(tallies_pointer(channel_key), item_url).await
 }
 
-/// Where a channel's tallies currently are, without fetching them.
-///
-/// Split from the fetch like the manifest's is, and for the same payoff: the URL is a
-/// content address, so a caller holding the one it last read can tell from this alone
-/// that nothing has moved.
-pub async fn resolve_tallies_url(channel_key: &[u8; 32]) -> Result<Option<String>, String> {
-    resolve_pointer(tallies_pointer(channel_key)).await
-}
-
 /// Download and open a channel's tallies at a URL already resolved for it.
 pub async fn fetch_tallies(
     sia: &pin_sia::Session,
@@ -643,25 +634,6 @@ pub async fn fetch_band(
     let ciphertext = sia.download_item(item_url).await?;
     let blob = String::from_utf8(ciphertext).map_err(|_| "band blob is not UTF-8")?;
     band::Band::open(channel_key, &blob, signer)
-}
-
-/// Read a channel's tallies from K alone.
-///
-/// `Ok(None)` means the network answered that nothing is published there, which is
-/// ordinary and common: a channel nobody has endorsed yet has no tallies object at all. A
-/// reader shows no counts, which is the same thing it shows for a count of zero. Nobody
-/// answering is an error.
-pub async fn resolve_tallies(
-    sia: &pin_sia::Session,
-    channel_key: &[u8; 32],
-    signer: Signer<'_>,
-) -> Result<Option<String>, String> {
-    let Some(item_url) = resolve_tallies_url(channel_key).await? else {
-        return Ok(None);
-    };
-    fetch_tallies(sia, channel_key, &item_url, signer)
-        .await
-        .map(Some)
 }
 
 /// Open a sealed blob with K, returning its JSON.

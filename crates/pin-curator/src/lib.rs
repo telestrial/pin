@@ -494,7 +494,7 @@ pub(crate) async fn clear_cached_tally(
 /// author's own fold — is never older than the floor it would be overwriting. So the
 /// hazard the manifest's second term guards against, a clobbered cache sitting stale,
 /// doesn't arise: whatever else writes here writes something at least as fresh.
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 struct TallyMark {
     url: String,
 }
@@ -542,14 +542,15 @@ async fn pull_tallies(
     author: &str,
     outcome: &mut PullOutcome,
 ) {
-    let Ok(Some(item_url)) = pin_channel::resolve_tallies_url(k).await else {
-        return;
+    let at = locate_tallies(&pull_holdings(ctx), ctx.readers.as_ref(), k, author).await;
+    let mark = match tally_pull_step(at, read_tally_mark(ctx, channel_id).await.as_ref()) {
+        TallyPullStep::Nothing => return,
+        TallyPullStep::Unchanged => {
+            outcome.tallies_skipped += 1;
+            return;
+        }
+        TallyPullStep::Read(mark) => mark,
     };
-    let mark = TallyMark { url: item_url };
-    if read_tally_mark(ctx, channel_id).await.as_ref() == Some(&mark) {
-        outcome.tallies_skipped += 1;
-        return;
-    }
 
     let Ok(json) =
         pin_channel::fetch_tallies(&ctx.sia, k, &mark.url, pin_channel::Signer::Author(author))
@@ -588,6 +589,38 @@ async fn pull_tallies(
     }
 
     write_tally_mark(ctx, channel_id, &mark).await;
+}
+
+/// What a pass does with a channel's tallies, given where the ladder found them.
+#[derive(Debug, PartialEq, Eq)]
+enum TallyPullStep {
+    /// Nothing published, nobody answered, or only a held URL answered.
+    Nothing,
+    /// The pointer names what this loop last read.
+    Unchanged,
+    /// The pointer names something new: read it.
+    Read(TallyMark),
+}
+
+/// Decide a pass's tallies step. A held answer reads nothing: it is what this loop or a
+/// visit read before, so it can only repeat what is cached or put an older read in as
+/// current, and the subjects it omits must not be cleared on its say.
+fn tally_pull_step(
+    at: Result<Option<TalliesAt>, String>,
+    mark: Option<&TallyMark>,
+) -> TallyPullStep {
+    let Ok(Some(at)) = at else {
+        return TallyPullStep::Nothing;
+    };
+    if at.held {
+        return TallyPullStep::Nothing;
+    }
+    let read = TallyMark { url: at.url };
+    if mark == Some(&read) {
+        TallyPullStep::Unchanged
+    } else {
+        TallyPullStep::Read(read)
+    }
 }
 
 /// The cached-tally rkeys belonging to one channel.
@@ -1962,6 +1995,47 @@ fn next_pull_wait(unpublished: bool, retries: usize, cadence: Duration) -> (Dura
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PASS READS TALLIES ONLY FROM A FRESH POINTER THAT MOVED: a held URL reads nothing,
+    /// an unchanged one skips, and nothing published or nobody answering does nothing.
+    #[test]
+    fn a_tally_pass_reads_only_a_fresh_pointer_that_moved() {
+        let at = |url: &str, held| {
+            Ok(Some(TalliesAt {
+                url: url.into(),
+                held,
+            }))
+        };
+        let mark = TallyMark { url: "old".into() };
+        assert_eq!(
+            tally_pull_step(at("old", false), Some(&mark)),
+            TallyPullStep::Unchanged
+        );
+        assert_eq!(
+            tally_pull_step(at("new", false), Some(&mark)),
+            TallyPullStep::Read(TallyMark { url: "new".into() })
+        );
+        assert_eq!(
+            tally_pull_step(at("new", false), None),
+            TallyPullStep::Read(TallyMark { url: "new".into() })
+        );
+        assert_eq!(
+            tally_pull_step(at("new", true), Some(&mark)),
+            TallyPullStep::Nothing
+        );
+        assert_eq!(
+            tally_pull_step(at("new", true), None),
+            TallyPullStep::Nothing
+        );
+        assert_eq!(
+            tally_pull_step(Ok(None), Some(&mark)),
+            TallyPullStep::Nothing
+        );
+        assert_eq!(
+            tally_pull_step(Err("nobody".into()), Some(&mark)),
+            TallyPullStep::Nothing
+        );
+    }
 
     fn settings(json: &str) -> SettingsView {
         serde_json::from_str(json).unwrap()
