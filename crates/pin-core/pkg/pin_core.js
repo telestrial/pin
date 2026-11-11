@@ -624,19 +624,21 @@ export function channel_resolve(channel_key, author, app_key_hex) {
 }
 
 /**
- * Where a channel's tallies currently are, without fetching them.
- *
- * Exposed apart from the fetch, unlike the manifest's composed `channel_resolve`,
- * because for tallies the split IS the point: the URL is a content address, so a caller
- * holding the one it last read learns from this alone that the counts haven't moved and
- * skips the download.
+ * Where a channel's conversations are (`pin_curator::locate_conversations`), as JSON
+ * `{"url":…,"held":…}`, or `undefined` when nothing is published and nothing is held.
  * @param {Uint8Array} channel_key
+ * @param {string} author
+ * @param {string | null} [app_key_hex]
  * @returns {Promise<string | undefined>}
  */
-export function channel_resolve_conversations_url(channel_key) {
+export function channel_resolve_conversations_url(channel_key, author, app_key_hex) {
     const ptr0 = passArray8ToWasm0(channel_key, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.channel_resolve_conversations_url(ptr0, len0);
+    const ptr1 = passStringToWasm0(author, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(app_key_hex) ? 0 : passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    const ret = wasm.channel_resolve_conversations_url(ptr0, len0, ptr1, len1, ptr2, len2);
     return ret;
 }
 

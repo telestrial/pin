@@ -6,9 +6,9 @@
 // per-platform mapping to keep in step.
 
 import type {
+  ObjectAt,
   PublishedLocator,
   ResolvedLocator,
-  TalliesAt,
 } from './channelLocatorNative'
 
 export async function makeTauriChannelLocator() {
@@ -68,9 +68,15 @@ export async function makeTauriChannelLocator() {
         channelKey: Array.from(channelKey),
       }),
 
-    resolveConversationsUrl: async (channelKey: Uint8Array) =>
-      (await invoke<string | null>('channel_resolve_conversations_url', {
+    resolveConversationsUrl: async (
+      channelKey: Uint8Array,
+      author: string,
+      appKeyHex: string | undefined,
+    ) =>
+      (await invoke<ObjectAt | null>('channel_resolve_conversations_url', {
         channelKey: [...channelKey],
+        author,
+        appKeyHex,
       })) ?? null,
     fetchConversations: (
       channelKey: Uint8Array,
@@ -89,7 +95,7 @@ export async function makeTauriChannelLocator() {
       author: string,
       appKeyHex: string | undefined,
     ) =>
-      (await invoke<TalliesAt | null>('channel_resolve_tallies_url', {
+      (await invoke<ObjectAt | null>('channel_resolve_tallies_url', {
         channelKey: Array.from(channelKey),
         author,
         appKeyHex,

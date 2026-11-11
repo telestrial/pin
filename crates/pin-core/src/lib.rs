@@ -2085,19 +2085,27 @@ pub fn channel_open(
     String::from_utf8(opened.payload).map_err(|_| JsValue::from_str("payload is not UTF-8"))
 }
 
-/// Where a channel's tallies currently are, without fetching them.
-///
-/// Exposed apart from the fetch, unlike the manifest's composed `channel_resolve`,
-/// because for tallies the split IS the point: the URL is a content address, so a caller
-/// holding the one it last read learns from this alone that the counts haven't moved and
-/// skips the download.
+/// Where a channel's conversations are (`pin_curator::locate_conversations`), as JSON
+/// `{"url":…,"held":…}`, or `undefined` when nothing is published and nothing is held.
 #[wasm_bindgen]
 pub async fn channel_resolve_conversations_url(
     channel_key: &[u8],
+    author: String,
+    app_key_hex: Option<String>,
 ) -> Result<Option<String>, JsValue> {
-    pin_channel::resolve_conversations_url(&key32(channel_key)?)
+    let key = key32(channel_key)?;
+    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
+    let eng = engine().ok();
+    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
+    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
+    let readers = eng.as_ref().map(|e| &e.readers);
+    pin_curator::locate_conversations(&holdings, readers, &key, &author)
         .await
-        .map_err(je)
+        .map_err(je)?
+        .map(|at| {
+            serde_json::to_string(&at).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
+        })
+        .transpose()
 }
 
 /// Download and open a channel's conversations at a URL already resolved for it.

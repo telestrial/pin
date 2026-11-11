@@ -36,6 +36,7 @@ vi.mock('../lib/visit', async () =>
 import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
+import { warmChannelConversations } from '../lib/channelConversations'
 import {
   makeCachingLocatorReader,
   resolveChannelProfile,
@@ -47,8 +48,10 @@ import {
   didOfSync,
   fakeDocStore as docStore,
   expireChannelPointer,
+  expireFakeConversations,
   expireFakeTallies,
   fakeChannelLocatorNativeModule,
+  publishFakeConversations,
   publishFakeTallies,
   publishInWorld,
   unanswerChannelPointer,
@@ -210,6 +213,49 @@ describe('integration: a channel whose author has gone offline', () => {
 
     publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
     await warmChannelTallies(me.appKeyHex, CHANNEL, KEY, THEM)
+    expect(cached()).toHaveLength(1)
+  })
+
+  it('shows the comments read last when the conversations pointer has expired', async () => {
+    const words = {
+      'subject-1': {
+        comments: [],
+        updatedAt: '2026-09-01T00:00:00Z',
+        withheld: [],
+      },
+    }
+    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
+    const first = await visitChannel(me.appKeyHex, KEY, THEM)
+    expect(first.kind === 'read' && first.conversations).toEqual(words)
+
+    expireFakeConversations(channelKeyFromBase64(KEY))
+    const held = await visitChannel(me.appKeyHex, KEY, THEM)
+    expect(held.kind === 'read' && held.conversations).toEqual(words)
+  })
+
+  it('does not cache comments read from a held conversations URL', async () => {
+    const words = {
+      'subject-1': {
+        comments: [],
+        updatedAt: '2026-09-01T00:00:00Z',
+        withheld: [],
+      },
+    }
+    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
+    await visitChannel(me.appKeyHex, KEY, THEM)
+    const cached = () =>
+      [...docStore.keys()].filter((k) => k.startsWith('thread/'))
+    const warm = () =>
+      warmChannelConversations(me.appKeyHex, CHANNEL, KEY, THEM, {
+        conversations: true,
+      })
+
+    expireFakeConversations(channelKeyFromBase64(KEY))
+    await warm()
+    expect(cached()).toEqual([])
+
+    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
+    await warm()
     expect(cached()).toHaveLength(1)
   })
 

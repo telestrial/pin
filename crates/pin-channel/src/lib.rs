@@ -476,11 +476,6 @@ pub async fn republish_conversations_pointer(
     repoint(conversations_pointer(channel_key), item_url).await
 }
 
-/// Where a channel's conversations currently are, without fetching them.
-pub async fn resolve_conversations_url(channel_key: &[u8; 32]) -> Result<Option<String>, String> {
-    resolve_pointer(conversations_pointer(channel_key)).await
-}
-
 /// Re-sign a channel's CURRENT tallies pointer to refresh its TTL.
 ///
 /// Takes the URL rather than resolving it first, for the same reason

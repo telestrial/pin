@@ -197,14 +197,10 @@ export function channel_republish_pointer(channel_key: Uint8Array, item_url: str
 export function channel_resolve(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
 
 /**
- * Where a channel's tallies currently are, without fetching them.
- *
- * Exposed apart from the fetch, unlike the manifest's composed `channel_resolve`,
- * because for tallies the split IS the point: the URL is a content address, so a caller
- * holding the one it last read learns from this alone that the counts haven't moved and
- * skips the download.
+ * Where a channel's conversations are (`pin_curator::locate_conversations`), as JSON
+ * `{"url":…,"held":…}`, or `undefined` when nothing is published and nothing is held.
  */
-export function channel_resolve_conversations_url(channel_key: Uint8Array): Promise<string | undefined>;
+export function channel_resolve_conversations_url(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
 
 /**
  * What a channel's page shows to somebody holding only K: its profile JSON, or `undefined`
@@ -1278,7 +1274,7 @@ export interface InitOutput {
     readonly channel_read_errors: () => [number, number];
     readonly channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-    readonly channel_resolve_conversations_url: (a: number, b: number) => any;
+    readonly channel_resolve_conversations_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_resolve_profile: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];

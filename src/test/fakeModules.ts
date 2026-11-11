@@ -152,12 +152,12 @@ export function publishInWorld(
 const talliesKeyFor = (channelKey: Uint8Array) =>
   `eng-${fakePublicKey(channelKey)}`
 
-export function fakeChannelLocatorNativeModule() {
-  // And conversations under a third key, for the same reason: a shared one would let a test
-  // pass over an arrangement where publishing the words overwrote the pointer to the counts.
-  const conversationsKeyFor = (channelKey: Uint8Array) =>
-    `cnv-${fakePublicKey(channelKey)}`
+// And conversations under a third key, for the same reason: a shared one would let a test
+// pass over an arrangement where publishing the words overwrote the pointer to the counts.
+const conversationsKeyFor = (channelKey: Uint8Array) =>
+  `cnv-${fakePublicKey(channelKey)}`
 
+export function fakeChannelLocatorNativeModule() {
   return {
     // The commit's network half over the fake world, and its doc half by the Rust rule
     // (`publish_state_after`) applied to the fake doc: the publish state, the blob under
@@ -354,10 +354,12 @@ export function fakeChannelLocatorNativeModule() {
       )
     },
 
-    resolveConversationsUrl: async (channelKey: Uint8Array) =>
-      getCurrentWorld()
-        .pkarr.get(conversationsKeyFor(channelKey))
-        ?.find((r) => r.name === '_v0')?.value ?? null,
+    resolveConversationsUrl: async (channelKey: Uint8Array) => {
+      const picked = pickConversationsURL(channelKey)
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind !== 'url') return null
+      return { url: picked.url, held: picked.freshness === 'held' }
+    },
 
     fetchConversations: async (
       channelKey: Uint8Array,
@@ -437,6 +439,12 @@ export function publishFakeConversations(
  *
  *  `followers`, when given, is a private channel's: the count goes in the head and the
  *  tallies are sealed for members only. */
+/** Take a channel's conversations pointer off the DHT, leaving the object: what an author
+ *  offline past the pointer's expiry leaves. */
+export function expireFakeConversations(channelKey: Uint8Array): void {
+  getCurrentWorld().pkarr.delete(conversationsKeyFor(channelKey))
+}
+
 /** Take a channel's tallies pointer off the DHT, leaving the object: what an author offline
  *  past the pointer's expiry leaves. */
 export function expireFakeTallies(channelKey: Uint8Array): void {
@@ -781,15 +789,8 @@ export function fakeVisitModule() {
       let conversationsJson: string | undefined
       let conversationsURL: string | undefined
       try {
-        const conversationsPick = JSON.parse(
-          ladder_decide(
-            true,
-            (await locator.resolveConversationsUrl(channelKey)) ?? undefined,
-            held?.conversationsURL,
-          ),
-        ) as { kind: string; url?: string }
-        conversationsURL =
-          conversationsPick.kind === 'url' ? conversationsPick.url : undefined
+        conversationsURL = (await locator.resolveConversationsUrl(channelKey))
+          ?.url
         conversationsJson = conversationsURL
           ? await locator.fetchConversations(
               channelKey,
@@ -895,6 +896,23 @@ function pickTalliesURL(channelKey: Uint8Array): Picked {
     (sighting
       ? (JSON.parse(sighting) as { talliesURL?: string }).talliesURL
       : undefined)
+  return JSON.parse(ladder_decide(answered, named, held)) as Picked
+}
+
+/** A channel's conversations URL by the same order (`pin_curator::locate_conversations`):
+ *  the pointer, then the sighting's. */
+function pickConversationsURL(channelKey: Uint8Array): Picked {
+  const key = conversationsKeyFor(channelKey)
+  const answered = !fakeUnansweredKeys.has(key)
+  const named = answered
+    ? getCurrentWorld()
+        .pkarr.get(key)
+        ?.find((r) => r.name === '_v0')?.value
+    : undefined
+  const sighting = heldSighting(sighting_channel_rkey(channel_id(channelKey)))
+  const held = sighting
+    ? (JSON.parse(sighting) as { conversationsURL?: string }).conversationsURL
+    : undefined
   return JSON.parse(ladder_decide(answered, named, held)) as Picked
 }
 

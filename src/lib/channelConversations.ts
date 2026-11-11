@@ -164,8 +164,11 @@ export async function warmChannelConversations(
   if (!manifest.conversations) return
   try {
     const k = channelKeyFromBase64(channelKeyB64)
-    const itemURL = await resolveConversationsUrl(k)
-    if (!itemURL) return
+    // A held URL warms nothing: what it names is what was read before, and caching it would
+    // put an older read in as current.
+    const at = await resolveConversationsUrl(k, author)
+    if (!at || at.held) return
+    const itemURL = at.url
 
     const map = JSON.parse(
       await fetchConversations(k, author, itemURL),

@@ -65,10 +65,10 @@ export type ResolvedLocator = {
   held: boolean
 }
 
-/** Where a channel's tallies are. `held` when read from a URL this identity held because
- *  the pointer named nothing or nobody answered: shown, never cached as current. Mirrors
- *  `pin_curator::TalliesAt`. */
-export type TalliesAt = {
+/** Where one of a channel's objects (its tallies, its conversations) is. `held` when read
+ *  from a URL this identity held because the pointer named nothing or nobody answered:
+ *  shown, never cached as current. Mirrors `pin_curator::ObjectAt`. */
+export type ObjectAt = {
   url: string
   held: boolean
 }
@@ -98,7 +98,7 @@ interface ChannelLocatorTransport {
     channelKey: Uint8Array,
     author: string,
     appKeyHex: string | undefined,
-  ): Promise<TalliesAt | null>
+  ): Promise<ObjectAt | null>
   fetchTallies(
     channelKey: Uint8Array,
     author: string,
@@ -116,7 +116,11 @@ interface ChannelLocatorTransport {
     appKeyHex: string | undefined,
     viewer: string | undefined,
   ): Promise<string | null>
-  resolveConversationsUrl(channelKey: Uint8Array): Promise<string | null>
+  resolveConversationsUrl(
+    channelKey: Uint8Array,
+    author: string,
+    appKeyHex: string | undefined,
+  ): Promise<ObjectAt | null>
   fetchConversations(
     channelKey: Uint8Array,
     author: string,
@@ -181,7 +185,7 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
         author,
         appKeyHex,
       )
-      return json === undefined ? null : (JSON.parse(json) as TalliesAt)
+      return json === undefined ? null : (JSON.parse(json) as ObjectAt)
     },
     fetchTallies: async (channelKey, author, itemURL, appKeyHex) => {
       await ensureWasm()
@@ -205,9 +209,14 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
         null
       )
     },
-    resolveConversationsUrl: async (channelKey) => {
+    resolveConversationsUrl: async (channelKey, author, appKeyHex) => {
       await ensureWasm()
-      return (await channel_resolve_conversations_url(channelKey)) ?? null
+      const json = await channel_resolve_conversations_url(
+        channelKey,
+        author,
+        appKeyHex,
+      )
+      return json === undefined ? null : (JSON.parse(json) as ObjectAt)
     },
     fetchConversations: async (channelKey, author, itemURL, appKeyHex) => {
       await ensureWasm()
@@ -283,7 +292,7 @@ export async function republishPointer(
 export async function resolveTalliesUrl(
   channelKey: Uint8Array,
   author: string,
-): Promise<TalliesAt | null> {
+): Promise<ObjectAt | null> {
   return (await transport()).resolveTalliesUrl(
     channelKey,
     author,
@@ -333,11 +342,18 @@ export async function auditFollowers(
   )
 }
 
-/** Where a channel's conversations currently are, without fetching them. */
+/** Where a channel's conversations are, read along the ladder
+ *  (`pin_curator::locate_conversations`), or null when none are published and none are held
+ *  — a channel nobody has commented on. */
 export async function resolveConversationsUrl(
   channelKey: Uint8Array,
-): Promise<string | null> {
-  return (await transport()).resolveConversationsUrl(channelKey)
+  author: string,
+): Promise<ObjectAt | null> {
+  return (await transport()).resolveConversationsUrl(
+    channelKey,
+    author,
+    await appKeyHex(),
+  )
 }
 
 /** Download and open a channel's conversations at a URL already resolved for it, returning

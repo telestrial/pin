@@ -606,7 +606,7 @@ enum TallyPullStep {
 /// visit read before, so it can only repeat what is cached or put an older read in as
 /// current, and the subjects it omits must not be cleared on its say.
 fn tally_pull_step(
-    at: Result<Option<TalliesAt>, String>,
+    at: Result<Option<ObjectAt>, String>,
     mark: Option<&TallyMark>,
 ) -> TallyPullStep {
     let Ok(Some(at)) = at else {
@@ -1175,10 +1175,10 @@ async fn read_channel_pointer(
     .await
 }
 
-/// Where a channel's tallies are, read along the ladder (`ladder`).
+/// Where one of a channel's objects is, read along the ladder (`ladder`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TalliesAt {
+pub struct ObjectAt {
     pub url: String,
     /// Read from a URL this identity held, because the pointer named nothing or nobody
     /// answered: shown, never cached as current.
@@ -1194,26 +1194,68 @@ pub async fn locate_tallies(
     readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
-) -> Result<Option<TalliesAt>, String> {
-    let channel_id = pin_crypto::channel_id(channel_key);
+) -> Result<Option<ObjectAt>, String> {
     let held = match holdings.doc {
         Some((doc, blobs, author_id)) => {
+            let channel_id = pin_crypto::channel_id(channel_key);
             ladder::held_tallies_url(doc, blobs, author_id, &channel_id).await
         }
         None => None,
     };
     let key = pin_channel::tallies_locator_key(channel_key)?;
-    let read = read_channel_pointer(
+    locate(
         holdings,
         readers,
         channel_key,
         author,
         &key,
         pin_channel::tallies_url_in,
+        held,
     )
-    .await;
+    .await
+}
+
+/// Where a channel's conversations are, by the same order as its tallies. `Ok(None)` when
+/// nothing is published and nothing is held: a channel nobody has commented on.
+pub async fn locate_conversations(
+    holdings: &Holdings<'_>,
+    readers: Option<&peer::ReadEndpoints>,
+    channel_key: &[u8; 32],
+    author: &str,
+) -> Result<Option<ObjectAt>, String> {
+    let held = match holdings.doc {
+        Some((doc, blobs, author_id)) => {
+            let channel_id = pin_crypto::channel_id(channel_key);
+            ladder::held_conversations_url(doc, blobs, author_id, &channel_id).await
+        }
+        None => None,
+    };
+    let key = pin_channel::conversations_locator_key(channel_key)?;
+    locate(
+        holdings,
+        readers,
+        channel_key,
+        author,
+        &key,
+        pin_channel::conversations_url_in,
+        held,
+    )
+    .await
+}
+
+/// The ladder for one of a channel's objects, given the URL this identity holds for it.
+async fn locate(
+    holdings: &Holdings<'_>,
+    readers: Option<&peer::ReadEndpoints>,
+    channel_key: &[u8; 32],
+    author: &str,
+    key: &str,
+    url_in: fn(&[pin_pkarr::TxtRecord]) -> Option<String>,
+    held: Option<String>,
+) -> Result<Option<ObjectAt>, String> {
+    let read = read_channel_pointer(holdings, readers, channel_key, author, key, url_in).await;
     match ladder::after_peer_read(read, held).0 {
-        ladder::Pointer::Url { url, freshness, .. } => Ok(Some(TalliesAt {
+        ladder::Pointer::Url { url, freshness, .. } => Ok(Some(ObjectAt {
             url,
             held: freshness == ladder::Freshness::Held,
         })),
@@ -2001,7 +2043,7 @@ mod tests {
     #[test]
     fn a_tally_pass_reads_only_a_fresh_pointer_that_moved() {
         let at = |url: &str, held| {
-            Ok(Some(TalliesAt {
+            Ok(Some(ObjectAt {
                 url: url.into(),
                 held,
             }))
