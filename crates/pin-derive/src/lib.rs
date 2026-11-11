@@ -420,6 +420,12 @@ pub const MENTION_SCAN_COLLECTION: &str = "mention-scan";
 /// that will not resolve cannot be told from one that does not exist.
 pub const MENTION_PENDING_COLLECTION: &str = "mention-pending";
 
+/// The collection holding pointers the check found gone (`pin_curator::gone`) or never
+/// readable from here, keyed like `MENTION_PENDING_COLLECTION` and holding the post's
+/// coordinates, why, and when. Kept rather than deleted: every reading of "gone" has false
+/// positives, and the sender never knocks again, so this is what is left to look again from.
+pub const MENTION_DORMANT_COLLECTION: &str = "mention-dormant";
+
 /// The marks recording which mentions in this identity's own posts have been knocked through
 /// to the person mentioned, keyed `mention_rkey(channel, post subject, mentioned did)` and
 /// holding the post's coordinates — which outlive the post, and are what the knock telling
@@ -1264,6 +1270,7 @@ mod tests {
                     add(RECEIPT_COLLECTION, receipt_rkey(MENTION_COLLECTION, &held));
                     add(MENTION_COLLECTION, held);
                     add(MENTION_PENDING_COLLECTION, mention_rkey(ch, h, author));
+                    add(MENTION_DORMANT_COLLECTION, mention_rkey(ch, h, author));
                     add(MENTION_DELIVER_COLLECTION, mention_rkey(ch, h, author));
                 }
             }

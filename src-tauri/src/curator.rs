@@ -1625,6 +1625,7 @@ pub async fn curator_start_engagement(
         inbox,
         instance_id: engine.node_id.clone(),
         fold_lock: Default::default(),
+        pointer_checks: Default::default(),
         floor_lock: Default::default(),
         asks: engine.asks.clone(),
     };

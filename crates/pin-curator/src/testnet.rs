@@ -264,7 +264,7 @@ impl crate::net::Network for FakeNetwork {
             .unwrap()
             .get(url)
             .cloned()
-            .ok_or_else(|| format!("{url}: object not found"))
+            .ok_or_else(|| format!("{}: {url}", pin_sia::OBJECT_NOT_HELD))
     }
 }
 
@@ -563,6 +563,7 @@ impl Identity {
             inbox: pin_rpc::new_inbox(),
             instance_id: TEST_INSTANCE.to_string(),
             fold_lock: Default::default(),
+            pointer_checks: Default::default(),
             floor_lock: Default::default(),
             asks: Default::default(),
         }

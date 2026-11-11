@@ -1032,6 +1032,7 @@ pub async fn start_engagement_loop(
         inbox: eng.hey_inbox.clone(),
         instance_id: eng.endpoint.id().to_string(),
         fold_lock: Default::default(),
+        pointer_checks: Default::default(),
         floor_lock: Default::default(),
         asks: eng.asks.clone(),
     };

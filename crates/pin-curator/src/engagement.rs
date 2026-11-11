@@ -92,6 +92,9 @@ pub struct EngagementContext<N: crate::net::Network> {
     /// one at once: two uploads of one floor would each record its object and leave the
     /// other's behind.
     pub floor_lock: FoldLock,
+    /// When each pending mention pointer is next read, so one that will not settle is asked
+    /// about less and less. Memory only: a restart reads them all once more.
+    pub pointer_checks: crate::mentions::PointerChecks,
     /// What a command asks of this loop: a pass now, which never crawls.
     pub asks: crate::Asks,
 }
