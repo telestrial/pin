@@ -74,21 +74,35 @@ pub(crate) async fn read_pointer<N: Network>(
     url_in: fn(&[TxtRecord]) -> Option<String>,
     held: Option<String>,
 ) -> Pointer {
-    match net.read_owned(key, owner, named).await {
-        Ok((records, served)) => match decide(Ok(url_in(&records)), held) {
+    settle(net.read_owned(key, owner, named).await, url_in, held).0
+}
+
+/// The order over a pointer as read (`crate::peer::read_owned`, which every read takes) and
+/// the URL held for it, with where the answer came from when anything answered. The one
+/// place a read becomes a [`Pointer`].
+pub(crate) fn settle(
+    read: Result<crate::peer::Read, String>,
+    url_in: fn(&[TxtRecord]) -> Option<String>,
+    held: Option<String>,
+) -> (Pointer, Option<crate::peer::Source>) {
+    match read {
+        Ok((records, served, from)) => match decide(Ok(url_in(&records)), held) {
             // The served object goes with a fresh answer only: it is the pointer's.
             Pointer::Url {
                 url,
                 freshness: Freshness::Fresh,
                 ..
-            } => Pointer::Url {
-                url,
-                served,
-                freshness: Freshness::Fresh,
-            },
-            other => other,
+            } => (
+                Pointer::Url {
+                    url,
+                    served,
+                    freshness: Freshness::Fresh,
+                },
+                Some(from),
+            ),
+            other => (other, Some(from)),
         },
-        Err(reason) => decide(Err(reason), held),
+        Err(reason) => (decide(Err(reason), held), None),
     }
 }
 
@@ -122,30 +136,6 @@ pub fn fall_back(missed: Missed, held: Option<String>) -> Pointer {
             freshness: Freshness::Held,
         },
         None => Pointer::Nothing(missed),
-    }
-}
-
-/// The order over a pointer read through [`crate::peer::read_pointer`] — the path a page's
-/// read takes, which races the owner's instances against the DHT — and the URL held for it.
-/// Answers with where the pointer was read from, when anything answered.
-pub(crate) fn after_peer_read(
-    read: Result<crate::peer::PointerRead, String>,
-    held: Option<String>,
-) -> (Pointer, Option<crate::peer::Source>) {
-    match read {
-        Ok((Some((url, served)), from)) => match decide(Ok(Some(url)), None) {
-            Pointer::Url { url, freshness, .. } => (
-                Pointer::Url {
-                    url,
-                    served,
-                    freshness,
-                },
-                Some(from),
-            ),
-            other => (other, Some(from)),
-        },
-        Ok((None, from)) => (decide(Ok(None), held), Some(from)),
-        Err(reason) => (decide(Err(reason), held), None),
     }
 }
 
@@ -285,16 +275,21 @@ mod tests {
         ));
     }
 
-    /// A PAGE'S READ WALKS THE SAME ORDER: a fresh answer keeps the object a peer served,
-    /// an empty or unanswered one falls to the held URL with no object, and a deleted one
-    /// ends the read.
+    /// EVERY READ SETTLES BY ONE RULE: a fresh answer keeps the object a peer served and
+    /// says where it came from, an empty or unanswered one falls to the held URL with no
+    /// object, and a deleted one ends the read.
     #[test]
-    fn a_peer_read_walks_the_same_order() {
+    fn a_read_settles_by_one_rule() {
         use crate::peer::Source;
+        let url_in = pin_channel::manifest_url_in;
+        let read = |url: &str, served: Option<Vec<u8>>, from| {
+            Ok((pin_channel::manifest_records(url), served, from))
+        };
         let served = Some(b"blob".to_vec());
         assert_eq!(
-            after_peer_read(
-                Ok((Some(("sia://new".into(), served.clone())), Source::Peer)),
+            settle(
+                read("sia://new", served.clone(), Source::Peer),
+                url_in,
                 Some("sia://old".into())
             ),
             (
@@ -307,23 +302,25 @@ mod tests {
             )
         );
         assert_eq!(
-            after_peer_read(Ok((None, Source::NoPeers)), Some("sia://old".into())),
+            settle(
+                Ok((vec![], Some(b"blob".to_vec()), Source::NoPeers)),
+                url_in,
+                Some("sia://old".into())
+            ),
             (held_url("sia://old"), Some(Source::NoPeers))
         );
         assert_eq!(
-            after_peer_read(Err("nobody".into()), Some("sia://old".into())),
+            settle(Err("nobody".into()), url_in, Some("sia://old".into())),
             (held_url("sia://old"), None)
         );
         assert_eq!(
-            after_peer_read(Ok((None, Source::NoPeers)), None),
+            settle(Ok((vec![], None, Source::NoPeers)), url_in, None),
             (Pointer::Nothing(Missed::Absent), Some(Source::NoPeers))
         );
         assert_eq!(
-            after_peer_read(
-                Ok((
-                    Some((pin_channel::DELETED_POINTER.into(), None)),
-                    Source::NoPeers
-                )),
+            settle(
+                read(pin_channel::DELETED_POINTER, None, Source::NoPeers),
+                url_in,
                 Some("sia://old".into())
             ),
             (Pointer::Deleted, Some(Source::NoPeers))

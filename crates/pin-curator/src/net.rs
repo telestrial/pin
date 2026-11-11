@@ -57,9 +57,10 @@ pub trait Network {
         false
     }
 
-    /// A pointer `owner` publishes under `key`, and the object it names when one of the
-    /// owner's own instances served it beside the packet. `named` asks as this identity
-    /// rather than under the unpublished key, for what is served only to a member.
+    /// A pointer `owner` publishes under `key`, the object it names when one of the owner's
+    /// own instances served it beside the packet, and where the answer came from. `named`
+    /// asks as this identity rather than under the unpublished key, for what is served only
+    /// to a member.
     ///
     /// The DHT alone unless an implementation knows where the owner can be dialed.
     fn read_owned(
@@ -67,9 +68,13 @@ pub trait Network {
         key: &str,
         owner: &str,
         named: bool,
-    ) -> impl std::future::Future<Output = Result<(Vec<TxtRecord>, Option<Vec<u8>>), String>> {
+    ) -> impl std::future::Future<Output = Result<crate::peer::Read, String>> {
         let _ = (owner, named);
-        async move { self.resolve(key).await.map(|records| (records, None)) }
+        async move {
+            self.resolve(key)
+                .await
+                .map(|records| (records, None, crate::peer::Source::NoPeers))
+        }
     }
 }
 
@@ -222,23 +227,21 @@ impl Network for LiveNetwork {
         key: &str,
         owner: &str,
         named: bool,
-    ) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String> {
+    ) -> Result<crate::peer::Read, String> {
         let Some(route) = &self.peers else {
-            return pin_pkarr::lookup_records(key).await.map(|r| (r, None));
+            return crate::peer::read_owned(None, None, key, owner).await;
         };
-        let addrs = crate::peer::addrs_of(&route.doc, &route.blobs, route.author_id, owner).await;
         let endpoint = if named {
             &route.readers.named
         } else {
             &route.readers.anyone
         };
-        let (records, object, from) =
-            crate::peer::read_packet(Some(endpoint), &addrs, key, pin_pkarr::lookup_records(key))
-                .await?;
-        if from == crate::peer::Source::Peer {
+        let doc = Some((&route.doc, &route.blobs, route.author_id));
+        let read = crate::peer::read_owned(Some(endpoint), doc, key, owner).await?;
+        if read.2 == crate::peer::Source::Peer {
             self.note_answered(owner);
         }
-        Ok((records, object))
+        Ok(read)
     }
 
     async fn ask_named(&self, owner: &str, dids: &[String]) -> usize {

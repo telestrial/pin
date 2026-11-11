@@ -248,13 +248,15 @@ impl crate::net::Network for FakeNetwork {
         key: &str,
         owner: &str,
         named: bool,
-    ) -> Result<(Vec<TxtRecord>, Option<Vec<u8>>), String> {
+    ) -> Result<crate::peer::Read, String> {
         self.world
             .owned_reads
             .lock()
             .unwrap()
             .push((key.to_string(), owner.to_string(), named));
-        self.resolve(key).await.map(|records| (records, None))
+        self.resolve(key)
+            .await
+            .map(|records| (records, None, crate::peer::Source::NoPeers))
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {

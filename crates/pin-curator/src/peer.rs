@@ -95,7 +95,7 @@ pub(crate) async fn ask(endpoint: &Endpoint, at: &[EndpointAddr], key: &str) -> 
 
 /// Where a read's answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     /// A peer's answer.
     Peer,
     /// The DHT's, after a peer refused or could not be reached inside the head start.
@@ -118,7 +118,7 @@ impl std::fmt::Display for Source {
 }
 
 /// A packet as read: its records, the object a peer served beside it, and where it came from.
-pub(crate) type Read = (Vec<TxtRecord>, Option<Vec<u8>>, Source);
+pub type Read = (Vec<TxtRecord>, Option<Vec<u8>>, Source);
 
 /// Read a packet: from the key's owner's instances when one answers, from the DHT otherwise.
 ///
@@ -194,24 +194,27 @@ where
     }
 }
 
-/// A pointer as read: the URL it names and the object a peer served beside it — `None` when
-/// it names no URL, which is what an absent pointer reads as, whoever answered — and where
-/// the answer came from.
-pub(crate) type PointerRead = (Option<(String, Option<Vec<u8>>)>, Source);
-
-/// Read a pointer's URL the way [`read_packet`] reads its packet.
-pub(crate) async fn read_pointer<D>(
+/// Read a pointer `owner` publishes under `key`: their own instances, dialed from
+/// `endpoint` at the addresses the crawl holds for them in `doc`, raced against the DHT
+/// (see [`read_packet`]). The DHT alone with no endpoint or no doc to find them in.
+///
+/// The one route every pointer read takes — the crawl's network and a page's read alike —
+/// so which instances are asked, and from which endpoint, is decided once.
+pub(crate) async fn read_owned(
     endpoint: Option<&Endpoint>,
-    addrs: &[EndpointAddr],
+    doc: Option<(
+        &iroh_docs::api::Doc,
+        &iroh_blobs::api::Store,
+        iroh_docs::AuthorId,
+    )>,
     key: &str,
-    url_in: fn(&[TxtRecord]) -> Option<String>,
-    dht: D,
-) -> Result<PointerRead, String>
-where
-    D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
-{
-    let (records, object, from) = read_packet(endpoint, addrs, key, dht).await?;
-    Ok((url_in(&records).map(|url| (url, object)), from))
+    owner: &str,
+) -> Result<Read, String> {
+    let addrs = match (endpoint, doc) {
+        (Some(_), Some((doc, blobs, author_id))) => addrs_of(doc, blobs, author_id, owner).await,
+        _ => Vec::new(),
+    };
+    read_packet(endpoint, &addrs, key, pin_pkarr::lookup_records(key)).await
 }
 
 enum Either<P, D> {
@@ -585,6 +588,22 @@ mod tests {
         })
         .unwrap();
         (pin_pkarr::public_key_from_seed(&seed).unwrap(), reply)
+    }
+
+    /// The race as a pointer read: the URL `url_in` finds in what answered, with the object
+    /// a peer served beside it, and where the answer came from.
+    async fn read_pointer<D>(
+        endpoint: Option<&Endpoint>,
+        addrs: &[EndpointAddr],
+        key: &str,
+        url_in: fn(&[TxtRecord]) -> Option<String>,
+        dht: D,
+    ) -> Result<(Option<(String, Option<Vec<u8>>)>, Source), String>
+    where
+        D: std::future::Future<Output = Result<Vec<TxtRecord>, String>>,
+    {
+        let (records, object, from) = read_packet(endpoint, addrs, key, dht).await?;
+        Ok((url_in(&records).map(|url| (url, object)), from))
     }
 
     /// The DHT as a read sees it: a manifest pointer to `answer` (none for an absence), and

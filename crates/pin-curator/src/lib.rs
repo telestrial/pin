@@ -1120,7 +1120,7 @@ async fn manifest_pointer(
         None => None,
     };
     let read = read_manifest_pointer(holdings, readers, channel_key, author).await;
-    let (pointer, from) = ladder::after_peer_read(read, held);
+    let (pointer, from) = ladder::settle(read, pin_channel::manifest_url_in, held);
     log_read(channel_key, what, &pointer, from);
     pointer
 }
@@ -1130,28 +1130,20 @@ async fn read_manifest_pointer(
     readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
-) -> Result<peer::PointerRead, String> {
+) -> Result<peer::Read, String> {
     let key = pin_channel::manifest_locator_key(channel_key)?;
-    read_channel_pointer(
-        holdings,
-        readers,
-        channel_key,
-        author,
-        &key,
-        pin_channel::manifest_url_in,
-    )
-    .await
+    read_channel_pointer(holdings, readers, channel_key, author, &key).await
 }
 
-/// Read one of a channel's pointers, `key`, racing the author's instances against the DHT.
+/// Read one of a channel's pointers, `key`, by the one route (`peer::read_owned`): the
+/// author's instances, as this identity when it is the author or a member, against the DHT.
 async fn read_channel_pointer(
     holdings: &Holdings<'_>,
     readers: Option<&peer::ReadEndpoints>,
     channel_key: &[u8; 32],
     author: &str,
     key: &str,
-    url_in: fn(&[pin_pkarr::TxtRecord]) -> Option<String>,
-) -> Result<peer::PointerRead, String> {
+) -> Result<peer::Read, String> {
     let endpoint = match readers {
         Some(r) => Some(
             r.for_channel(holdings, &pin_crypto::channel_id(channel_key), author)
@@ -1159,20 +1151,7 @@ async fn read_channel_pointer(
         ),
         None => None,
     };
-    let addrs = match (endpoint, holdings.doc) {
-        (Some(_), Some((doc, blobs, author_id))) => {
-            peer::addrs_of(doc, blobs, author_id, author).await
-        }
-        _ => Vec::new(),
-    };
-    peer::read_pointer(
-        endpoint,
-        &addrs,
-        key,
-        url_in,
-        pin_pkarr::lookup_records(key),
-    )
-    .await
+    peer::read_owned(endpoint, holdings.doc, key, author).await
 }
 
 /// Where one of a channel's objects is, read along the ladder (`ladder`).
@@ -1253,8 +1232,8 @@ async fn locate(
     url_in: fn(&[pin_pkarr::TxtRecord]) -> Option<String>,
     held: Option<String>,
 ) -> Result<Option<ObjectAt>, String> {
-    let read = read_channel_pointer(holdings, readers, channel_key, author, key, url_in).await;
-    match ladder::after_peer_read(read, held).0 {
+    let read = read_channel_pointer(holdings, readers, channel_key, author, key).await;
+    match ladder::settle(read, url_in, held).0 {
         ladder::Pointer::Url { url, freshness, .. } => Ok(Some(ObjectAt {
             url,
             held: freshness == ladder::Freshness::Held,
@@ -1757,20 +1736,21 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         // have counts that have, so neither half's skip may stand in for the other's.
         pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
 
-        let pointer =
+        // Nothing held: a held URL would read as unchanged and keep the cache as current.
+        let read =
             read_manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
-        let (item_url, served) = match pointer {
-            Ok((Some(found), from)) => {
-                if from == peer::Source::Peer {
+        let (item_url, served) = match ladder::settle(read, pin_channel::manifest_url_in, None) {
+            (ladder::Pointer::Url { url, served, .. }, from) => {
+                if from == Some(peer::Source::Peer) {
                     outcome.from_peer += 1;
                 }
-                found
+                (url, served)
             }
-            Ok((None, _)) => {
+            (ladder::Pointer::Deleted | ladder::Pointer::Nothing(ladder::Missed::Absent), _) => {
                 outcome.unresolved += 1;
                 continue;
             }
-            Err(_) => {
+            (ladder::Pointer::Nothing(ladder::Missed::Unknown(_)), _) => {
                 outcome.failed += 1;
                 continue;
             }

@@ -358,7 +358,7 @@ async fn climb<N: Network>(
         .map_err(|e| Failure::Refused(format!("member-tree locator: {e}")))?;
     // Asked of the author's own instances first, as a member — a seat is what they serve the
     // pointer to — and the DHT otherwise.
-    let (records, _) = net
+    let (records, _, _) = net
         .read_owned(&locator, &membership.author, true)
         .await
         .map_err(|e| Failure::Unreachable(format!("resolve member-tree pointer: {e}")))?;
