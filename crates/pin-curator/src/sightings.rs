@@ -796,11 +796,19 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
     let Ok(key) = pin_channel::manifest_locator_key(channel_key) else {
         return ChannelRead::Not;
     };
-    let Ok((records, served)) = ctx.net.read_owned(&key, author, member).await else {
-        return ChannelRead::Not;
-    };
-    let Some(url) = pin_channel::manifest_url_in(&records) else {
-        return ChannelRead::Not;
+    // Through the ladder with nothing held: a held URL would read as unchanged.
+    let (url, served) = match crate::ladder::read_pointer(
+        &ctx.net,
+        &key,
+        author,
+        member,
+        pin_channel::manifest_url_in,
+        None,
+    )
+    .await
+    {
+        Pointer::Url { url, served, .. } => (url, served),
+        Pointer::Deleted | Pointer::Nothing(_) => return ChannelRead::Not,
     };
     // Unchanged when the manifest is the one last read and so are the conversations. A
     // manifest that last read with no conversations says the same now, since the first
@@ -1413,6 +1421,40 @@ mod tests {
         let again = read_down(&john, &ctx, "2026-10-24T11:00:00.000Z").await;
         assert_eq!(again.channels, [super::ChannelRead::Unchanged]);
         assert_eq!(written_at(&john, &OPEN).await, first);
+    }
+
+    /// THE QUEUE READS FRESH ONLY. Once the pointer names nothing, the URL the sighting holds
+    /// is not read in its place: it would read as unchanged, and the queue would stop
+    /// looking. Neither the old manifest nor a deleted marker counts as a read.
+    #[tokio::test]
+    async fn the_queue_reads_nothing_from_a_held_url() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, None)]);
+        read_down(&john, &ctx, "2026-10-24T10:00:00.000Z").await;
+        let first = written_at(&john, &OPEN).await;
+
+        let manifest_key = pin_channel::manifest_locator_key(&OPEN).unwrap();
+        world.put_packet(&manifest_key, vec![]);
+        let expired = read_down(&john, &ctx, "2026-10-24T11:00:00.000Z").await;
+        assert_eq!(expired.channels, [super::ChannelRead::Not]);
+        assert_eq!(written_at(&john, &OPEN).await, first);
+
+        world.put_packet(
+            &manifest_key,
+            pin_channel::manifest_records(pin_channel::DELETED_POINTER),
+        );
+        let deleted = read_down(&john, &ctx, "2026-10-24T12:00:00.000Z").await;
+        assert_eq!(deleted.channels, [super::ChannelRead::Not]);
     }
 
     /// A VIEW IS THE SCREEN'S AND ONLY THE SCREEN'S. A visit after the queue's read sets the
