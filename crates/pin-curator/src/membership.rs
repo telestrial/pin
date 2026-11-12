@@ -145,6 +145,12 @@ pub(crate) async fn take_invitations(
         if held.is_some_and(|h| h.seat_id == invitation.seat_id) {
             continue;
         }
+        // The key it carries, kept where a climb keeps one, so the channel opens now rather
+        // than once a member tree is published and climbed. A key already held at that epoch
+        // is left as it is.
+        let carried = pin_crypto::b64_decode(&invitation.content_key)
+            .and_then(|b| <[u8; 32]>::try_from(b).ok());
+        let epoch = invitation.epoch;
         let membership = Membership {
             channel_key: invitation.channel_key,
             author: invitation.author,
@@ -154,6 +160,9 @@ pub(crate) async fn take_invitations(
         };
         if join(doc, author_id, &channel_id, &membership).await.is_ok() {
             taken += 1;
+            if let Some(key) = carried {
+                hold_key(doc, blobs, author_id, &channel_id, epoch, &key).await;
+            }
         }
     }
     // A membership is a key one climb away, and can make a private follow, which the
@@ -163,6 +172,30 @@ pub(crate) async fn take_invitations(
         asks.publish_directory();
     }
     taken
+}
+
+/// Keep a content key for one epoch of a channel, unless one is already held at it.
+async fn hold_key(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    channel_id: &str,
+    epoch: u32,
+    key: &[u8; 32],
+) {
+    let rkey = content_key_rkey(channel_id, epoch);
+    if matches!(
+        read_record(doc, blobs, author_id, CONTENT_KEY_COLLECTION, &rkey).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&HeldKey {
+        key: pin_crypto::b64_encode(key),
+    }) else {
+        return;
+    };
+    let _ = write_record(doc, author_id, CONTENT_KEY_COLLECTION, &rkey, bytes).await;
 }
 
 /// Every channel this identity is a member of. A record that will not read is left out:
@@ -597,6 +630,20 @@ mod tests {
             .await;
         }
 
+        /// Seat a member and forget the key the invitation carried, so their key comes from
+        /// the tree alone — the route a rotation takes, which is what a climb test is about.
+        async fn seat_without_key(&self, member: &Identity) {
+            self.seat(member).await;
+            for rkey in crate::list_rkeys(&member.doc, member.author_id, CONTENT_KEY_COLLECTION)
+                .await
+                .unwrap()
+            {
+                crate::delete_record(&member.doc, member.author_id, CONTENT_KEY_COLLECTION, &rkey)
+                    .await
+                    .unwrap();
+            }
+        }
+
         async fn unseat(&self, member: &Identity) {
             let a = &self.author;
             remove(
@@ -735,12 +782,77 @@ mod tests {
             .unwrap()
     }
 
+    /// AN INVITATION ALONE OPENS THE CHANNEL: the member holds the current content key the
+    /// moment the box is taken, with no member tree published yet. The tree is what later
+    /// rotations travel by; joining does not wait on a Sia upload.
+    #[tokio::test]
+    async fn an_invitation_carries_the_current_content_key() {
+        let world = World::new();
+        let channel = Channel::new(&world).await;
+        let bob = Identity::new(&world, 2).await;
+        channel.seat(&bob).await;
+        assert_eq!(
+            keys(&bob, &channel).await,
+            BTreeMap::from([(0, channel.c(0))])
+        );
+        // So a members-only manifest opens now, with no tree published and no climb.
+        let a = &channel.author;
+        let members_only = pin_channel::seal(
+            &pin_channel::Sealing {
+                publish_read_key: false,
+                ..pin_channel::author_sealing(&a.app_key, &channel.key)
+            },
+            pin_channel::Kind::Manifest,
+            b"{\"items\":[]}",
+        )
+        .unwrap();
+        let (json, _) = crate::open_channel_object(
+            &crate::Holdings {
+                doc: Some((&bob.doc, &bob.blobs, bob.author_id)),
+                app_key: Some(&bob.app_key),
+            },
+            &channel.key,
+            &members_only,
+            pin_channel::Kind::Manifest,
+            &a.did,
+        )
+        .await
+        .expect("opens with the key the invitation carried");
+        assert_eq!(json, "{\"items\":[]}");
+        // And the tree, once published, is at the epoch already held.
+        channel.publish().await;
+        assert_eq!(
+            pass(&bob).await,
+            ClimbOutcome {
+                unchanged: 1,
+                ..Default::default()
+            }
+        );
+    }
+
+    /// A MEMBER SEATED AFTER A REMOVAL IS HANDED THAT EPOCH'S KEY, the one the channel is
+    /// sealed under now, and none from before it.
+    #[tokio::test]
+    async fn an_invitation_after_a_removal_carries_that_epochs_key() {
+        let world = World::new();
+        let channel = Channel::new(&world).await;
+        let carol = Identity::new(&world, 3).await;
+        let dave = Identity::new(&world, 4).await;
+        channel.seat(&carol).await;
+        channel.unseat(&carol).await;
+        channel.seat(&dave).await;
+        assert_eq!(
+            keys(&dave, &channel).await,
+            BTreeMap::from([(1, channel.c(1))])
+        );
+    }
+
     #[tokio::test]
     async fn a_member_climbs_to_the_content_key_once() {
         let world = World::new();
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         channel.publish().await;
 
         assert_eq!(
@@ -802,8 +914,8 @@ mod tests {
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
         let carol = Identity::new(&world, 3).await;
-        channel.seat(&bob).await;
-        channel.seat(&carol).await;
+        channel.seat_without_key(&bob).await;
+        channel.seat_without_key(&carol).await;
         channel.publish().await;
         let locator = pin_channel::members_locator_key(&channel.key).unwrap();
         let old = bob.net.resolve(&locator).await.unwrap();
@@ -842,7 +954,7 @@ mod tests {
         let world = World::new();
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         channel.publish().await;
 
         let mallory = Identity::new(&world, 9).await;
@@ -879,7 +991,7 @@ mod tests {
         let world = World::new();
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         channel.publish().await;
 
         let locator = pin_channel::members_locator_key(&channel.key).unwrap();
@@ -919,8 +1031,8 @@ mod tests {
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
         let carol = Identity::new(&world, 3).await;
-        channel.seat(&bob).await;
-        channel.seat(&carol).await;
+        channel.seat_without_key(&bob).await;
+        channel.seat_without_key(&carol).await;
         channel.publish().await;
 
         let manifest_at = |epoch: u32| {
@@ -1070,7 +1182,7 @@ mod tests {
         let world = World::new();
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         channel.publish().await;
 
         let a = &channel.author;
@@ -1220,7 +1332,7 @@ mod tests {
         // Out, carol's leaf freed, back in: a new seating at a new leaf.
         channel.unseat(&bob).await;
         channel.unseat(&carol).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         let second = membership_of(&bob, &channel).await.unwrap();
         assert_ne!(second.seat_id, first.seat_id);
         assert_eq!(second.leaf, 0);
@@ -1318,7 +1430,7 @@ mod tests {
         let world = World::new();
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         // A packet with no tree in it: published nothing. (The fake answers a key it holds
         // no packet for as an error, which is the unreachable case below.)
         let locator = pin_channel::members_locator_key(&channel.key).unwrap();
