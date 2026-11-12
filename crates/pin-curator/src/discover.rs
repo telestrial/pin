@@ -541,24 +541,46 @@ pub(crate) async fn read_directory(
 ///
 /// Errors are swallowed by design. This is called from loops whose actual job is something
 /// else, and a second consumer of their read must never be able to fail it.
+///
+/// A channel the held record listed and this one does not is one its author no longer
+/// advertises, and its sighting is judged so (`crate::sightings::judge_unadvertised`). Here,
+/// in the one writer, so whichever read brings the newer directory is the one that sees the
+/// channel go.
 pub(crate) async fn record_directory(
     doc: &Doc,
     blobs: &Store,
     author_id: AuthorId,
+    app_key: &[u8; 32],
     did: &str,
     fresh: DirectoryRecord,
 ) {
-    if let Some(held) = read_directory(doc, blobs, author_id, did).await {
+    let held = read_directory(doc, blobs, author_id, did).await;
+    if let Some(held) = &held {
         // Unless this read is the first to bring their packet, which is written once.
         let gains_packet = held.packet.is_none() && fresh.packet.is_some();
-        if same_substance(&held, &fresh) && !gains_packet {
+        if same_substance(held, &fresh) && !gains_packet {
             return;
         }
     }
     let Ok(bytes) = serde_json::to_vec(&fresh) else {
         return;
     };
-    let _ = crate::write_record(doc, author_id, pin_derive::DIRECTORY_COLLECTION, did, bytes).await;
+    if crate::write_record(doc, author_id, pin_derive::DIRECTORY_COLLECTION, did, bytes)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let dropped: Vec<String> = held
+        .iter()
+        .flat_map(|h| &h.channels)
+        .filter(|c| !fresh.channels.iter().any(|f| f.channel_id == c.channel_id))
+        .map(|c| c.channel_id.clone())
+        .collect();
+    if !dropped.is_empty() {
+        let now = crate::iso_secs(&fresh.seen_at).unwrap_or(0);
+        crate::sightings::judge_unadvertised(doc, blobs, author_id, app_key, &dropped, now).await;
+    }
 }
 
 /// Queue the people in `named` this identity has never read — never itself, nor `owner` —
@@ -850,7 +872,15 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
             packet: signed_packet(&ctx.net, did),
         };
         let fresh = with_reach(held, &resolved, now_iso);
-        record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
+        record_directory(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            did,
+            fresh.clone(),
+        )
+        .await;
         ask_about_unread(ctx, did, leads_of(&fresh), NAMED_BY_A_READ).await;
         return (
             Visit::Read {
@@ -879,7 +909,15 @@ pub(crate) async fn read_person_reporting<N: crate::net::Network>(
         &ctx.asks,
     )
     .await;
-    record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did, fresh.clone()).await;
+    record_directory(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        did,
+        fresh.clone(),
+    )
+    .await;
     ask_about_unread(ctx, did, leads_of(&fresh), NAMED_BY_A_READ).await;
     let freshness = if held.is_some() {
         Freshness::Moved

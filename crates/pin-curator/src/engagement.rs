@@ -1460,8 +1460,15 @@ pub async fn engagement_once<N: crate::net::Network>(
             {
                 let fresh = crate::discover::with_reach(&held, &resolved, &now_iso);
                 queue_leads(ctx, &fresh, &graph).await;
-                crate::discover::record_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &did, fresh)
-                    .await;
+                crate::discover::record_directory(
+                    &ctx.doc,
+                    &ctx.blobs,
+                    ctx.author_id,
+                    &ctx.app_key,
+                    &did,
+                    fresh,
+                )
+                .await;
             }
             outcome.skipped += 1;
             all.push((did, records));
@@ -1485,6 +1492,7 @@ pub async fn engagement_once<N: crate::net::Network>(
                     &ctx.doc,
                     &ctx.blobs,
                     ctx.author_id,
+                    &ctx.app_key,
                     &did,
                     record,
                 )

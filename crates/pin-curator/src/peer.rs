@@ -871,6 +871,7 @@ mod packet_tests {
                 &bob.doc,
                 &bob.blobs,
                 bob.author_id,
+                &bob.app_key,
                 did,
                 record_with(packet),
             )
@@ -933,8 +934,15 @@ mod packet_tests {
             node_id: read_node.clone(),
             relay: Some("https://relay.example.org/".into()),
         }];
-        crate::discover::record_directory(&john.doc, &john.blobs, john.author_id, &carol, read)
-            .await;
+        crate::discover::record_directory(
+            &john.doc,
+            &john.blobs,
+            john.author_id,
+            &john.app_key,
+            &carol,
+            read,
+        )
+        .await;
         let at = addrs_of(&john.doc, &john.blobs, john.author_id, &carol).await;
         assert_eq!(
             at.iter().map(|a| a.id.to_string()).collect::<Vec<_>>(),
@@ -965,6 +973,7 @@ mod packet_tests {
             &bob.doc,
             &bob.blobs,
             bob.author_id,
+            &bob.app_key,
             &carol,
             record_with(packet_at(&carol_seed, &carol_node)),
         )

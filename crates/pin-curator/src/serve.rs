@@ -938,6 +938,7 @@ mod packet_tests {
                 &bob.doc,
                 &bob.blobs,
                 bob.author_id,
+                &bob.app_key,
                 did,
                 crate::DirectoryRecord {
                     endorses: Vec::new(),

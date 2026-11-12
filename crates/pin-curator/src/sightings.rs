@@ -837,6 +837,57 @@ pub fn sighting_missed(
     (&moved != held).then_some(moved)
 }
 
+/// Judge the sightings of channels their author's directory, read now, no longer lists
+/// (`crate::gone`). A channel whose key this identity also holds from a watch or a membership
+/// is not stopped by that, so it is left as it is. Settings that will not read decide nothing.
+pub(crate) async fn judge_unadvertised(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    channel_ids: &[String],
+    now: i64,
+) {
+    let Ok(settings) = crate::read_settings(doc, blobs, author_id, app_key).await else {
+        return;
+    };
+    for channel_id in channel_ids {
+        let rkey = pin_derive::sighting_channel_rkey(channel_id);
+        let Some(held) = read_sighting::<ChannelSighting>(doc, blobs, author_id, &rkey).await
+        else {
+            continue;
+        };
+        let watched = settings
+            .subscriptions
+            .iter()
+            .any(|s| &s.channel_id == channel_id);
+        let member = matches!(
+            crate::read_record(
+                doc,
+                blobs,
+                author_id,
+                pin_derive::MEMBERSHIP_COLLECTION,
+                channel_id,
+            )
+            .await,
+            Ok(Some(_))
+        );
+        let verdict = crate::gone::judge(
+            crate::gone::Seen {
+                pointer: crate::gone::PointerSeen::Unknown,
+                directory: crate::gone::DirectorySeen::Omits,
+                key_elsewhere: watched || member,
+                object_missing: false,
+            },
+            &held.watch,
+            now,
+        );
+        if let Some(moved) = sighting_missed(&held, &verdict, now) {
+            write_sighting(doc, author_id, &rkey, &moved).await;
+        }
+    }
+}
+
 /// The person sighting a visit leaves over the one held, or `None` when it would say
 /// nothing new: a second look the same day.
 pub fn person_sighting_after(
@@ -1507,6 +1558,87 @@ mod tests {
         ctx.asks
             .resolve(&crate::own_did(&AUTHOR), crate::Priority::Refresh);
         crate::queue::drain_ready(ctx, &who.did, now).await
+    }
+
+    /// A CHANNEL ITS AUTHOR'S DIRECTORY STOPS LISTING IS JUDGED GONE ON ITS SIGHTING, read
+    /// now and no longer advertised — unless its key is held another way. A channel the
+    /// directory never listed is left alone: its absence says nothing.
+    #[tokio::test]
+    async fn a_channel_dropped_from_its_authors_directory_is_judged_on_its_sighting() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        john.set_settings(serde_json::json!({})).await;
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, Some("public"))]);
+        read_down(&john, &ctx, "2026-10-21T10:00:00.000Z").await;
+        assert!(held(&john, &OPEN).await.expect("sighted").gone.is_none());
+
+        // A directory that moves and still lists it leaves it alone.
+        world.publish(
+            &crate::own_did(&AUTHOR),
+            "sia://author-dir-renamed",
+            serde_json::json!({ "channels": [{
+                "channelID": pin_crypto::channel_id(&OPEN),
+                "key": pin_crypto::channel_key_to_base64(&OPEN),
+                "name": "renamed",
+                "visibility": "public",
+            }] }),
+        );
+        read_down(&john, &ctx, "2026-10-21T10:30:00.000Z").await;
+        assert!(held(&john, &OPEN).await.expect("sighted").gone.is_none());
+
+        world.publish(
+            &crate::own_did(&AUTHOR),
+            "sia://author-dir-2",
+            serde_json::json!({ "channels": [] }),
+        );
+        read_down(&john, &ctx, "2026-10-21T11:00:00.000Z").await;
+        assert_eq!(
+            held(&john, &OPEN).await.expect("kept").gone.map(|g| g.why),
+            Some(crate::gone::Why::Unadvertised)
+        );
+    }
+
+    /// ONE ALSO WATCHED IS NOT: the watch holds the key it was given, so the directory no
+    /// longer listing the channel does not stop it being read.
+    #[tokio::test]
+    async fn a_watched_channel_dropped_from_its_authors_directory_is_left_alone() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let ctx = john.discover_ctx();
+        john.set_settings(serde_json::json!({
+            "subscriptions": [{
+                "channelID": pin_crypto::channel_id(&OPEN),
+                "channelKey": pin_crypto::channel_key_to_base64(&OPEN),
+                "didDht": crate::own_did(&AUTHOR),
+            }],
+        }))
+        .await;
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        publish_author(&world, &[(&OPEN, Some("public"))]);
+        read_down(&john, &ctx, "2026-10-21T10:00:00.000Z").await;
+        world.publish(
+            &crate::own_did(&AUTHOR),
+            "sia://author-dir-2",
+            serde_json::json!({ "channels": [] }),
+        );
+        read_down(&john, &ctx, "2026-10-21T11:00:00.000Z").await;
+        assert_eq!(held(&john, &OPEN).await.expect("kept").gone, None);
     }
 
     /// READING SOMEBODY READS DOWN THEIR SERVER. The queue reads the author, then the channel

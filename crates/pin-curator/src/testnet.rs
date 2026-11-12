@@ -630,8 +630,15 @@ impl Identity {
             &resolved.url,
             "2026-09-12T00:00:00.000Z",
         );
-        crate::discover::record_directory(&self.doc, &self.blobs, self.author_id, did, record)
-            .await;
+        crate::discover::record_directory(
+            &self.doc,
+            &self.blobs,
+            self.author_id,
+            &self.app_key,
+            did,
+            record,
+        )
+        .await;
     }
 
     /// Record somebody as if they had been read at `seen_iso`, with nothing published for
@@ -639,8 +646,15 @@ impl Identity {
     pub async fn hold_at(&self, did: &str, directory: serde_json::Value, seen_iso: &str) {
         let txt = pin_pkarr::chunk_txt(crate::identity::DIR_PREFIX, "sia://seeded");
         let record = crate::discover::parse_directory(&directory, &txt, "sia://seeded", seen_iso);
-        crate::discover::record_directory(&self.doc, &self.blobs, self.author_id, did, record)
-            .await;
+        crate::discover::record_directory(
+            &self.doc,
+            &self.blobs,
+            self.author_id,
+            &self.app_key,
+            did,
+            record,
+        )
+        .await;
     }
 
     /// This identity's discovery context, as the loop builds one.

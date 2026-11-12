@@ -2084,6 +2084,7 @@ mod tests {
             &bob.doc,
             &bob.blobs,
             bob.author_id,
+            &bob.app_key,
             &alice.did,
             crate::DirectoryRecord {
                 channels: vec![crate::discover::DirectoryChannel {
