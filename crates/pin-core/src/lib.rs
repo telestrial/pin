@@ -2686,6 +2686,48 @@ pub fn channel_sighting_after(
     .map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 
+/// What a channel visit read that opened nothing comes to (`pin_curator::sightings::visit_miss`),
+/// as JSON `{"gone": why | null, "sighting": … | null}`: why it is gone, if it is, as
+/// `pin_curator::gone::Why` serializes, and the sighting it leaves over `held_json` when that
+/// moved. `pointer` is `deleted`, `current`, `absent` or `unknown`; `directory` is `lists`,
+/// `omits` or `notRead`. For the integration tier's fake visit, which does the reading and
+/// leaves the rule to Rust.
+#[wasm_bindgen]
+pub fn channel_visit_miss(
+    held_json: Option<String>,
+    pointer: &str,
+    directory: &str,
+    object_missing: bool,
+    now_iso: &str,
+) -> Result<String, JsValue> {
+    use pin_curator::gone::{DirectorySeen, PointerSeen, Verdict};
+    let held: Option<pin_curator::sightings::ChannelSighting> = held_json
+        .map(|j| serde_json::from_str(&j))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("decode held: {e}")))?;
+    let pointer = match pointer {
+        "deleted" => PointerSeen::Deleted,
+        "current" => PointerSeen::Current,
+        "absent" => PointerSeen::Absent,
+        "unknown" => PointerSeen::Unknown,
+        other => return Err(JsValue::from_str(&format!("unknown pointer {other}"))),
+    };
+    let directory = match directory {
+        "lists" => DirectorySeen::Lists,
+        "omits" => DirectorySeen::Omits,
+        "notRead" => DirectorySeen::NotRead,
+        other => return Err(JsValue::from_str(&format!("unknown directory {other}"))),
+    };
+    let now = pin_curator::iso_secs(now_iso).unwrap_or(0);
+    let (verdict, moved) =
+        pin_curator::sightings::visit_miss(held.as_ref(), pointer, directory, object_missing, now);
+    let gone = match verdict {
+        Verdict::Gone(why) => serde_json::to_value(why).ok(),
+        _ => None,
+    };
+    Ok(serde_json::json!({ "gone": gone, "sighting": moved }).to_string())
+}
+
 /// The person sighting a profile visit leaves over the one held, as JSON, or `undefined`
 /// when it would say nothing new. For the integration tier's fake visit.
 #[wasm_bindgen]

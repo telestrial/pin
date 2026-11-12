@@ -227,32 +227,17 @@ pub async fn visit_channel<N: crate::net::Network>(
     let sighting_rkey = pin_derive::sighting_channel_rkey(&channel_id);
     let sighting: Option<ChannelSighting> =
         read_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &sighting_rkey).await;
-    // Judged by `crate::gone` and recorded on the sighting, when there is one: a channel
-    // never read here has nothing to keep a watch on, so only the marker settles it.
-    let judged = |seen: crate::gone::Seen| {
-        let watch = sighting
-            .as_ref()
-            .map(|s| s.watch.clone())
-            .unwrap_or_default();
-        crate::gone::judge(seen, &watch, now)
-    };
-    let record = |verdict: &crate::gone::Verdict| {
-        let moved = sighting
-            .as_ref()
-            .and_then(|held| sighting_missed(held, verdict, now));
+    // A read that opened nothing, judged and recorded on the sighting (`visit_miss`).
+    let miss = |pointer, directory, object_missing| {
+        let (verdict, moved) =
+            visit_miss(sighting.as_ref(), pointer, directory, object_missing, now);
         let rkey = &sighting_rkey;
         async move {
             if let Some(moved) = moved {
                 write_sighting(&ctx.doc, ctx.author_id, rkey, &moved).await;
             }
+            verdict
         }
-    };
-    // The visit holds K itself, so a directory not listing the channel never stops it.
-    let seen = |pointer, directory, object_missing| crate::gone::Seen {
-        pointer,
-        directory,
-        key_elsewhere: true,
-        object_missing,
     };
 
     // The pointer alone first, since why it missed is what `crate::gone` judges, and a held
@@ -273,8 +258,12 @@ pub async fn visit_channel<N: crate::net::Network>(
             freshness,
         } => (url, served, freshness),
         Pointer::Deleted => {
-            let verdict = crate::gone::Verdict::Gone(crate::gone::Why::Deleted);
-            record(&verdict).await;
+            miss(
+                crate::gone::PointerSeen::Deleted,
+                crate::gone::DirectorySeen::NotRead,
+                false,
+            )
+            .await;
             return logged(
                 &channel_id,
                 ChannelVisit::Gone {
@@ -297,9 +286,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                     crate::gone::DirectorySeen::NotRead,
                 ),
             };
-            let verdict = judged(seen(pointer, directory, false));
-            record(&verdict).await;
-            if let crate::gone::Verdict::Gone(why) = verdict {
+            if let crate::gone::Verdict::Gone(why) = miss(pointer, directory, false).await {
                 return logged(&channel_id, ChannelVisit::Gone { why });
             }
             let held =
@@ -409,12 +396,12 @@ pub async fn visit_channel<N: crate::net::Network>(
         Opened::Failed(reason)
             if freshness == Freshness::Fresh && pin_sia::is_object_not_held(&reason) =>
         {
-            let verdict = judged(seen(
+            let verdict = miss(
                 crate::gone::PointerSeen::Current,
                 crate::gone::DirectorySeen::NotRead,
                 true,
-            ));
-            record(&verdict).await;
+            )
+            .await;
             match verdict {
                 crate::gone::Verdict::Gone(why) => ChannelVisit::Gone { why },
                 _ => ChannelVisit::Unreachable {
@@ -812,6 +799,33 @@ pub fn sighting_after(
         },
     };
     (held != Some(&sighting)).then_some(sighting)
+}
+
+/// What a visit read that opened nothing comes to: the verdict `crate::gone` gives it against
+/// the held sighting's watch, and the sighting that leaves, or `None` when nothing moved. The
+/// visit holds K itself, so a directory not listing the channel never settles it alone; a
+/// channel never sighted has no watch to keep, so only the marker settles it. The rule
+/// `visit_channel` judges by, and the one the integration tier's fake visit applies.
+pub fn visit_miss(
+    held: Option<&ChannelSighting>,
+    pointer: crate::gone::PointerSeen,
+    directory: crate::gone::DirectorySeen,
+    object_missing: bool,
+    now: i64,
+) -> (crate::gone::Verdict, Option<ChannelSighting>) {
+    let watch = held.map(|s| s.watch.clone()).unwrap_or_default();
+    let verdict = crate::gone::judge(
+        crate::gone::Seen {
+            pointer,
+            directory,
+            key_elsewhere: true,
+            object_missing,
+        },
+        &watch,
+        now,
+    );
+    let moved = held.and_then(|h| sighting_missed(h, &verdict, now));
+    (verdict, moved)
 }
 
 /// The sighting a visit that opened nothing leaves over the one held, by what

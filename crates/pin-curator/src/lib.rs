@@ -1627,7 +1627,7 @@ pub(crate) async fn list_rkeys(
 /// because the cost of being wrong is one redundant repack; `discover`'s eviction reads it
 /// as unknown and keeps the record, because the cost of being wrong there is a deletion.
 /// Baking either into the parse would hand the other one the wrong default silently.
-pub(crate) fn iso_secs(iso: &str) -> Option<i64> {
+pub fn iso_secs(iso: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|d| d.timestamp())
         .ok()

@@ -240,6 +240,16 @@ export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Arra
 export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, tallies_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string, fresh: boolean): string | undefined;
 
 /**
+ * What a channel visit read that opened nothing comes to (`pin_curator::sightings::visit_miss`),
+ * as JSON `{"gone": why | null, "sighting": … | null}`: why it is gone, if it is, as
+ * `pin_curator::gone::Why` serializes, and the sighting it leaves over `held_json` when that
+ * moved. `pointer` is `deleted`, `current`, `absent` or `unknown`; `directory` is `lists`,
+ * `omits` or `notRead`. For the integration tier's fake visit, which does the reading and
+ * leaves the rule to Rust.
+ */
+export function channel_visit_miss(held_json: string | null | undefined, pointer: string, directory: string, object_missing: boolean, now_iso: string): string;
+
+/**
  * The collection holding the comments this identity has written.
  */
 export function comment_collection(): string;
@@ -1294,6 +1304,7 @@ export interface InitOutput {
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => [number, number, number, number];
+    readonly channel_visit_miss: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
     readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];
