@@ -1993,11 +1993,15 @@ pub async fn channel_republish_pointer(
         .map_err(je)
 }
 
-/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`.
+/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`, keeping the
+/// marker for this identity's instances to answer with (`pin_curator::mark_own_deleted`).
 #[wasm_bindgen]
 pub async fn channel_mark_deleted(channel_key: &[u8]) -> Result<(), JsValue> {
     let key = key32(channel_key)?;
-    pin_channel::mark_deleted(&key).await.map_err(je)
+    let eng = engine()?;
+    pin_curator::mark_own_deleted(&eng.doc, eng.author_id, &key)
+        .await
+        .map_err(je)
 }
 
 /// What a deleted channel's manifest locator names, for the int tier's fake locator.

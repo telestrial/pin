@@ -925,6 +925,12 @@ pub const JOIN_DELIVER_COLLECTION: &str = "join-deliver";
 /// that tells the asker.
 pub const JOIN_DECISION_COLLECTION: &str = "join-decision";
 
+/// The collection holding, per manifest pointer key of a channel this identity deleted, the
+/// deleted marker it signed there (`pin_channel::DELETED_POINTER`), as a relay payload. What
+/// this identity's instances answer a `get` for that pointer with; never re-signed or
+/// republished.
+pub const DELETED_MARKER_COLLECTION: &str = "deleted-marker";
+
 /// The collection recording which denials reached their asker, keyed like the inbox and
 /// holding the box's content hash.
 pub const JOIN_DENIAL_DELIVER_COLLECTION: &str = "join-denial-deliver";
@@ -1296,6 +1302,9 @@ mod tests {
         }
         for ch in &channels {
             add(MUTE_CHANNEL_COLLECTION, ch.clone());
+        }
+        for h in &hashes {
+            add(DELETED_MARKER_COLLECTION, h.clone());
         }
         add(BLOCK_MARK_COLLECTION, BLOCK_MARK_RKEY.into());
         add(MENTION_SWEEP_COLLECTION, MENTION_SWEEP_RKEY.into());

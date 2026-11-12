@@ -135,7 +135,8 @@ pub use keepalive::{
 };
 pub use ladder::Freshness;
 pub use own_manifest::{
-    after_publish_json, commit_own_manifest, stamp_conversations, OwnManifestContext,
+    after_publish_json, commit_own_manifest, mark_own_deleted, stamp_conversations,
+    OwnManifestContext,
 };
 pub use peer::ReadEndpoints;
 pub use queue::{Priority, ResolutionQueue};

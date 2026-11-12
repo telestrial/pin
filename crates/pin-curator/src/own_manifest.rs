@@ -153,6 +153,41 @@ pub fn stamp_conversations(manifest_json: &str, published: bool) -> Result<Strin
     serde_json::to_string(&manifest).map_err(|e| format!("encode manifest: {e}"))
 }
 
+/// Point an owned channel's manifest locator at `pin_channel::DELETED_POINTER`, and keep the
+/// signed marker in the doc for this identity's instances to answer a `get` for that pointer
+/// with (`crate::serve`). The marker on the DHT lapses with nobody re-signing it; the kept
+/// copy is answered only to whoever asks this identity directly.
+pub async fn mark_own_deleted(
+    doc: &Doc,
+    author_id: AuthorId,
+    channel_key: &[u8; 32],
+) -> Result<(), String> {
+    pin_channel::mark_deleted(channel_key).await?;
+    keep_deleted_marker(
+        doc,
+        author_id,
+        &pin_channel::manifest_locator_key(channel_key)?,
+    )
+    .await
+}
+
+/// Keep the deleted marker this process last published under `key`.
+pub(crate) async fn keep_deleted_marker(
+    doc: &Doc,
+    author_id: AuthorId,
+    key: &str,
+) -> Result<(), String> {
+    let packet = pin_pkarr::published_packet(key).ok_or("no deleted marker published")?;
+    crate::write_record(
+        doc,
+        author_id,
+        pin_derive::DELETED_MARKER_COLLECTION,
+        key,
+        packet,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
