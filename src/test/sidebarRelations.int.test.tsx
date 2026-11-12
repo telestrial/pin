@@ -73,6 +73,19 @@ describe('integration: the sidebar lists what reaches you', () => {
     useAuthStore.setState({ subscriptions, follows, myChannels: [] })
   }
 
+  it('marks a channel the Curator judged gone, and why', () => {
+    signedInWith([sub('c-deleted', 'Deleted one'), sub('c-gone', 'Gone one')])
+    useFeedStore.setState({
+      gone: { 'c-deleted': 'deleted', 'c-gone': 'unpublished' },
+    })
+    sidebar()
+    const row = (name: string) =>
+      screen.getByText(name).closest('button') as HTMLElement
+    expect(row('Deleted one').textContent).toContain('Deleted')
+    expect(row('Gone one').textContent).toContain('Unavailable')
+    expect(row('Gone one').textContent).not.toContain('Watching')
+  })
+
   it('lists a followed channel and a watched one together', async () => {
     // One list, because they are one relation at two visibilities. Splitting them would
     // ask a reader to hold a distinction that does not change what reaches them.

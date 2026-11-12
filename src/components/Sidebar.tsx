@@ -147,6 +147,7 @@ export function Sidebar({
   const subscriptions = useAuthStore((s) => s.subscriptions)
   const follows = useAuthStore((s) => s.follows)
   const manifests = useFeedStore((s) => s.manifests)
+  const gone = useFeedStore((s) => s.gone)
 
   const actions = useActionStore((s) => s.actions)
   const retryAction = useActionStore((s) => s.retry)
@@ -400,13 +401,28 @@ export function Sidebar({
                     <span className="truncate flex-1">
                       {s.cachedName ?? s.channelID}
                     </span>
-                    {watchingOnly && (
+                    {gone[s.channelID] ? (
                       <span
-                        title="Watching — private, and nobody can read it off you"
+                        title={
+                          gone[s.channelID] === 'deleted'
+                            ? 'Its author deleted this channel'
+                            : 'This channel is no longer available'
+                        }
                         className="shrink-0 text-[10px] uppercase tracking-wide text-neutral-400"
                       >
-                        Watching
+                        {gone[s.channelID] === 'deleted'
+                          ? 'Deleted'
+                          : 'Unavailable'}
                       </span>
+                    ) : (
+                      watchingOnly && (
+                        <span
+                          title="Watching — private, and nobody can read it off you"
+                          className="shrink-0 text-[10px] uppercase tracking-wide text-neutral-400"
+                        >
+                          Watching
+                        </span>
+                      )
                     )}
                     {active && (
                       <span
