@@ -607,6 +607,7 @@ pub async fn start_pull_loop(
                         "climbFailed": o.climb.failed,
                         "climbUnreachable": o.climb.unreachable,
                         "climbUnpublished": o.climb.unpublished,
+                        "climbGone": o.climb.gone,
                         "climbProblems": o.climb.problems,
                     })
                     .to_string(),

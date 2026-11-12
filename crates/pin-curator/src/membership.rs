@@ -260,6 +260,9 @@ pub struct ClimbOutcome {
     /// identity's path, or a leaf this identity no longer holds — which is what being
     /// removed looks like from the inside.
     pub failed: usize,
+    /// Channels the pull loop judged gone (`crate::gone`), left unclimbed until a read
+    /// clears the verdict.
+    pub gone: usize,
     /// Why each channel that did not reach a key did not, as `<channelID>: <reason>`. For a
     /// log line, so a climb that keeps coming back empty says which step it stops at.
     pub problems: Vec<String>,
@@ -275,6 +278,22 @@ pub async fn climb_once<N: Network>(
 ) -> Result<ClimbOutcome, String> {
     let mut outcome = ClimbOutcome::default();
     for (channel_id, membership) in memberships(doc, blobs, author_id).await? {
+        // The member tree's pointer is untouched by a delete, so only the verdict the pull
+        // loop keeps on the channel says it is gone; climbing it would fail every pass.
+        let mark = crate::read_record(
+            doc,
+            blobs,
+            author_id,
+            pin_derive::PULL_COLLECTION,
+            &channel_id,
+        )
+        .await
+        .ok()
+        .flatten();
+        if mark.is_some_and(|m| crate::gone_in_pull_mark(&m).is_some()) {
+            outcome.gone += 1;
+            continue;
+        }
         match climb(
             net,
             doc,
@@ -663,6 +682,28 @@ mod tests {
         );
         let unpublished = climb_with_reasons(&bob).await;
         assert_eq!(unpublished.unpublished, 1);
+
+        // A channel the pull loop judged gone is not climbed at all.
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::PULL_COLLECTION,
+            &channel.id,
+            br#"{"gone":{"why":"deleted","since":1,"checked":1}}"#.to_vec(),
+        )
+        .await
+        .unwrap();
+        let gone = climb_with_reasons(&bob).await;
+        assert_eq!((gone.gone, gone.unpublished), (1, 0));
+        assert!(gone.problems.is_empty(), "{:?}", gone.problems);
+        crate::delete_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::PULL_COLLECTION,
+            &channel.id,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             unpublished.problems,
             [format!(

@@ -140,7 +140,8 @@ export function channel_fetch_tallies(channel_key: Uint8Array, author: string, i
 export function channel_id(channel_key: Uint8Array): string;
 
 /**
- * Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`.
+ * Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`, keeping the
+ * marker for this identity's instances to answer with (`pin_curator::mark_own_deleted`).
  */
 export function channel_mark_deleted(channel_key: Uint8Array): Promise<void>;
 
