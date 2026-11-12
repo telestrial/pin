@@ -190,6 +190,38 @@ pub(crate) async fn download_directory_blob(
     serde_json::from_slice(&bytes).map_err(|e| format!("{did}: directory: {e}"))
 }
 
+/// What `did`'s directory, read now, says about one channel: `None` when it could not be read
+/// now, `Some(None)` when it was and does not list the channel, `Some(Some(K))` when it lists
+/// it with its key. Never the record held for them: only a directory read now says a channel
+/// is NOT listed, since a held one predates anything published after it (`crate::gone`).
+pub(crate) async fn listed_now(
+    net: &impl crate::net::Network,
+    did: &str,
+    channel_id: &str,
+) -> Option<Option<[u8; 32]>> {
+    let found = resolve_directory(net, did).await.ok()?;
+    let directory = download_directory_blob(net, did, &found.url).await.ok()?;
+    Some(
+        directory
+            .get("channels")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+            .find(|c| c.get("channelID").and_then(|v| v.as_str()) == Some(channel_id))
+            .and_then(|c| c.get("key").and_then(|v| v.as_str()))
+            .and_then(pin_crypto::channel_key_from_base64),
+    )
+}
+
+/// What a directory read through [`listed_now`] says, as `crate::gone` takes it.
+pub(crate) fn directory_seen(listed: &Option<Option<[u8; 32]>>) -> crate::gone::DirectorySeen {
+    match listed {
+        Some(Some(_)) => crate::gone::DirectorySeen::Lists,
+        Some(None) => crate::gone::DirectorySeen::Omits,
+        None => crate::gone::DirectorySeen::NotRead,
+    }
+}
+
 /// Build a record from a directory blob and the packet that pointed at it.
 ///
 /// Both halves come from one resolve and one download the crawl was already making — the

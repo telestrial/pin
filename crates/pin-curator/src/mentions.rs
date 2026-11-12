@@ -666,27 +666,9 @@ async fn advertised_key<N: crate::net::Network>(
     ctx: &EngagementContext<N>,
     post: &SubjectRef,
 ) -> (DirectorySeen, Option<[u8; 32]>) {
-    let fresh = match crate::discover::resolve_directory(&ctx.net, &post.did_dht).await {
-        Ok(found) => crate::discover::download_directory_blob(&ctx.net, &post.did_dht, &found.url)
-            .await
-            .ok(),
-        Err(_) => None,
-    };
-    if let Some(directory) = fresh {
-        let key = directory
-            .get("channels")
-            .and_then(|c| c.as_array())
-            .into_iter()
-            .flatten()
-            .find(|c| c.get("channelID").and_then(|v| v.as_str()) == Some(&post.channel_id))
-            .and_then(|c| c.get("key").and_then(|v| v.as_str()))
-            .and_then(pin_crypto::channel_key_from_base64);
-        let seen = if key.is_some() {
-            DirectorySeen::Lists
-        } else {
-            DirectorySeen::Omits
-        };
-        return (seen, key);
+    let fresh = crate::discover::listed_now(&ctx.net, &post.did_dht, &post.channel_id).await;
+    if let Some(key) = fresh {
+        return (crate::discover::directory_seen(&Some(key)), key);
     }
     let held = crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, &post.did_dht)
         .await
