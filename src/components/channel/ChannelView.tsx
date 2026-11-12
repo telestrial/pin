@@ -22,7 +22,7 @@ import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
 import { renderMarkdown } from '../../lib/markdown'
-import { visitChannel } from '../../lib/visit'
+import { type GoneWhy, visitChannel } from '../../lib/visit'
 import { useAuthStore } from '../../stores/auth'
 import { renderable, useFeedStore } from '../../stores/feed'
 import { useReadChannels } from '../../stores/reading'
@@ -95,7 +95,7 @@ function useBrowsedChannel(
   // The pointer named nothing or nobody answered, and what is shown is what this identity
   // read last — its author is offline, or the network is.
   const [held, setHeld] = useState(false)
-  const [deleted, setDeleted] = useState(false)
+  const [gone, setGone] = useState<GoneWhy | null>(null)
   // Bumped when a key for this channel is climbed to, which is what reads it again.
   const [attempt, setAttempt] = useState(0)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -108,7 +108,7 @@ function useBrowsedChannel(
     setProfile(null)
     setUnreachable(false)
     setHeld(false)
-    setDeleted(false)
+    setGone(null)
     if (!enabled || !channelKey || !appKeyHex) return
     setLoading(true)
     // The Curator reads it and records the sighting; the page shows what it found. A read
@@ -128,8 +128,8 @@ function useBrowsedChannel(
             setHeld(visit.freshness === 'held')
             setLocked('members-only')
             break
-          case 'deleted':
-            setDeleted(true)
+          case 'gone':
+            setGone(visit.why)
             break
           case 'notInvited':
             setLocked('not-invited')
@@ -190,7 +190,7 @@ function useBrowsedChannel(
     profile,
     unreachable,
     held,
-    deleted,
+    gone,
     retry,
   }
 }
@@ -451,7 +451,7 @@ export function ChannelView({
   if (
     (browsing || watching) &&
     !manifest &&
-    (browsed.locked || browsed.unreachable || browsed.deleted) &&
+    (browsed.locked || browsed.unreachable || browsed.gone) &&
     !profileOnly
   ) {
     return (
@@ -467,9 +467,11 @@ export function ChannelView({
               >
                 Back
               </button>
-              {browsed.deleted ? (
+              {browsed.gone ? (
                 <p className="text-sm text-neutral-700">
-                  This channel was deleted.
+                  {browsed.gone === 'deleted'
+                    ? 'This channel was deleted.'
+                    : 'This channel is no longer available.'}
                 </p>
               ) : browsed.unreachable ? (
                 <div className="space-y-2">

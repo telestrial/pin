@@ -232,10 +232,11 @@ export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Arra
  * The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
  * would say nothing new. `manifest_json` when the visit read the channel, with
  * `conversations_json` when its conversations read too, each with the URL it was read from,
- * and `tallies_url` when its counts read; `profile_json` when only its profile could be. For the integration tier's fake visit,
+ * and `tallies_url` when its counts read; `profile_json` when only its profile could be;
+ * `fresh` when the pointer named what was read now. For the integration tier's fake visit,
  * which does the reading and leaves the rule to Rust.
  */
-export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, tallies_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string): string | undefined;
+export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, tallies_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string, fresh: boolean): string | undefined;
 
 /**
  * The collection holding the comments this identity has written.
@@ -1279,7 +1280,7 @@ export interface InitOutput {
     readonly channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number) => [number, number, number, number];
+    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
     readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];

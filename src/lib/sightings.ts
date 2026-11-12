@@ -19,6 +19,7 @@ import { ensureWasm } from '../core/wasm'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { getRecord, openDocs, subscribeDocChanges } from './docs'
+import type { GoneWhy } from './visit'
 
 /** A channel this identity looked at, as the Curator recorded it. Mirrors Rust's
  *  `ChannelSighting`. */
@@ -41,6 +42,12 @@ export type ChannelSighting = {
   manifestURL?: string
   /** The conversations object its commenters were read from. */
   conversationsURL?: string
+  /** The tallies object its counts were last read from. */
+  talliesURL?: string
+  /** What earlier visits saw while a read was in question (Rust's `gone::Watch`). */
+  watch?: { absentSince?: number; missingSince?: number }
+  /** Set once a visit judged it gone. */
+  gone?: { why: GoneWhy; since: number }
 }
 
 /** The three things a post's rules ask of its channel. */

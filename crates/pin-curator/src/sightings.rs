@@ -97,6 +97,20 @@ pub struct ChannelSighting {
         skip_serializing_if = "Option::is_none"
     )]
     pub tallies_url: Option<String>,
+    /// What earlier visits saw that one cannot, while a read is in question (`crate::gone`).
+    #[serde(default, skip_serializing_if = "crate::gone::Watch::is_clear")]
+    pub watch: crate::gone::Watch,
+    /// Set once a visit judges it gone; cleared by the next read that opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<SightingGone>,
+}
+
+/// A sighted channel judged gone, and when. The sighting stays: gone is dormant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SightingGone {
+    pub why: crate::gone::Why,
+    /// When it was first judged gone (Unix seconds).
+    pub since: i64,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -145,8 +159,8 @@ pub enum ChannelVisit {
     /// Somebody answered, nothing is published at its locator, and this identity holds no
     /// earlier read of it.
     Absent,
-    /// Its author marked it deleted.
-    Deleted,
+    /// Judged gone by `crate::gone`, for this reason.
+    Gone { why: crate::gone::Why },
     /// Nobody answered, or what was published would not open. Says nothing about it.
     Unreachable { reason: String },
 }
@@ -209,27 +223,101 @@ pub async fn visit_channel<N: crate::net::Network>(
         Ok(key) => key,
         Err(reason) => return ChannelVisit::Unreachable { reason },
     };
-    let held =
-        crate::ladder::held_manifest_url(&ctx.doc, &ctx.blobs, ctx.author_id, &channel_id).await;
-    let (url, served, freshness) = match crate::ladder::read_pointer(
+    let now = crate::iso_secs(now_iso).unwrap_or(0);
+    let sighting_rkey = pin_derive::sighting_channel_rkey(&channel_id);
+    let sighting: Option<ChannelSighting> =
+        read_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, &sighting_rkey).await;
+    // Judged by `crate::gone` and recorded on the sighting, when there is one: a channel
+    // never read here has nothing to keep a watch on, so only the marker settles it.
+    let judged = |seen: crate::gone::Seen| {
+        let watch = sighting
+            .as_ref()
+            .map(|s| s.watch.clone())
+            .unwrap_or_default();
+        crate::gone::judge(seen, &watch, now)
+    };
+    let record = |verdict: &crate::gone::Verdict| {
+        let moved = sighting
+            .as_ref()
+            .and_then(|held| sighting_missed(held, verdict, now));
+        let rkey = &sighting_rkey;
+        async move {
+            if let Some(moved) = moved {
+                write_sighting(&ctx.doc, ctx.author_id, rkey, &moved).await;
+            }
+        }
+    };
+    // The visit holds K itself, so a directory not listing the channel never stops it.
+    let seen = |pointer, directory, object_missing| crate::gone::Seen {
+        pointer,
+        directory,
+        key_elsewhere: true,
+        object_missing,
+    };
+
+    // The pointer alone first, since why it missed is what `crate::gone` judges, and a held
+    // URL standing in would hide it; then the URL read last.
+    let read = crate::ladder::read_pointer(
         &ctx.net,
         &key,
         author,
         named,
         pin_channel::manifest_url_in,
-        held,
+        None,
     )
-    .await
-    {
+    .await;
+    let (url, served, freshness) = match read {
         Pointer::Url {
             url,
             served,
             freshness,
         } => (url, served, freshness),
-        Pointer::Deleted => return logged(&channel_id, ChannelVisit::Deleted),
-        Pointer::Nothing(Missed::Absent) => return logged(&channel_id, ChannelVisit::Absent),
-        Pointer::Nothing(Missed::Unknown(reason)) => {
-            return logged(&channel_id, ChannelVisit::Unreachable { reason })
+        Pointer::Deleted => {
+            let verdict = crate::gone::Verdict::Gone(crate::gone::Why::Deleted);
+            record(&verdict).await;
+            return logged(
+                &channel_id,
+                ChannelVisit::Gone {
+                    why: crate::gone::Why::Deleted,
+                },
+            );
+        }
+        Pointer::Nothing(missed) => {
+            // An absent pointer means something only against the author's directory, read
+            // now.
+            let (pointer, directory) = match &missed {
+                Missed::Absent => (
+                    crate::gone::PointerSeen::Absent,
+                    crate::discover::directory_seen(
+                        &crate::discover::listed_now(&ctx.net, author, &channel_id).await,
+                    ),
+                ),
+                Missed::Unknown(_) => (
+                    crate::gone::PointerSeen::Unknown,
+                    crate::gone::DirectorySeen::NotRead,
+                ),
+            };
+            let verdict = judged(seen(pointer, directory, false));
+            record(&verdict).await;
+            if let crate::gone::Verdict::Gone(why) = verdict {
+                return logged(&channel_id, ChannelVisit::Gone { why });
+            }
+            let held =
+                crate::ladder::held_manifest_url(&ctx.doc, &ctx.blobs, ctx.author_id, &channel_id)
+                    .await;
+            match crate::ladder::fall_back(missed, held) {
+                Pointer::Url {
+                    url,
+                    served,
+                    freshness,
+                } => (url, served, freshness),
+                Pointer::Nothing(Missed::Unknown(reason)) => {
+                    return logged(&channel_id, ChannelVisit::Unreachable { reason })
+                }
+                Pointer::Deleted | Pointer::Nothing(Missed::Absent) => {
+                    return logged(&channel_id, ChannelVisit::Absent)
+                }
+            }
         }
     };
 
@@ -261,7 +349,17 @@ pub async fn visit_channel<N: crate::net::Network>(
                     conversations_url: conversations_url.as_deref(),
                     tallies_url: tallies_url.as_deref(),
                 };
-                record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
+                record_channel(
+                    ctx,
+                    channel_key,
+                    author,
+                    own_did,
+                    seen,
+                    now_iso,
+                    true,
+                    freshness == Freshness::Fresh,
+                )
+                .await;
                 let named = people_named(Some(&manifest), conversations.as_ref(), author, own_did);
                 crate::discover::ask_about_unread(
                     ctx,
@@ -289,11 +387,39 @@ pub async fn visit_channel<N: crate::net::Network>(
                         };
                     };
                     let seen = Seen::Profile(&profile);
-                    record_channel(ctx, channel_key, author, own_did, seen, now_iso, true).await;
+                    record_channel(
+                        ctx,
+                        channel_key,
+                        author,
+                        own_did,
+                        seen,
+                        now_iso,
+                        true,
+                        freshness == Freshness::Fresh,
+                    )
+                    .await;
                     ChannelVisit::MembersOnly { profile, freshness }
                 }
                 Ok(None) => ChannelVisit::NotInvited,
                 Err(reason) => ChannelVisit::Unreachable { reason },
+            }
+        }
+        // A current pointer names a current object, so that object missing counts; a held
+        // URL is two commits from being reclaimed by keep-two, so it never does.
+        Opened::Failed(reason)
+            if freshness == Freshness::Fresh && pin_sia::is_object_not_held(&reason) =>
+        {
+            let verdict = judged(seen(
+                crate::gone::PointerSeen::Current,
+                crate::gone::DirectorySeen::NotRead,
+                true,
+            ));
+            record(&verdict).await;
+            match verdict {
+                crate::gone::Verdict::Gone(why) => ChannelVisit::Gone { why },
+                _ => ChannelVisit::Unreachable {
+                    reason: pin_channel::gone_if_not_found(reason),
+                },
             }
         }
         Opened::Failed(reason) => ChannelVisit::Unreachable {
@@ -326,7 +452,7 @@ fn logged(channel_id: &str, visit: ChannelVisit) -> ChannelVisit {
         ChannelVisit::NotInvited => "not invited".into(),
         ChannelVisit::Opening => "opening".into(),
         ChannelVisit::Absent => "absent".into(),
-        ChannelVisit::Deleted => "deleted".into(),
+        ChannelVisit::Gone { why } => format!("gone: {why:?}"),
         ChannelVisit::Unreachable { reason } => format!("unreachable: {reason}"),
     };
     log::info!(
@@ -591,6 +717,10 @@ pub enum Seen<'a> {
 /// over, with the object they came from, since failing to read them says nothing about who
 /// commented. The rule `record_channel` writes by, and the one the integration tier's fake
 /// visit applies.
+///
+/// `fresh` is whether the pointer named what was read now. Only a fresh read clears what
+/// `crate::gone` was watching for; one read from a URL held since says nothing about it.
+#[allow(clippy::too_many_arguments)]
 pub fn sighting_after(
     held: Option<&ChannelSighting>,
     seen: Seen<'_>,
@@ -599,6 +729,7 @@ pub fn sighting_after(
     own_did: &str,
     now_iso: &str,
     viewed: bool,
+    fresh: bool,
 ) -> Option<ChannelSighting> {
     let read_tallies = match &seen {
         Seen::Manifest { tallies_url, .. } => tallies_url.map(str::to_string),
@@ -659,7 +790,7 @@ pub fn sighting_after(
         (false, Some(held)) => (held.looked_on.clone(), held.days_visited),
         (false, None) => (None, 0),
     };
-    let fresh = ChannelSighting {
+    let sighting = ChannelSighting {
         channel_key: pin_crypto::channel_key_to_base64(channel_key),
         name,
         author: author.to_string(),
@@ -671,8 +802,39 @@ pub fn sighting_after(
         manifest_url,
         conversations_url: conv_url,
         tallies_url,
+        watch: match (fresh, held) {
+            (false, Some(held)) => held.watch.clone(),
+            _ => crate::gone::Watch::default(),
+        },
+        gone: match (fresh, held) {
+            (false, Some(held)) => held.gone.clone(),
+            _ => None,
+        },
     };
-    (held != Some(&fresh)).then_some(fresh)
+    (held != Some(&sighting)).then_some(sighting)
+}
+
+/// The sighting a visit that opened nothing leaves over the one held, by what
+/// `crate::gone` judged, or `None` when nothing moved. Gone keeps the first reason it was
+/// judged gone for; only a read that opens it clears it (`sighting_after`).
+pub fn sighting_missed(
+    held: &ChannelSighting,
+    verdict: &crate::gone::Verdict,
+    now: i64,
+) -> Option<ChannelSighting> {
+    let mut moved = held.clone();
+    match verdict {
+        crate::gone::Verdict::Gone(why) if moved.gone.is_none() => {
+            moved.watch = crate::gone::Watch::default();
+            moved.gone = Some(SightingGone {
+                why: *why,
+                since: now,
+            });
+        }
+        crate::gone::Verdict::Gone(_) | crate::gone::Verdict::There => {}
+        crate::gone::Verdict::Undecided(watch) => moved.watch = watch.clone(),
+    }
+    (&moved != held).then_some(moved)
 }
 
 /// The person sighting a visit leaves over the one held, or `None` when it would say
@@ -702,6 +864,7 @@ async fn record_channel<N: crate::net::Network>(
     seen: Seen<'_>,
     now_iso: &str,
     viewed: bool,
+    fresh: bool,
 ) {
     let rkey = pin_derive::sighting_channel_rkey(&pin_crypto::channel_id(channel_key));
     let held: Option<ChannelSighting> =
@@ -714,6 +877,7 @@ async fn record_channel<N: crate::net::Network>(
         own_did,
         now_iso,
         viewed,
+        fresh,
     ) {
         write_sighting(&ctx.doc, ctx.author_id, &rkey, &fresh).await;
     }
@@ -873,7 +1037,17 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
                 conversations_url: conv_url.as_deref(),
                 tallies_url: None,
             };
-            record_channel(ctx, channel_key, author, own_did, seen, now_iso, false).await;
+            record_channel(
+                ctx,
+                channel_key,
+                author,
+                own_did,
+                seen,
+                now_iso,
+                false,
+                true,
+            )
+            .await;
             crate::discover::ask_about_unread(
                 ctx,
                 author,
@@ -893,7 +1067,17 @@ pub(crate) async fn read_channel<N: crate::net::Network>(
                 return ChannelRead::Not;
             };
             let seen = Seen::Profile(&profile);
-            record_channel(ctx, channel_key, author, own_did, seen, now_iso, false).await;
+            record_channel(
+                ctx,
+                channel_key,
+                author,
+                own_did,
+                seen,
+                now_iso,
+                false,
+                true,
+            )
+            .await;
             ChannelRead::Profile
         }
         Opened::Failed(_) => ChannelRead::Not,
@@ -1822,7 +2006,173 @@ mod tests {
         );
         let visit =
             super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-22T10:00:00.000Z").await;
-        assert_eq!(visit, ChannelVisit::Deleted);
+        assert_eq!(
+            visit,
+            ChannelVisit::Gone {
+                why: crate::gone::Why::Deleted
+            }
+        );
+        let sighting = held(&john, &OPEN).await.expect("kept");
+        assert_eq!(
+            sighting.gone.map(|g| g.why),
+            Some(crate::gone::Why::Deleted)
+        );
+        assert_eq!(sighting.name, "theirs", "the sighting keeps what it had");
+    }
+
+    /// AN UNLISTED CHANNEL WHOSE POINTER IS ABSENT TWICE A KEEP-ALIVE APART, WHILE ITS
+    /// AUTHOR'S DIRECTORY ANSWERS, IS GONE. The first absence shows what was read last.
+    #[tokio::test]
+    async fn an_unlisted_channel_absent_twice_while_its_author_runs_is_gone() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish_author(&world, &[]);
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        world.put_packet(&pin_channel::manifest_locator_key(&OPEN).unwrap(), vec![]);
+
+        let first =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:10:00.000Z").await;
+        assert!(
+            matches!(
+                first,
+                ChannelVisit::Read {
+                    freshness: super::Freshness::Held,
+                    ..
+                }
+            ),
+            "{first:?}"
+        );
+        let second =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:40:00.000Z").await;
+        assert_eq!(
+            second,
+            ChannelVisit::Gone {
+                why: crate::gone::Why::Unpublished
+            }
+        );
+
+        // And a read that opens it again clears the verdict.
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m2",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        let back =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T11:00:00.000Z").await;
+        assert!(matches!(back, ChannelVisit::Read { .. }), "{back:?}");
+        let sighting = held(&john, &OPEN).await.expect("kept");
+        assert_eq!((sighting.gone, sighting.watch), (None, Default::default()));
+    }
+
+    /// A CURRENT POINTER WHOSE OBJECT IS MISSING AN HOUR APART IS GONE.
+    #[tokio::test]
+    async fn a_current_pointers_object_missing_an_hour_apart_is_gone() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        world.drop_blob("sia://m1");
+        let first =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:10:00.000Z").await;
+        assert!(
+            matches!(first, ChannelVisit::Unreachable { .. }),
+            "{first:?}"
+        );
+        let second =
+            super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T11:10:00.000Z").await;
+        assert_eq!(
+            second,
+            ChannelVisit::Gone {
+                why: crate::gone::Why::ObjectMissing
+            }
+        );
+    }
+
+    /// A HELD URL WHOSE OBJECT IS GONE NEVER COUNTS AS MISSING: keep-two reclaims it two
+    /// commits on, whatever the channel is doing now.
+    #[tokio::test]
+    async fn a_held_urls_missing_object_is_never_gone() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish_author(&world, &[(&OPEN, Some("public"))]);
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        world.put_packet(&pin_channel::manifest_locator_key(&OPEN).unwrap(), vec![]);
+        world.drop_blob("sia://m1");
+        for at in ["2026-10-21T10:10:00.000Z", "2026-10-21T12:10:00.000Z"] {
+            let visit = super::visit_channel(&ctx, &john.did, &OPEN, &author, at).await;
+            assert!(
+                matches!(visit, ChannelVisit::Unreachable { .. }),
+                "{visit:?}"
+            );
+        }
+        assert_eq!(held(&john, &OPEN).await.expect("kept").gone, None);
+    }
+
+    /// A SIGHTING JUDGED GONE KEEPS THE FIRST REASON, and a verdict that moves nothing
+    /// writes nothing.
+    #[tokio::test]
+    async fn a_gone_sighting_keeps_its_first_reason() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        let read = held(&john, &OPEN).await.expect("sighted");
+        let deleted = crate::gone::Verdict::Gone(crate::gone::Why::Deleted);
+        let gone = super::sighting_missed(&read, &deleted, 7).expect("moved");
+        assert_eq!(
+            gone.gone,
+            Some(super::SightingGone {
+                why: crate::gone::Why::Deleted,
+                since: 7
+            })
+        );
+        let again = crate::gone::Verdict::Gone(crate::gone::Why::Unpublished);
+        assert_eq!(super::sighting_missed(&gone, &again, 9), None);
+        assert_eq!(
+            super::sighting_missed(&read, &crate::gone::Verdict::There, 9),
+            None
+        );
     }
 
     /// A CHANNEL NEVER READ AND NOT PUBLISHED IS ABSENT: nothing held to fall back on.

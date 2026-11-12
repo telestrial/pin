@@ -736,7 +736,9 @@ export function fakeVisitModule() {
         return { kind: 'unreachable', reason: `${channelID}: nobody answered` }
       }
       if (manifestPick.kind === 'absent') return { kind: 'absent' }
-      if (manifestPick.kind === 'deleted') return { kind: 'deleted' }
+      if (manifestPick.kind === 'deleted') {
+        return { kind: 'gone', why: 'deleted' }
+      }
       const { url: manifestURL, freshness } = manifestPick
       const bytes = world.objects.get(fakeObjectID(manifestURL) ?? '')?.bytes
       if (!bytes) {
@@ -778,6 +780,7 @@ export function fakeVisitModule() {
           undefined,
           profile,
           now,
+          freshness === 'fresh',
         )
         if (seen) await putSighting(rkey, seen)
         return {
@@ -826,6 +829,7 @@ export function fakeVisitModule() {
           talliesURL,
           undefined,
           now,
+          freshness === 'fresh',
         )
         if (seen) await putSighting(rkey, seen)
       }

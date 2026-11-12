@@ -2620,7 +2620,8 @@ pub fn directory_record_from(
 /// The sighting a channel visit leaves over the one held, as JSON, or `undefined` when it
 /// would say nothing new. `manifest_json` when the visit read the channel, with
 /// `conversations_json` when its conversations read too, each with the URL it was read from,
-/// and `tallies_url` when its counts read; `profile_json` when only its profile could be. For the integration tier's fake visit,
+/// and `tallies_url` when its counts read; `profile_json` when only its profile could be;
+/// `fresh` when the pointer named what was read now. For the integration tier's fake visit,
 /// which does the reading and leaves the rule to Rust.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
@@ -2636,6 +2637,7 @@ pub fn channel_sighting_after(
     tallies_url: Option<String>,
     profile_json: Option<String>,
     now_iso: &str,
+    fresh: bool,
 ) -> Result<Option<String>, JsValue> {
     let key = key32(channel_key)?;
     let decode =
@@ -2672,6 +2674,7 @@ pub fn channel_sighting_after(
         own_did,
         now_iso,
         true,
+        fresh,
     )
     .map(|s| serde_json::to_string(&s))
     .transpose()

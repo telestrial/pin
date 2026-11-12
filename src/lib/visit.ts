@@ -74,7 +74,7 @@ export type Freshness = 'fresh' | 'held'
 /** What opening a channel found. `membersOnly` is a channel whose posts only its members
  *  may read, with the profile its page shows; `notInvited` one only members may see at
  *  all; `opening` one this identity is a member of and holds no key for yet; `absent`
- *  nothing published and nothing held; `deleted` one its author deleted. */
+ *  nothing published and nothing held; `gone` one judged gone, and why. */
 export type ChannelVisit =
   | {
       kind: 'read'
@@ -87,8 +87,15 @@ export type ChannelVisit =
   | { kind: 'notInvited' }
   | { kind: 'opening' }
   | { kind: 'absent' }
-  | { kind: 'deleted' }
+  | { kind: 'gone'; why: GoneWhy }
   | { kind: 'unreachable'; reason: string }
+
+/** Why a channel is gone. Mirrors Rust's `pin_curator::gone::Why`. */
+export type GoneWhy =
+  | 'deleted'
+  | 'unadvertised'
+  | 'unpublished'
+  | 'objectMissing'
 
 /** A page landing on a channel: the Curator reads it, records the sighting, and answers
  *  with what it found — on a read, with the counts and conversations its posts show. */
