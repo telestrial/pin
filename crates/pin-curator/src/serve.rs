@@ -282,7 +282,9 @@ pub(crate) async fn answer(
     let key = pin_pkarr::parse_key(pointer)
         .map_err(|_| "not a key")?
         .to_string();
-    let servable = servable(ctx, &key).await.ok_or("not servable")?;
+    let Some(servable) = servable(ctx, &key).await else {
+        return deleted_marker(ctx, &key).await.ok_or("not servable");
+    };
     if let Some(channel_id) = &servable.members_of {
         if !may_have(ctx, channel_id, requester).await {
             return Err("not a member");
@@ -318,6 +320,29 @@ pub(crate) async fn answer(
     let bytes = pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply { packet, object })
         .ok_or("too large")?;
     Ok(Served { bytes, with_object })
+}
+
+/// The deleted marker kept for a channel this identity deleted (`DELETED_MARKER_COLLECTION`),
+/// as a reply: the packet alone. Public by construction, since it was on the DHT, and it
+/// names nothing.
+async fn deleted_marker(ctx: &ServeContext, key: &str) -> Option<Served> {
+    let packet = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::DELETED_MARKER_COLLECTION,
+        key,
+    )
+    .await
+    .ok()??;
+    let bytes = pin_rpc::encode_pointer_reply(&pin_rpc::PointerReply {
+        packet,
+        object: None,
+    })?;
+    Some(Served {
+        bytes,
+        with_object: false,
+    })
 }
 
 /// Whether `key` is one this identity serves to anyone, and what it is.
@@ -685,6 +710,35 @@ mod tests {
         current(&ctx, &manifest_rkey(&k), "sia://private").await;
         let served = answer(&ctx, &key, STRANGER).await.expect("served");
         assert!(served.with_object);
+    }
+
+    #[tokio::test]
+    async fn a_channel_this_identity_deleted_is_answered_with_its_marker() {
+        let (_bob, ctx, _) = owner(17).await;
+        // Not in settings, as a deleted channel is not.
+        let k = [77u8; 32];
+        let key = pin_channel::manifest_locator_key(&k).unwrap();
+        assert_eq!(answer(&ctx, &key, STRANGER).await, Err("not servable"));
+
+        let packet = pin_pkarr::build_packet(
+            &pin_derive::channel_locator_seed(&k),
+            &pin_channel::manifest_records(pin_channel::DELETED_POINTER),
+        )
+        .unwrap();
+        pin_pkarr::remember_published(&packet);
+        crate::own_manifest::keep_deleted_marker(&ctx.doc, ctx.author_id, &key)
+            .await
+            .expect("kept");
+
+        let reply = answer(&ctx, &key, STRANGER).await.expect("answered");
+        assert!(!reply.with_object);
+        let reply = pin_rpc::decode_pointer_reply(&reply.bytes).unwrap();
+        let (records, _) = pin_pkarr::verify_relay_payload(&key, &reply.packet)
+            .expect("the marker verifies against the key asked for");
+        assert_eq!(
+            pin_channel::manifest_url_in(&records).as_deref(),
+            Some(pin_channel::DELETED_POINTER)
+        );
     }
 
     #[tokio::test]
