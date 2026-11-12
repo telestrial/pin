@@ -51,7 +51,9 @@ import {
   expireFakeConversations,
   expireFakeTallies,
   fakeChannelLocatorNativeModule,
+  getCurrentWorld,
   publishFakeConversations,
+  publishFakeDirectory,
   publishFakeTallies,
   publishInWorld,
   unanswerChannelPointer,
@@ -77,7 +79,7 @@ beforeAll(async () => {
 })
 
 function publish() {
-  publishInWorld(
+  return publishInWorld(
     THEIR_APP_KEY,
     channelKeyFromBase64(KEY),
     JSON.stringify({
@@ -121,14 +123,60 @@ async function openOnce() {
 
 describe('integration: a channel whose author has gone offline', () => {
   let me: FakeAccount
+  let published: ReturnType<typeof publish>
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
     me = createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' })
     mountAs(me)
-    publish()
+    published = publish()
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  // The two verdicts a visit infers rather than reads (`pin_curator::gone`), each needing two
+  // reads far enough apart, through Rust's own rule (`channel_visit_miss` in the fake visit).
+  it('says a channel is no longer available when its pointer is absent twice, a keep-alive apart, while its author runs without it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-12T10:00:00Z'))
+    await publishFakeDirectory(THEM, { channels: [] })
+    await openOnce()
+    expireChannelPointer(channelKeyFromBase64(KEY))
+
+    vi.setSystemTime(new Date('2026-11-12T10:10:00Z'))
+    view()
+    await screen.findByRole('heading', { name: 'Their channel' })
+    expect(screen.getByText(HELD_NOTICE)).toBeInTheDocument()
+    cleanup()
+
+    vi.setSystemTime(new Date('2026-11-12T10:40:00Z'))
+    view()
+    expect(
+      await screen.findByText('This channel is no longer available.'),
+    ).toBeInTheDocument()
+  })
+
+  it('says a channel is no longer available when its current pointer names a missing object an hour apart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-12T10:00:00Z'))
+    await openOnce()
+    getCurrentWorld().objects.delete(published.objectId)
+
+    vi.setSystemTime(new Date('2026-11-12T10:10:00Z'))
+    view()
+    expect(
+      await screen.findByText('Couldn’t reach this channel right now.'),
+    ).toBeInTheDocument()
+    cleanup()
+
+    vi.setSystemTime(new Date('2026-11-12T11:10:00Z'))
+    view()
+    expect(
+      await screen.findByText('This channel is no longer available.'),
+    ).toBeInTheDocument()
+  })
 
   it('shows what was read last when the pointer has expired, and says so', async () => {
     await openOnce()

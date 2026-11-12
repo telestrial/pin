@@ -29,6 +29,7 @@ import {
   channel_seal,
   channel_seal_tallies,
   channel_sighting_after,
+  channel_visit_miss,
   comment_collection,
   comment_plan,
   comment_withdrawal_plan,
@@ -671,6 +672,35 @@ async function fakeLookUpPerson(appKeyHex: string, did: string) {
   return { kind: 'read', record, freshness: 'fresh' }
 }
 
+/** What `did`'s directory, read now from the fake world, says about one channel, as
+ *  `pin_curator::discover::listed_now` reads it from the DHT and Sia: not read when nobody
+ *  answers, nothing is published or the blob will not download. */
+function fakeListedNow(
+  did: string,
+  channelID: string,
+): 'lists' | 'omits' | 'notRead' {
+  const key = keyOf(did)
+  if (fakeUnansweredKeys.has(key)) return 'notRead'
+  const world = getCurrentWorld()
+  const url = pkarr_rejoin_txt(
+    JSON.stringify(world.pkarr.get(key) ?? []),
+    '_dir',
+  )
+  if (!url) return 'notRead'
+  const object = world.objects.get(fakeObjectID(url) ?? '')
+  if (!object) return 'notRead'
+  try {
+    const directory = JSON.parse(new TextDecoder().decode(object.bytes)) as {
+      channels?: { channelID?: string; key?: string }[]
+    }
+    return directory.channels?.some((c) => c.channelID === channelID && c.key)
+      ? 'lists'
+      : 'omits'
+  } catch {
+    return 'notRead'
+  }
+}
+
 export function fakeVisitModule() {
   return {
     lookUpPerson: fakeLookUpPerson,
@@ -727,21 +757,59 @@ export function fakeVisitModule() {
           : undefined
         return JSON.parse(ladder_decide(answered, named, heldURL))
       }
-      const manifestPick = pick(
-        locatorKeyFor(channelKey),
-        '_c0',
-        held?.manifestURL,
-      )
-      if (manifestPick.kind === 'unknown') {
-        return { kind: 'unreachable', reason: `${channelID}: nobody answered` }
+      // A read that opened nothing, judged and recorded by Rust's rule
+      // (`pin_curator::sightings::visit_miss`), answering why it is gone if it is.
+      const miss = async (
+        pointer: 'deleted' | 'current' | 'absent' | 'unknown',
+        directory: 'lists' | 'omits' | 'notRead',
+        objectMissing: boolean,
+      ): Promise<string | null> => {
+        const out = JSON.parse(
+          channel_visit_miss(
+            heldSighting(rkey),
+            pointer,
+            directory,
+            objectMissing,
+            now,
+          ),
+        ) as { gone: string | null; sighting: unknown }
+        if (out.sighting) await putSighting(rkey, JSON.stringify(out.sighting))
+        return out.gone
       }
-      if (manifestPick.kind === 'absent') return { kind: 'absent' }
+      // The pointer alone first, as `visit_channel` reads it, then the URL read last.
+      const locatorKey = locatorKeyFor(channelKey)
+      let manifestPick = pick(locatorKey, '_c0', undefined)
       if (manifestPick.kind === 'deleted') {
+        await miss('deleted', 'notRead', false)
         return { kind: 'gone', why: 'deleted' }
+      }
+      if (manifestPick.kind === 'absent' || manifestPick.kind === 'unknown') {
+        const why = await miss(
+          manifestPick.kind,
+          manifestPick.kind === 'absent'
+            ? fakeListedNow(author, channelID)
+            : 'notRead',
+          false,
+        )
+        if (why) return { kind: 'gone', why }
+        manifestPick = pick(locatorKey, '_c0', held?.manifestURL)
+        if (manifestPick.kind === 'unknown') {
+          return {
+            kind: 'unreachable',
+            reason: `${channelID}: nobody answered`,
+          }
+        }
+        if (manifestPick.kind !== 'url') return { kind: 'absent' }
       }
       const { url: manifestURL, freshness } = manifestPick
       const bytes = world.objects.get(fakeObjectID(manifestURL) ?? '')?.bytes
       if (!bytes) {
+        // A current pointer names a current object, so that object missing counts; a held
+        // URL never does.
+        if (freshness === 'fresh') {
+          const why = await miss('current', 'notRead', true)
+          if (why) return { kind: 'gone', why }
+        }
         const [, readGone] = channel_read_errors()
         return { kind: 'unreachable', reason: `${readGone}: ${manifestURL}` }
       }
