@@ -105,13 +105,19 @@ pub struct EngagementContext<N: crate::net::Network> {
 pub struct FoldLock {
     take: async_channel::Receiver<()>,
     give: async_channel::Sender<()>,
+    /// Who holds it now, for a waiter's log line.
+    holder: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl Default for FoldLock {
     fn default() -> Self {
         let (give, take) = async_channel::bounded(1);
         let _ = give.try_send(());
-        Self { take, give }
+        Self {
+            take,
+            give,
+            holder: Default::default(),
+        }
     }
 }
 
@@ -124,13 +130,22 @@ impl FoldLock {
     /// Wait for the lock, saying so when the wait runs long.
     pub(crate) async fn hold(&self, who: &str) -> FoldHeld<'_> {
         let asked = n0_future::time::Instant::now();
+        let held_by = self.holder.lock().map(|h| h.clone()).unwrap_or_default();
         let _ = self.take.recv().await;
         let waited = asked.elapsed();
         if waited >= FOLD_WAIT_SAID {
             log::warn!(
-                "curator {who}: waited {}s for the other holder to finish",
-                waited.as_secs()
+                "curator {who}: waited {}s for {} to finish",
+                waited.as_secs(),
+                if held_by.is_empty() {
+                    "the other holder"
+                } else {
+                    held_by.as_str()
+                }
             );
+        }
+        if let Ok(mut holder) = self.holder.lock() {
+            *holder = who.to_string();
         }
         FoldHeld(self)
     }
@@ -2139,7 +2154,21 @@ async fn publish_floor<N: crate::net::Network>(
     seated: bool,
     outcome: &mut EngagementOutcome,
 ) {
-    let _held = ctx.floor_lock.hold("floor").await;
+    let who = format!(
+        "floor ({}) {}",
+        if outcome.floor_lane {
+            "floor lane"
+        } else if outcome.knocks_taken {
+            "knocks"
+        } else {
+            "pass"
+        },
+        channel_id.chars().take(8).collect::<String>()
+    );
+    let _held = ctx.floor_lock.hold(&who).await;
+    let started = n0_future::time::Instant::now();
+    let mut steps: Vec<(&str, Duration)> = Vec::new();
+    let mut step = n0_future::time::Instant::now();
     outcome.floors += 1;
     // The member tree first, for a channel anyone has been seated in: somebody just seated is
     // waiting on it for their key, where the counts and conversations below can wait the
@@ -2172,6 +2201,8 @@ async fn publish_floor<N: crate::net::Network>(
                     .push(problem(channel_id, "member tree", &e));
             }
         }
+        steps.push(("member tree", step.elapsed()));
+        step = n0_future::time::Instant::now();
     }
     match publish_channel_conversations(ctx, channel_id, k).await {
         Ok(true) => outcome.comments.published_floor += 1,
@@ -2183,6 +2214,8 @@ async fn publish_floor<N: crate::net::Network>(
                 .push(problem(channel_id, "conversations floor", &e));
         }
     }
+    steps.push(("conversations", step.elapsed()));
+    step = n0_future::time::Instant::now();
     match publish_channel_tallies(ctx, channel_id, k).await {
         Ok(true) => outcome.published += 1,
         Ok(false) => {}
@@ -2192,6 +2225,20 @@ async fn publish_floor<N: crate::net::Network>(
                 .problems
                 .push(problem(channel_id, "tallies floor", &e));
         }
+    }
+    steps.push(("tallies", step.elapsed()));
+    // A floor holds the lock every other floor waits on, so one that runs long says where
+    // the time went.
+    if started.elapsed() >= FOLD_WAIT_SAID {
+        log::warn!(
+            "curator {who}: took {}s ({})",
+            started.elapsed().as_secs(),
+            steps
+                .iter()
+                .map(|(what, took)| format!("{what} {}s", took.as_secs()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
 }
 
@@ -3215,7 +3262,21 @@ pub async fn run_engagement_loop<N: crate::net::Network>(
         let mut out_of_band = false;
         loop {
             let crawl = crawl_this_pass(ticks, crawl_every, out_of_band);
+            let started = n0_future::time::Instant::now();
             on_pass(engagement_once(&ctx, &own_did, now_iso(), crawl, out_of_band).await);
+            // A pass that runs long holds back the next one, and an ask waits behind it.
+            if started.elapsed() >= FOLD_WAIT_SAID {
+                log::warn!(
+                    "curator engagement: a {} pass {} took {}s",
+                    if crawl { "crawling" } else { "fold-only" },
+                    if out_of_band {
+                        "out of band"
+                    } else {
+                        "on the cadence"
+                    },
+                    started.elapsed().as_secs()
+                );
+            }
 
             let scheduled = async {
                 let timer = async {
