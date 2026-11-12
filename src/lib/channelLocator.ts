@@ -15,6 +15,7 @@ import { channelKeyFromBase64 } from '../core/crypto'
 import {
   ChannelDeletedError,
   ChannelGoneError,
+  ChannelKeyNotHeldError,
   type FetchChannel,
 } from '../core/feed'
 import { CHANNEL_MANIFEST_VERSION, type ChannelManifest } from '../core/types'
@@ -98,9 +99,12 @@ export async function resolveChannelBytes(
 }
 
 /** A channel read's error as `ChannelDeletedError` or `ChannelGoneError` when the Curator
- *  says it is one (`pin_channel::read_error_kind`), unchanged otherwise. */
+ *  says it is one (`pin_channel::read_error_kind`), `ChannelKeyNotHeldError` when it is a
+ *  members-only channel this identity holds no key for (`isKeyNotHeld`), unchanged
+ *  otherwise. */
 async function typedReadError(e: unknown): Promise<unknown> {
   const message = e instanceof Error ? e.message : String(e)
+  if (isKeyNotHeld(message)) return new ChannelKeyNotHeldError(message)
   await ensureWasm()
   switch (channel_read_error_kind(message)) {
     case 'deleted':

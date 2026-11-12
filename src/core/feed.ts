@@ -220,6 +220,11 @@ export class ChannelDeletedError extends Error {}
  *  generations old looks the same, so this keeps what was held where deleted does not. */
 export class ChannelGoneError extends Error {}
 
+/** A channel read of a members-only channel this identity holds no key for yet: genuine and
+ *  signed, and unreadable here — after a Follow on a Private channel, until the author
+ *  approves and the key is climbed to. Waiting, not a failure. */
+export class ChannelKeyNotHeldError extends Error {}
+
 export type FetchChannel = (
   // The channel's author's did:dht, which its manifest must be signed by.
   author: string,
@@ -283,8 +288,12 @@ export async function buildHomeFeed(
       // Its author said so. Nothing of it stays, not even a copy held from before.
     } else {
       const cached = prevManifests[sub.channelID]
-      if (result.reason instanceof ChannelGoneError) {
-        // Gone or a stale pointer: what was held stays, and the absence is no failure.
+      if (
+        result.reason instanceof ChannelGoneError ||
+        result.reason instanceof ChannelKeyNotHeldError
+      ) {
+        // Gone or a stale pointer, or a key not held yet: what was held stays, and none of
+        // them is a failure.
         if (cached) pushEntries(sub, cached)
       } else if (cached) {
         // Keep last-known content — the DHT will catch up on a later refresh.
