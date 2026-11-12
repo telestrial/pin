@@ -105,7 +105,8 @@ pub async fn invite(
             .await
             .is_none()
         {
-            seal_box(doc, author_id, app_key, channel_key, seat).await?;
+            let epoch = Tree::from_roster(&seats).epoch();
+            seal_box(doc, author_id, app_key, channel_key, seat, epoch).await?;
             asks.deliver();
             asks.publish_directory();
         }
@@ -121,7 +122,9 @@ pub async fn invite(
         added_at: now_iso.to_string(),
         removed_at: None,
     };
-    seal_box(doc, author_id, app_key, channel_key, &seat).await?;
+    // Seating moves no epoch, so the roster before this seat says the epoch after it.
+    let epoch = Tree::from_roster(&seats).epoch();
+    seal_box(doc, author_id, app_key, channel_key, &seat, epoch).await?;
     write_seat(doc, author_id, &channel_id, &seat).await?;
     seated(asks);
     // `get` tells a member's devices from a stranger's by the reach the crawl holds for
@@ -146,6 +149,7 @@ async fn seal_box(
     app_key: &[u8; 32],
     channel_key: &[u8; 32],
     seat: &Seat,
+    epoch: u32,
 ) -> Result<(), String> {
     let enc_key = pin_crypto::b64_decode(&seat.enc_key)
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
@@ -157,6 +161,7 @@ async fn seal_box(
         &enc_key,
         seat.leaf,
         &seat.id,
+        epoch,
     )?;
     write_record(
         doc,

@@ -38,6 +38,12 @@ pub struct Invitation {
     /// The seating this invitation is for, so a box and the roster entry behind it can be
     /// matched.
     pub seat_id: String,
+    /// The epoch the channel was at when the invitee was seated.
+    pub epoch: u32,
+    /// The content key of that epoch, base64: what the invitee reads with the moment the
+    /// box is taken. The member tree is how later rotations reach them; seating moves no
+    /// epoch, so this is the key the tree would give them too.
+    pub content_key: String,
     /// The author's signature over everything above, base64.
     pub sig: String,
 }
@@ -59,6 +65,8 @@ fn signing_bytes(
     invitee: &str,
     leaf: u64,
     seat_id: &str,
+    epoch: u32,
+    content_key: &str,
 ) -> Vec<u8> {
     let mut out = SIGNING_DOMAIN.to_vec();
     for field in [
@@ -68,6 +76,8 @@ fn signing_bytes(
         invitee,
         &leaf.to_string(),
         seat_id,
+        &epoch.to_string(),
+        content_key,
     ] {
         out.extend_from_slice(&(field.len() as u32).to_be_bytes());
         out.extend_from_slice(field.as_bytes());
@@ -79,7 +89,8 @@ fn signing_bytes(
 /// base64.
 ///
 /// `author_seed` is the author's did:dht seed and `author_app_key` what their encryption
-/// key derives from; `invitee_enc_key` is the encryption key the invitee publishes.
+/// key derives from; `invitee_enc_key` is the encryption key the invitee publishes; `epoch`
+/// is the channel's epoch at the seating, whose content key the invitation carries.
 #[allow(clippy::too_many_arguments)]
 pub fn seal_invitation(
     author_app_key: &[u8; 32],
@@ -88,7 +99,13 @@ pub fn seal_invitation(
     invitee_enc_key: &[u8; 32],
     leaf: u64,
     seat_id: &str,
+    epoch: u32,
 ) -> Result<String, String> {
+    let content_key = pin_crypto::b64_encode(&pin_derive::channel_content_key(
+        author_app_key,
+        &pin_crypto::channel_id(channel_key),
+        epoch,
+    ));
     let author_seed = pin_derive::did_dht_seed(author_app_key);
     let author = format!("did:dht:{}", pin_pkarr::public_key_from_seed(&author_seed)?);
     let author_enc_key = pin_crypto::b64_encode(&pin_crypto::enc_public(
@@ -104,6 +121,8 @@ pub fn seal_invitation(
             invitee,
             leaf,
             seat_id,
+            epoch,
+            &content_key,
         ),
     )?;
     let invitation = Invitation {
@@ -113,6 +132,8 @@ pub fn seal_invitation(
         invitee: invitee.to_string(),
         leaf,
         seat_id: seat_id.to_string(),
+        epoch,
+        content_key,
         sig,
     };
     let json = serde_json::to_vec(&invitation).map_err(|e| format!("encode invitation: {e}"))?;
@@ -149,6 +170,8 @@ pub fn open_invitation(
             &invitation.invitee,
             invitation.leaf,
             &invitation.seat_id,
+            invitation.epoch,
+            &invitation.content_key,
         ),
         &invitation.sig,
     )
@@ -183,11 +206,16 @@ mod tests {
 
     #[test]
     fn the_invitee_opens_an_invitation_signed_by_its_author() {
-        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap();
+        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap();
         let invitation = open_invitation(&BOB, &did(&BOB), &sealed).unwrap();
         assert_eq!(invitation.author, did(&AUTHOR));
         assert_eq!(invitation.leaf, 5);
         assert_eq!(invitation.seat_id, "seat1");
+        assert_eq!(invitation.epoch, 2);
+        assert_eq!(
+            pin_crypto::b64_decode(&invitation.content_key).unwrap(),
+            pin_derive::channel_content_key(&AUTHOR, &pin_crypto::channel_id(&K), 2)
+        );
         assert_eq!(invitation.channel_id().unwrap(), pin_crypto::channel_id(&K));
         assert_eq!(
             pin_crypto::b64_decode(&invitation.author_enc_key).unwrap(),
@@ -200,14 +228,14 @@ mod tests {
 
     #[test]
     fn nobody_else_opens_it() {
-        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap();
+        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap();
         assert!(open_invitation(&CAROL, &did(&CAROL), &sealed).is_err());
     }
 
     #[test]
     fn an_invitation_for_somebody_else_is_refused_even_sealed_to_me() {
         // Bob opens his own box and re-seals its contents to carol: still bob's invitation.
-        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap();
+        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap();
         let invitation = open_invitation(&BOB, &did(&BOB), &sealed).unwrap();
         let resealed = pin_crypto::b64_encode(
             &pin_crypto::seal_to(&enc(&CAROL), &serde_json::to_vec(&invitation).unwrap()).unwrap(),
@@ -219,7 +247,8 @@ mod tests {
     #[test]
     fn a_forged_or_altered_invitation_is_refused() {
         // Signed by mallory while naming the author.
-        let sealed = seal_invitation(&[9u8; 32], &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap();
+        let sealed =
+            seal_invitation(&[9u8; 32], &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap();
         let mut forged = open_invitation(&BOB, &did(&BOB), &sealed).unwrap();
         forged.author = did(&AUTHOR);
         let reseal = |inv: &Invitation| {
@@ -233,7 +262,7 @@ mod tests {
         let genuine = open_invitation(
             &BOB,
             &did(&BOB),
-            &seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap(),
+            &seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap(),
         )
         .unwrap();
         let changes: Vec<Box<dyn Fn(&mut Invitation)>> = vec![
@@ -241,6 +270,8 @@ mod tests {
             Box::new(|i| i.seat_id = "seat2".into()),
             Box::new(|i| i.channel_key = pin_crypto::b64_encode(&[8u8; 32])),
             Box::new(|i| i.author_enc_key = pin_crypto::b64_encode(&[4u8; 32])),
+            Box::new(|i| i.epoch = 3),
+            Box::new(|i| i.content_key = pin_crypto::b64_encode(&[5u8; 32])),
         ];
         for change in changes {
             let mut altered = genuine.clone();
@@ -251,7 +282,7 @@ mod tests {
 
     #[test]
     fn an_invitation_crosses_as_these_keys() {
-        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1").unwrap();
+        let sealed = seal_invitation(&AUTHOR, &K, &did(&BOB), &enc(&BOB), 5, "seat1", 2).unwrap();
         let invitation = open_invitation(&BOB, &did(&BOB), &sealed).unwrap();
         let json = serde_json::to_value(&invitation).unwrap();
         let mut keys: Vec<&str> = json
@@ -267,6 +298,8 @@ mod tests {
                 "author",
                 "authorEncKey",
                 "channelKey",
+                "contentKey",
+                "epoch",
                 "invitee",
                 "leaf",
                 "seatId",
