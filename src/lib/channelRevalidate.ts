@@ -14,11 +14,17 @@
 // and calls `applyIfChanged` directly, no read. A polled manifest and a pushed one land
 // by the same path.
 
+import {
+  pull_collection,
+  pull_mark_gone,
+} from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, SubscriptionRef } from '../core/types'
+import { ensureWasm } from '../core/wasm'
 import { useFeedStore } from '../stores/feed'
 import { decodeChannelManifest } from './channelLocator'
 import { getRecord } from './docs'
+import type { GoneWhy } from './visit'
 
 /** The collection the Curator's pull loop caches subscribed manifests into. Must
  *  match `SUB_COLLECTION` in crates/pin-curator. */
@@ -78,4 +84,28 @@ export async function applyCachedChannel(
   } catch {
     return false
   }
+}
+
+/** Read the Curator's verdict on a channel this identity reads out of its pull mark, and
+ *  record it in the feed: a channel judged gone (`pin_curator::gone`) leaves the feed, and
+ *  one no longer judged gone comes back from its cache. Returns the verdict.
+ *
+ *  Never throws. A mark that is unreadable or has not arrived reads as no verdict, which
+ *  leaves the channel showing; a later event reads it again. */
+export async function applyGoneVerdict(
+  sub: SubscriptionRef,
+): Promise<GoneWhy | null> {
+  let why: GoneWhy | null = null
+  try {
+    await ensureWasm()
+    const mark = await getRecord(pull_collection(), sub.channelID)
+    why = mark ? ((pull_mark_gone(mark) as GoneWhy | undefined) ?? null) : null
+  } catch {
+    why = null
+  }
+  const feed = useFeedStore.getState()
+  const was = feed.gone[sub.channelID] ?? null
+  feed.setGone(sub.channelID, why)
+  if (was !== null && why === null) await applyCachedChannel(sub)
+  return why
 }

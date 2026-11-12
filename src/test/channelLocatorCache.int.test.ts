@@ -32,7 +32,11 @@ import {
   makeCachingLocatorReader,
 } from '../lib/channelLocator'
 import { resolveLocator } from '../lib/channelLocatorNative'
-import { applyCachedChannel, applyIfChanged } from '../lib/channelRevalidate'
+import {
+  applyCachedChannel,
+  applyGoneVerdict,
+  applyIfChanged,
+} from '../lib/channelRevalidate'
 import { useFeedStore } from '../stores/feed'
 import { fakeDocStore as docStore, sealAsAuthor } from './fakeModules'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
@@ -456,6 +460,71 @@ describe('integration: revalidate fills the feed in out of band', () => {
     const entriesAfter = useFeedStore.getState().entries
     expect(await applyCachedChannel(sub)).toBe(false)
     expect(useFeedStore.getState().entries).toBe(entriesAfter)
+  })
+
+  it('applyGoneVerdict keeps a channel judged gone out of the feed until the verdict clears', async () => {
+    // The pull loop writes its verdict on the channel's pull mark (`pin_curator::gone`);
+    // standing in for the loop is a direct write of a mark in the shape it keeps, read back
+    // through Rust's own parse (`pull_mark_gone`).
+    const app = createFakeApp()
+    const alice = app.createAccount({
+      did: 'did:plc:alice8',
+      handle: 'alice8.test',
+    })
+    const created = await createChannel(alice.client, {
+      channelKey: await newChannelKey(),
+      name: 'Going',
+      description: '',
+    })
+    const v1 = withPost(created.manifest, 'a post')
+    await commitChannelManifest(alice.appKeyHex, created.channelKey, v1)
+    const sub = subFor(created.channelID, created.channelKey, alice.didDht)
+    docStore.set(
+      `sub/${created.channelID}`,
+      new TextEncoder().encode(
+        sealAsAuthor(
+          alice.appKeyHex,
+          channelKeyFromBase64(created.channelKey),
+          JSON.stringify(v1),
+        ),
+      ),
+    )
+    applyIfChanged(sub, v1)
+    expect(useFeedStore.getState().entries).toHaveLength(1)
+
+    const mark = (gone: object | undefined) =>
+      docStore.set(
+        `pull/${created.channelID}`,
+        new TextEncoder().encode(
+          JSON.stringify({
+            url: 'sia://m',
+            cached: 'h',
+            ...(gone && { gone }),
+          }),
+        ),
+      )
+    mark({ why: 'deleted', since: 1, checked: 1 })
+    expect(await applyGoneVerdict(sub)).toBe('deleted')
+    expect(useFeedStore.getState().entries).toHaveLength(0)
+    expect(useFeedStore.getState().gone).toEqual({
+      [created.channelID]: 'deleted',
+    })
+
+    // Whatever reaches the feed for it afterwards stays out.
+    applyIfChanged(sub, v1)
+    await applyCachedChannel(sub)
+    expect(useFeedStore.getState().entries).toHaveLength(0)
+    useFeedStore.getState().setChannelReader(async () => v1)
+    await useFeedStore.getState().refresh([sub])
+    expect(useFeedStore.getState().entries).toHaveLength(0)
+
+    // A read that opens it again clears the verdict, and its cache comes back.
+    mark(undefined)
+    expect(await applyGoneVerdict(sub)).toBe(null)
+    expect(useFeedStore.getState().gone).toEqual({})
+    expect(useFeedStore.getState().entries.map((e) => e.item.summary)).toEqual([
+      'a post',
+    ])
   })
 
   it('applyCachedChannel is a no-op when nothing is cached yet', async () => {

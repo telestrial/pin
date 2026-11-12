@@ -17,6 +17,7 @@ import {
   type PortalResolver,
   targetOf,
 } from '../lib/repost'
+import type { GoneWhy } from '../lib/visit'
 
 // Channels are read via the locator (pkarr → Sia). That reader needs the Sia
 // sdk, so App injects it (useChannelReader) once connected. Until then reads
@@ -86,6 +87,9 @@ type FeedState = {
   // of a channel can be told which of theirs has gone dead, and by the resolution pass
   // so it knows what is still worth asking about.
   portals: PortalCache
+  // Channels this identity reads that the Curator judged gone, and why
+  // (`pin_curator::gone`). Their posts are kept out of the feed; the sidebar says why.
+  gone: Record<string, GoneWhy>
   loading: boolean
   lastRefreshedAt: string | null
   // How channels are read. Defaults to a not-ready reject; App injects the
@@ -111,6 +115,9 @@ type FeedState = {
   applyManifest: (sub: SubscriptionRef, manifest: ChannelManifest) => void
   setManifest: (channelID: string, manifest: ChannelManifest) => void
   removeChannel: (channelID: string) => void
+  // Record the Curator's verdict on a channel: a reason takes its posts out of the feed,
+  // null puts the channel back for its next read to fill in.
+  setGone: (channelID: string, why: GoneWhy | null) => void
   reset: () => void
 }
 
@@ -127,6 +134,7 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
   errors: [],
   manifests: {},
   portals: {},
+  gone: {},
   loading: false,
   lastRefreshedAt: null,
   channelReader: notReady,
@@ -151,7 +159,8 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
       renderable(get().portals),
     )
     const gone = (channelID: string) =>
-      (removedAt.get(channelID) ?? 0) > startedAt
+      (removedAt.get(channelID) ?? 0) > startedAt ||
+      get().gone[channelID] !== undefined
     set({
       entries: result.entries.filter(
         (e) => !gone(contributingChannelOf(e).channelID),
@@ -217,6 +226,8 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
   },
   applyManifest: (sub, manifest) =>
     set((s) => {
+      // A channel judged gone shows none of its posts, whatever reaches the feed for it.
+      if (s.gone[sub.channelID] !== undefined) return s
       // What this channel contributed, which for a portal is the channel circulating
       // it rather than the one that wrote it. Matching on `e.channel` would leave a
       // portal behind as a duplicate every time its channel updated.
@@ -253,12 +264,25 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
       }
     })
   },
+  setGone: (channelID, why) => {
+    if ((get().gone[channelID] ?? null) === why) return
+    if (why === null) {
+      set((s) => {
+        const { [channelID]: _, ...gone } = s.gone
+        return { gone }
+      })
+      return
+    }
+    get().removeChannel(channelID)
+    set((s) => ({ gone: { ...s.gone, [channelID]: why } }))
+  },
   reset: () =>
     set({
       entries: [],
       errors: [],
       manifests: {},
       portals: {},
+      gone: {},
       loading: false,
       lastRefreshedAt: null,
     }),

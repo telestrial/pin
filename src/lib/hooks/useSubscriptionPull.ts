@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { readChannels } from '../../stores/reading'
-import { applyCachedChannel } from '../channelRevalidate'
+import { applyCachedChannel, applyGoneVerdict } from '../channelRevalidate'
 import { openDocs, startPullLoop, subscribeDocChanges } from '../docs'
 
 // The frontend half of the Curator's pull loop.
@@ -21,6 +21,9 @@ import { openDocs, startPullLoop, subscribeDocChanges } from '../docs'
 // churn.
 
 const SUB_COLLECTION = 'sub'
+/** The pull loop's per-channel marks, which carry its gone verdict. Must match
+ *  `PULL_COLLECTION` in crates/pin-derive. */
+const PULL_COLLECTION = 'pull'
 
 export function useSubscriptionPull() {
   const client = useAuthStore((s) => s.client)
@@ -39,9 +42,19 @@ export function useSubscriptionPull() {
       void applyCachedChannel(sub)
     }
 
-    const applyAllCached = () => {
+    const applyGone = (channelID: string) => {
+      const sub = readChannels().find((s) => s.channelID === channelID)
+      if (!sub || cancelled) return
+      void applyGoneVerdict(sub)
+    }
+
+    // Verdicts first, so a channel judged gone never flashes its cached posts.
+    const applyAllCached = async () => {
       if (cancelled) return
-      for (const sub of readChannels()) {
+      const subs = readChannels()
+      await Promise.all(subs.map((sub) => applyGoneVerdict(sub)))
+      if (cancelled) return
+      for (const sub of subs) {
         void applyCachedChannel(sub)
       }
     }
@@ -68,15 +81,19 @@ export function useSubscriptionPull() {
           void applyCached(rkey)
           return
         }
+        if (collection === PULL_COLLECTION) {
+          applyGone(rkey)
+          return
+        }
         // A stream-level event names no record. It's the signal that content finished
         // downloading, which is precisely when an earlier read may have come up empty,
         // so re-check the set. Bounded by the subscription count.
-        if (collection === '') applyAllCached()
+        if (collection === '') void applyAllCached()
       })
 
       // Whatever a previous session left cached is current enough to show immediately,
       // rather than waiting out the first pass.
-      applyAllCached()
+      await applyAllCached()
       // A climb that reaches no key says why, every pass it keeps failing — the desktop log
       // line's counterpart. Silent otherwise, like the rest of the pass report.
       await startPullLoop(key, (report) => {
