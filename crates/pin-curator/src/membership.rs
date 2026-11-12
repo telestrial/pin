@@ -413,17 +413,23 @@ async fn climb<N: Network>(
     //
     // By the one route (`peer::read_owned`) and deliberately NOT down the rest of the ladder
     // (`crate::ladder`): no held URL stands in when the pointer names nothing. What a member
-    // holds is the KEY the last climb reached, and an author who is away cannot rotate it, so
-    // an absent pointer reads as unpublished and that key stays current. A held tree URL
+    // holds is a KEY — the one its invitation carried, or the last climb's — and an author who
+    // is away cannot rotate it, so an absent pointer leaves that key current. A held tree URL
     // would buy nothing, and could do harm: nothing refuses an epoch that goes backwards, so
-    // climbing a tree older than the last one read could put a superseded key back. The one
-    // case a held URL would help — a new member whose first climb comes after the author's
-    // pointer has expired — has nothing held anyway.
+    // climbing a tree older than the last one read could put a superseded key back.
     let (records, _, _) = net
         .read_owned(&locator, &membership.author, true)
         .await
         .map_err(|e| Failure::Unreachable(format!("resolve member-tree pointer: {e}")))?;
     let Some(top_url) = pin_channel::members_url_in(&records) else {
+        // With a key held — the one the invitation carried, or a climb's — there is nothing
+        // to climb until a tree is published, and that key stays current until then.
+        if content_keys(doc, blobs, author_id, channel_id)
+            .await
+            .is_ok_and(|held| !held.is_empty())
+        {
+            return Ok(Climbed::Unchanged);
+        }
         return Ok(Climbed::Unpublished(locator));
     };
     let signer = pin_channel::Signer::Author(&membership.author);
@@ -707,7 +713,7 @@ mod tests {
         let channel = Channel::new(&world).await;
         let bob = Identity::new(&world, 2).await;
         let carol = Identity::new(&world, 3).await;
-        channel.seat(&bob).await;
+        channel.seat_without_key(&bob).await;
         channel.seat(&carol).await;
 
         // Nobody answering for the pointer's key is a failed lookup; an empty answer is what
@@ -823,6 +829,27 @@ mod tests {
         channel.publish().await;
         assert_eq!(
             pass(&bob).await,
+            ClimbOutcome {
+                unchanged: 1,
+                ..Default::default()
+            }
+        );
+    }
+
+    /// A MEMBER HOLDING A KEY HAS NOTHING TO CLIMB WHILE NO TREE IS PUBLISHED: the channel
+    /// counts as unchanged, never unpublished, so the pull loop does not retry it early.
+    #[tokio::test]
+    async fn no_tree_with_a_key_held_is_unchanged() {
+        let world = World::new();
+        let channel = Channel::new(&world).await;
+        let bob = Identity::new(&world, 2).await;
+        channel.seat(&bob).await;
+        world.put_packet(
+            &pin_channel::members_locator_key(&channel.key).unwrap(),
+            Vec::new(),
+        );
+        assert_eq!(
+            climb_with_reasons(&bob).await,
             ClimbOutcome {
                 unchanged: 1,
                 ..Default::default()
