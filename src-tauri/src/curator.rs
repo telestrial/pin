@@ -1110,13 +1110,14 @@ pub async fn curator_start_pull(
         readers: current_readers(&curator),
     };
     let loop_handle = sia.detach(async move {
-        pin_curator::run_pull_loop(ctx, PULL_CADENCE, |result| match result {
+        pin_curator::run_pull_loop(ctx, PULL_CADENCE, now_iso, |result| match result {
             Ok(o) => {
                 let c = &o.climb;
                 // A climb that reaches no key prints every pass it keeps failing, with why:
                 // a member waiting on a key is otherwise indistinguishable from one whose
                 // climb has nothing to do.
                 if o.cached > 0
+                    || o.gone > 0
                     || o.unresolved > 0
                     || o.dropped > 0
                     || o.failed > 0
@@ -1124,12 +1125,14 @@ pub async fn curator_start_pull(
                     || !c.problems.is_empty()
                 {
                     log::info!(
-                        "curator pull: cached {} from-peer {} unresolved {} failed {} dropped {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {}{}",
+                        "curator pull: cached {} from-peer {} unresolved {} failed {} dropped {} gone {} dormant {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {}{}",
                         o.cached,
                         o.from_peer,
                         o.unresolved,
                         o.failed,
                         o.dropped,
+                        o.gone,
+                        o.dormant,
                         c.climbed,
                         c.refused,
                         c.failed,

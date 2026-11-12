@@ -907,7 +907,9 @@ mod loops {
         };
         let passes = Arc::new(Mutex::new(0usize));
         let counter = passes.clone();
-        let spinning = crate::run_pull_loop(ctx, NEVER, move |_| *counter.lock().unwrap() += 1);
+        let spinning = crate::run_pull_loop(ctx, NEVER, String::new, move |_| {
+            *counter.lock().unwrap() += 1
+        });
         let drive = async {
             let reach = |n: usize| {
                 let passes = passes.clone();
@@ -2329,7 +2331,9 @@ mod visibility {
             .is_some()
         };
 
-        let out = crate::pull_once(&ctx).await.expect("pass");
+        let out = crate::pull_once(&ctx, "2026-11-11T00:00:00.000Z")
+            .await
+            .expect("pass");
         assert_eq!(out.dropped, 0);
         assert!(cached().await, "kept while alice is unread");
 
@@ -2339,7 +2343,9 @@ mod visibility {
             "2026-09-12T00:00:00.000Z",
         )
         .await;
-        let out = crate::pull_once(&ctx).await.expect("pass");
+        let out = crate::pull_once(&ctx, "2026-11-11T00:00:00.000Z")
+            .await
+            .expect("pass");
         assert_eq!(out.dropped, 1);
         assert!(
             !cached().await,

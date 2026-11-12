@@ -213,6 +213,10 @@ pub struct PullOutcome {
     pub tallies_skipped: usize,
     /// What climbing this identity's memberships did, before anything was read.
     pub climb: membership::ClimbOutcome,
+    /// Channels judged gone this pass (`crate::gone`).
+    pub gone: usize,
+    /// Channels judged gone on an earlier pass and not read on this one.
+    pub dormant: usize,
 }
 
 /// What the pull loop last cached for one channel: where it came from, and what it wrote.
@@ -221,18 +225,95 @@ pub struct PullOutcome {
 /// a peer instance syncing the same record. The pointer says the source hasn't moved; the
 /// cached hash says nothing has since overwritten the result. Either alone would let a
 /// clobbered cache sit stale until the author next published.
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+///
+/// And what earlier reads saw that one read cannot, for `crate::gone`: the watch while a
+/// read is suspicious, and the verdict once the channel is judged gone. Both empty on a
+/// channel read and cached as usual. Here rather than in a record of their own because
+/// both are about the same channel's reads, and a mark is written only when it moves.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Debug, Clone, Default)]
 struct PullMark {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
     cached: String,
+    #[serde(default, skip_serializing_if = "gone::Watch::is_clear")]
+    watch: gone::Watch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gone: Option<GoneMark>,
+}
+
+/// A channel this identity reads, judged gone (`crate::gone`). Its watch and its cached
+/// manifest stay: gone is dormant, never deleted, and an author who comes back finds it
+/// waiting.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct GoneMark {
+    why: gone::Why,
+    /// When it was first judged gone (Unix seconds).
+    since: i64,
+    /// When it was last read (Unix seconds).
+    checked: i64,
+    /// The content hash of the author's `directory/` record at that read, so the crawl
+    /// re-reading them — a sign they are about — brings the next read forward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+}
+
+/// How long a channel judged gone waits between reads, when nothing about its author moves.
+pub const GONE_RECHECK_SECS: i64 = 24 * 60 * 60;
+
+/// Whether a pass reads a channel. A gone one only once a day, or sooner when the crawl's
+/// record of its author has moved since it was last read.
+fn pull_due(held: Option<&PullMark>, author: Option<&str>, now: i64) -> bool {
+    match held.and_then(|m| m.gone.as_ref()) {
+        None => true,
+        Some(gone) => now - gone.checked >= GONE_RECHECK_SECS || author != gone.author.as_deref(),
+    }
+}
+
+/// The mark after a read that cached nothing, judged against what earlier reads saw.
+///
+/// A gone channel stays gone on anything short of a read that names an object which is
+/// there, which only a cache clears; what it records is that it was read, and when.
+fn after_miss(
+    held: Option<&PullMark>,
+    seen: gone::Seen,
+    author: Option<String>,
+    now: i64,
+) -> PullMark {
+    let mut mark = held.cloned().unwrap_or_default();
+    match (gone::judge(seen, &mark.watch, now), mark.gone.as_mut()) {
+        (gone::Verdict::Gone(why), None) => {
+            mark.watch = gone::Watch::default();
+            mark.gone = Some(GoneMark {
+                why,
+                since: now,
+                checked: now,
+                author,
+            });
+        }
+        (verdict, Some(was)) => {
+            was.checked = now;
+            was.author = author;
+            if let gone::Verdict::Undecided(watch) = verdict {
+                mark.watch = watch;
+            }
+        }
+        (gone::Verdict::Undecided(watch), None) => mark.watch = watch,
+        (gone::Verdict::There, None) => {}
+    }
+    mark
 }
 
 /// Whether a channel can be left alone without downloading its manifest.
 ///
 /// Named rather than inlined for the same reason the crawl's is: a wrong "no" costs one
-/// download, a wrong "yes" leaves a subscriber reading a stale channel indefinitely.
+/// download, a wrong "yes" leaves a subscriber reading a stale channel indefinitely. Never
+/// while anything about the channel is in question, since only a read clears it.
 fn may_skip_pull(held: Option<&PullMark>, current: &PullMark) -> bool {
-    held == Some(current)
+    held.is_some_and(|h| {
+        h.url == current.url && h.cached == current.cached && h.watch.is_clear() && h.gone.is_none()
+    })
 }
 
 /// The mark held for a channel, or None if this loop has never cached it.
@@ -1695,7 +1776,12 @@ fn pull_holdings(ctx: &PullContext) -> Holdings<'_> {
 /// Never gives up the whole pass for one channel. A channel that fails is counted and
 /// left for the next pass — one unreachable author must not stop the rest from being
 /// kept current.
-pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
+///
+/// A channel that reads as gone is judged by `crate::gone` and marked, not counted as a
+/// failure: it keeps its watch and its cached manifest, and is read again once a day or when
+/// its author shows signs of life.
+pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, String> {
+    let now = iso_secs(now_iso).unwrap_or(0);
     let settings = read_settings(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
 
     let reading = reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, &settings).await;
@@ -1705,7 +1791,7 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
     // Climb every membership first, so a rotation lands before this pass reads anything
     // sealed under the new key. A climb that cannot run costs the members-only channels
     // this pass and nothing else, so it never stops the pull.
-    let climb_net = match &ctx.readers {
+    let net = match &ctx.readers {
         Some(readers) => net::LiveNetwork::new(ctx.sia.clone()).with_peers(net::PeerRoute {
             readers: readers.clone(),
             doc: ctx.doc.clone(),
@@ -1714,14 +1800,8 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         }),
         None => net::LiveNetwork::new(ctx.sia.clone()),
     };
-    if let Ok(climb) = membership::climb_once(
-        &climb_net,
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        &ctx.app_key,
-    )
-    .await
+    if let Ok(climb) =
+        membership::climb_once(&net, &ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await
     {
         outcome.climb = climb;
     }
@@ -1732,6 +1812,31 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
             // make the next pass retry something that cannot succeed.
             continue;
         };
+        let held_mark = read_pull_mark(ctx, channel_id).await;
+        let author_seen = record_content_hash(
+            &ctx.doc,
+            ctx.author_id,
+            pin_derive::DIRECTORY_COLLECTION,
+            author,
+        )
+        .await;
+        if !pull_due(held_mark.as_ref(), author_seen.as_deref(), now) {
+            outcome.dormant += 1;
+            continue;
+        }
+        // A watch holds the key it was given; a followed author's channel holds only what
+        // their directory advertises, so that directory not listing it stops the read.
+        let key_elsewhere = reading
+            .channels
+            .iter()
+            .any(|c| c.channel_id == *channel_id && c.followed_name.is_none());
+        // What a read that cached nothing comes to, judged and recorded.
+        let missed = |seen: gone::Seen| {
+            let mark = after_miss(held_mark.as_ref(), seen, author_seen.clone(), now);
+            let newly = mark.gone.is_some() && held_mark.as_ref().is_none_or(|m| m.gone.is_none());
+            (mark, newly)
+        };
+
         // Independent of the manifest below: a channel whose posts haven't moved can still
         // have counts that have, so neither half's skip may stand in for the other's.
         pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
@@ -1739,19 +1844,42 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         // Nothing held: a held URL would read as unchanged and keep the cache as current.
         let read =
             read_manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
-        let (item_url, served) = match ladder::settle(read, pin_channel::manifest_url_in, None) {
+        let pointer = match ladder::settle(read, pin_channel::manifest_url_in, None) {
             (ladder::Pointer::Url { url, served, .. }, from) => {
                 if from == Some(peer::Source::Peer) {
                     outcome.from_peer += 1;
                 }
-                (url, served)
+                Ok((url, served))
             }
-            (ladder::Pointer::Deleted | ladder::Pointer::Nothing(ladder::Missed::Absent), _) => {
-                outcome.unresolved += 1;
-                continue;
-            }
+            (ladder::Pointer::Deleted, _) => Err(gone::PointerSeen::Deleted),
+            (ladder::Pointer::Nothing(ladder::Missed::Absent), _) => Err(gone::PointerSeen::Absent),
             (ladder::Pointer::Nothing(ladder::Missed::Unknown(_)), _) => {
-                outcome.failed += 1;
+                Err(gone::PointerSeen::Unknown)
+            }
+        };
+        let (item_url, served) = match pointer {
+            Ok(found) => found,
+            Err(pointer) => {
+                // An absent pointer means something only against the author's directory,
+                // read now.
+                let directory = if pointer == gone::PointerSeen::Absent {
+                    discover::directory_seen(&discover::listed_now(&net, author, channel_id).await)
+                } else {
+                    gone::DirectorySeen::NotRead
+                };
+                let (mark, newly) = missed(gone::Seen {
+                    pointer,
+                    directory,
+                    key_elsewhere,
+                    object_missing: false,
+                });
+                match (&mark.gone, pointer) {
+                    (Some(_), _) if newly => outcome.gone += 1,
+                    (Some(_), _) => outcome.dormant += 1,
+                    (None, gone::PointerSeen::Unknown) => outcome.failed += 1,
+                    (None, _) => outcome.unresolved += 1,
+                }
+                write_pull_mark(ctx, channel_id, &mark).await;
                 continue;
             }
         };
@@ -1764,10 +1892,9 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
         let mark = PullMark {
             url: item_url,
             cached: cached_hash.unwrap_or_default(),
+            ..PullMark::default()
         };
-        if !mark.cached.is_empty()
-            && may_skip_pull(read_pull_mark(ctx, channel_id).await.as_ref(), &mark)
-        {
+        if !mark.cached.is_empty() && may_skip_pull(held_mark.as_ref(), &mark) {
             outcome.skipped += 1;
             continue;
         }
@@ -1826,6 +1953,7 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
                                 &PullMark {
                                     url: mark.url,
                                     cached,
+                                    ..PullMark::default()
                                 },
                             )
                             .await;
@@ -1833,6 +1961,21 @@ pub async fn pull_once(ctx: &PullContext) -> Result<PullOutcome, String> {
                     }
                     Err(_) => outcome.failed += 1,
                 }
+            }
+            // A current pointer names a current object, so that object missing counts.
+            Err(e) if pin_sia::is_object_not_held(&e) => {
+                let (mark, newly) = missed(gone::Seen {
+                    pointer: gone::PointerSeen::Current,
+                    directory: gone::DirectorySeen::NotRead,
+                    key_elsewhere,
+                    object_missing: true,
+                });
+                match &mark.gone {
+                    Some(_) if newly => outcome.gone += 1,
+                    Some(_) => outcome.dormant += 1,
+                    None => outcome.failed += 1,
+                }
+                write_pull_mark(ctx, channel_id, &mark).await;
             }
             Err(_) => outcome.failed += 1,
         }
@@ -1975,12 +2118,13 @@ async fn drop_unsubscribed(ctx: &PullContext, wanted: &[(&str, &str, &str)]) -> 
 pub async fn run_pull_loop(
     ctx: PullContext,
     cadence: Duration,
+    now_iso: impl Fn() -> String,
     on_pass: impl Fn(Result<PullOutcome, String>),
 ) -> ! {
     let asked = ctx.asks.pull_asked();
     let mut retries = 0usize;
     loop {
-        let outcome = pull_once(&ctx).await;
+        let outcome = pull_once(&ctx, &now_iso()).await;
         let unpublished = matches!(&outcome, Ok(o) if o.climb.unpublished > 0);
         on_pass(outcome);
         let wait;
@@ -2353,6 +2497,7 @@ mod tests {
         PullMark {
             url: url.to_string(),
             cached: cached.to_string(),
+            ..PullMark::default()
         }
     }
 
@@ -2383,6 +2528,143 @@ mod tests {
         // anything else stays wrong until the author happens to publish again.
         let held = pull_mark("sia://a", "h1");
         assert!(!may_skip_pull(Some(&held), &pull_mark("sia://a", "h2")));
+    }
+
+    #[test]
+    fn a_channel_in_question_is_downloaded_whatever_its_pointer_says() {
+        // Only a read clears a watch or a gone verdict, so neither may be skipped past.
+        let mut watched = pull_mark("sia://a", "h1");
+        watched.watch.absent_since = Some(1);
+        assert!(!may_skip_pull(Some(&watched), &pull_mark("sia://a", "h1")));
+        let mut gone = pull_mark("sia://a", "h1");
+        gone.gone = Some(GoneMark {
+            why: gone::Why::ObjectMissing,
+            since: 1,
+            checked: 1,
+            author: None,
+        });
+        assert!(!may_skip_pull(Some(&gone), &pull_mark("sia://a", "h1")));
+    }
+
+    const NOW: i64 = 10_000_000;
+
+    fn seen(pointer: gone::PointerSeen, directory: gone::DirectorySeen) -> gone::Seen {
+        gone::Seen {
+            pointer,
+            directory,
+            key_elsewhere: true,
+            object_missing: false,
+        }
+    }
+
+    #[test]
+    fn a_deleted_channel_is_marked_gone_and_keeps_its_cache_mark() {
+        let held = pull_mark("sia://a", "h1");
+        let mark = after_miss(
+            Some(&held),
+            seen(gone::PointerSeen::Deleted, gone::DirectorySeen::NotRead),
+            Some("dir1".into()),
+            NOW,
+        );
+        assert_eq!(
+            mark.gone,
+            Some(GoneMark {
+                why: gone::Why::Deleted,
+                since: NOW,
+                checked: NOW,
+                author: Some("dir1".into()),
+            })
+        );
+        assert_eq!((mark.url.as_str(), mark.cached.as_str()), ("sia://a", "h1"));
+    }
+
+    #[test]
+    fn a_gone_channel_stays_gone_on_a_later_miss_and_records_the_read() {
+        let mut held = pull_mark("sia://a", "h1");
+        held.gone = Some(GoneMark {
+            why: gone::Why::Deleted,
+            since: NOW,
+            checked: NOW,
+            author: None,
+        });
+        // The marker lapses; a day later the pointer reads absent with the author running.
+        let later = NOW + GONE_RECHECK_SECS;
+        let mark = after_miss(
+            Some(&held),
+            seen(gone::PointerSeen::Absent, gone::DirectorySeen::Omits),
+            Some("dir2".into()),
+            later,
+        );
+        let gone = mark.gone.clone().expect("still gone");
+        assert_eq!(gone.why, gone::Why::Deleted, "the first reason is kept");
+        assert_eq!((gone.since, gone.checked), (NOW, later));
+        assert_eq!(gone.author.as_deref(), Some("dir2"));
+        assert_eq!(mark.watch.absent_since, Some(later));
+        // And a second reason to be gone does not replace the first.
+        let unadvertised = gone::Seen {
+            key_elsewhere: false,
+            ..seen(gone::PointerSeen::Unknown, gone::DirectorySeen::Omits)
+        };
+        let mark = after_miss(Some(&mark), unadvertised, None, later + 1);
+        assert_eq!(mark.gone.map(|g| g.why), Some(gone::Why::Deleted));
+    }
+
+    #[test]
+    fn an_unsettled_read_moves_only_the_watch() {
+        let mark = after_miss(
+            None,
+            seen(gone::PointerSeen::Absent, gone::DirectorySeen::Omits),
+            None,
+            NOW,
+        );
+        assert_eq!(mark.gone, None);
+        assert_eq!(mark.watch.absent_since, Some(NOW));
+        let again = after_miss(
+            Some(&mark),
+            seen(gone::PointerSeen::Absent, gone::DirectorySeen::Omits),
+            None,
+            NOW + gone::ABSENT_APART_SECS,
+        );
+        assert_eq!(again.gone.map(|g| g.why), Some(gone::Why::Unpublished));
+        assert!(again.watch.is_clear());
+    }
+
+    #[test]
+    fn nobody_answering_writes_nothing_new() {
+        let held = pull_mark("sia://a", "h1");
+        let mark = after_miss(
+            Some(&held),
+            seen(gone::PointerSeen::Unknown, gone::DirectorySeen::NotRead),
+            None,
+            NOW,
+        );
+        assert_eq!(mark, held);
+    }
+
+    #[test]
+    fn a_gone_channel_is_read_daily_or_when_its_author_moves() {
+        let mut held = pull_mark("sia://a", "h1");
+        assert!(
+            pull_due(Some(&held), Some("dir1"), NOW),
+            "not gone: every pass"
+        );
+        assert!(pull_due(None, None, NOW), "never read: every pass");
+        held.gone = Some(GoneMark {
+            why: gone::Why::Deleted,
+            since: NOW,
+            checked: NOW,
+            author: Some("dir1".into()),
+        });
+        assert!(!pull_due(
+            Some(&held),
+            Some("dir1"),
+            NOW + GONE_RECHECK_SECS - 1
+        ));
+        assert!(pull_due(Some(&held), Some("dir1"), NOW + GONE_RECHECK_SECS));
+        assert!(
+            pull_due(Some(&held), Some("dir2"), NOW + 1),
+            "the crawl re-read them"
+        );
     }
 
     // --- the tally cache ------------------------------------------------------

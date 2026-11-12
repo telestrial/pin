@@ -591,10 +591,13 @@ pub async fn start_pull_loop(
         pin_curator::run_pull_loop(
             ctx,
             std::time::Duration::from_secs(cadence_secs as u64),
+            || js_sys::Date::new_0().to_iso_string().into(),
             |result| {
                 let report = match &result {
                     Ok(o) => serde_json::json!({
                         "cached": o.cached,
+                        "gone": o.gone,
+                        "dormant": o.dormant,
                         "fromPeer": o.from_peer,
                         "unresolved": o.unresolved,
                         "failed": o.failed,

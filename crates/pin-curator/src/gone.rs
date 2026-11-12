@@ -85,8 +85,15 @@ pub struct Watch {
     pub missing_since: Option<i64>,
 }
 
+impl Watch {
+    /// Nothing suspicious seen.
+    pub fn is_clear(&self) -> bool {
+        self == &Watch::default()
+    }
+}
+
 /// Why a channel is gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Why {
     /// The author's marker.
