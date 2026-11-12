@@ -123,6 +123,8 @@ export const publish_state_after: (a: number, b: number, c: number, d: number, e
 export const published_channel_rkey: (a: number, b: number) => [number, number];
 export const published_collection: () => [number, number];
 export const published_settings_rkey: () => [number, number];
+export const pull_collection: () => [number, number];
+export const pull_mark_gone: (a: number, b: number) => [number, number];
 export const put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];

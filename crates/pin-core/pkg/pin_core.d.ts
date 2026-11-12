@@ -840,6 +840,18 @@ export function published_collection(): string;
 export function published_settings_rkey(): string;
 
 /**
+ * The collection the pull loop keeps its per-channel marks in.
+ */
+export function pull_collection(): string;
+
+/**
+ * Why a channel this identity reads is gone, from its pull mark's bytes, as
+ * `pin_curator::gone::Why` serializes (`deleted`, `unadvertised`, `unpublished`,
+ * `objectMissing`); `undefined` when the mark carries no verdict.
+ */
+export function pull_mark_gone(mark: Uint8Array): string | undefined;
+
+/**
  * Write a record into a channel doc (author side only — a read replica rejects it
  * with "Attempted to insert to read only replica").
  */
@@ -1372,6 +1384,8 @@ export interface InitOutput {
     readonly published_channel_rkey: (a: number, b: number) => [number, number];
     readonly published_collection: () => [number, number];
     readonly published_settings_rkey: () => [number, number];
+    readonly pull_collection: () => [number, number];
+    readonly pull_mark_gone: (a: number, b: number) => [number, number];
     readonly put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];

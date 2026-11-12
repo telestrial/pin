@@ -2754,6 +2754,21 @@ pub fn directory_collection() -> String {
     pin_derive::DIRECTORY_COLLECTION.to_string()
 }
 
+/// The collection the pull loop keeps its per-channel marks in.
+#[wasm_bindgen]
+pub fn pull_collection() -> String {
+    pin_derive::PULL_COLLECTION.to_string()
+}
+
+/// Why a channel this identity reads is gone, from its pull mark's bytes, as
+/// `pin_curator::gone::Why` serializes (`deleted`, `unadvertised`, `unpublished`,
+/// `objectMissing`); `undefined` when the mark carries no verdict.
+#[wasm_bindgen]
+pub fn pull_mark_gone(mark: &[u8]) -> Option<String> {
+    let why = pin_curator::gone_in_pull_mark(mark)?;
+    serde_json::to_value(why).ok()?.as_str().map(str::to_string)
+}
+
 /// Who the crawl should read next, in order.
 ///
 /// Exported so the decision can be exercised over whole synthetic graphs rather than only

@@ -259,6 +259,16 @@ struct GoneMark {
     author: Option<String>,
 }
 
+/// The gone verdict a pull mark carries, from the record's bytes: what a screen asks of a
+/// channel this identity reads before showing its posts. `None` for a mark with no verdict
+/// or one that will not parse.
+pub fn gone_in_pull_mark(bytes: &[u8]) -> Option<gone::Why> {
+    serde_json::from_slice::<PullMark>(bytes)
+        .ok()?
+        .gone
+        .map(|g| g.why)
+}
+
 /// How long a channel judged gone waits between reads, when nothing about its author moves.
 pub const GONE_RECHECK_SECS: i64 = 24 * 60 * 60;
 
@@ -2639,6 +2649,23 @@ mod tests {
             NOW,
         );
         assert_eq!(mark, held);
+    }
+
+    #[test]
+    fn a_pull_marks_verdict_reads_back_from_its_bytes() {
+        let mut mark = pull_mark("sia://a", "h1");
+        assert_eq!(gone_in_pull_mark(&serde_json::to_vec(&mark).unwrap()), None);
+        mark.gone = Some(GoneMark {
+            why: gone::Why::Unpublished,
+            since: NOW,
+            checked: NOW,
+            author: None,
+        });
+        assert_eq!(
+            gone_in_pull_mark(&serde_json::to_vec(&mark).unwrap()),
+            Some(gone::Why::Unpublished)
+        );
+        assert_eq!(gone_in_pull_mark(b"not json"), None);
     }
 
     #[test]
