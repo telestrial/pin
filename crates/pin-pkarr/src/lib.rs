@@ -414,6 +414,38 @@ pub fn verify_relay_payload(
     Ok((extract_txt(&packet), packet.timestamp().as_u64()))
 }
 
+/// What putting somebody's signed packet back on the network came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Republished {
+    /// Accepted: the packet is published again, with its own signature and timestamp.
+    Put,
+    /// Refused because the network holds a newer packet under the key. Nothing to put back:
+    /// whoever signed that one is keeping the key alive.
+    Superseded,
+}
+
+/// Open a packet held as a relay serves it, for putting back under `did_or_key`. Refused
+/// when it is not a valid packet for that key, so nothing can be put back under a key
+/// whose owner did not sign it.
+fn held_packet(did_or_key: &str, payload: &[u8]) -> Result<SignedPacket, String> {
+    let key = parse_key(did_or_key)?;
+    SignedPacket::from_relay_payload(&key, &payload.to_vec().into())
+        .map_err(|e| format!("not a packet for {did_or_key}: {e}"))
+}
+
+/// What one put's answer means for a re-put: a newer packet held is `Superseded`, any other
+/// error a failure to try again.
+fn republished(answer: Result<(), pkarr::errors::PublishError>) -> Result<Republished, String> {
+    use pkarr::errors::{ConcurrencyError, PublishError};
+    match answer {
+        Ok(()) => Ok(Republished::Put),
+        Err(PublishError::Concurrency(ConcurrencyError::NotMostRecent)) => {
+            Ok(Republished::Superseded)
+        }
+        Err(e) => Err(format!("republish: {e}")),
+    }
+}
+
 /// What a lookup learned about a key.
 ///
 /// Three outcomes, where pkarr's client gives two: its `resolve` returns an `Option`, so a
@@ -592,6 +624,33 @@ async fn publish_inner(seed: &[u8], records: &[TxtRecord]) -> Result<(), String>
     })
 }
 
+/// Put a packet somebody else signed back on every relay, unchanged, through the gate.
+///
+/// See the native [`republish`]. A relay forwards an accepted PUT to Mainline before it
+/// answers, and refuses a packet older than the one it holds with a 409, which pkarr reads
+/// as `NotMostRecent` (measured, `pin-spikes/repost-probe`). Put back when any relay took
+/// it; superseded when none took it and one held newer.
+#[cfg(target_arch = "wasm32")]
+pub async fn republish(did_or_key: &str, payload: &[u8]) -> Result<Republished, String> {
+    let packet = held_packet(did_or_key, payload)?;
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let clients = relay_clients(PUBLISH_TIMEOUT_MS)?;
+    let answers =
+        futures_buffered::join_all(clients.iter().map(|c| c.publish(&packet, None))).await;
+    let mut outcome: Result<Republished, String> = Err("no relay configured".to_string());
+    for answer in answers {
+        match (republished(answer), &outcome) {
+            (Ok(Republished::Put), _) => outcome = Ok(Republished::Put),
+            (Ok(Republished::Superseded), Err(_)) => outcome = Ok(Republished::Superseded),
+            (Err(e), Err(_)) => outcome = Err(e),
+            _ => {}
+        }
+    }
+    gate.published(outcome.is_ok());
+    outcome
+}
+
 /// Ask every relay and settle their answers into one [`Lookup`].
 ///
 /// A plain HTTP GET per relay rather than pkarr's relay client, because that client
@@ -729,6 +788,27 @@ async fn publish_inner(seed: &[u8], records: &[TxtRecord]) -> Result<(), String>
     Err(last_err)
 }
 
+/// Put a packet somebody else signed back on the DHT, byte for byte, through the gate.
+///
+/// No key is needed: the signature in `payload` is its owner's, and it keeps its own
+/// timestamp, so a put can only fill a gap. Mainline stores a packet whose sequence number
+/// (the timestamp) is not lower than the one it holds, and refuses an older one; a majority
+/// of the storing nodes refusing comes back as `Superseded`. Measured against Mainline
+/// (`pin-spikes/repost-probe`): a keyless client's put of a never-published packet was found
+/// by a separate reader with the owner's timestamp, and a put of a packet older than the
+/// owner's latest was refused while readers went on finding the latest.
+///
+/// One attempt: a re-put is asked again by the next read that finds the key absent.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn republish(did_or_key: &str, payload: &[u8]) -> Result<Republished, String> {
+    let packet = held_packet(did_or_key, payload)?;
+    let gate = gate::gate();
+    let _slot = gate.enter().await;
+    let outcome = republished(dht_client()?.publish(&packet, None).await);
+    gate.published(outcome.is_ok());
+    outcome
+}
+
 /// Look a key up on the DHT, retrying only when no node answered.
 ///
 /// The whole query is gathered and the newest packet taken: the first node to answer can
@@ -863,6 +943,46 @@ mod tests {
         assert_eq!(back[0].value, "sia://one");
         assert!(back[1].name.starts_with("_c1"));
         assert_eq!(back[1].value, "sia://two");
+    }
+
+    /// A held packet opens for the key that signed it, keeping its own bytes, and is refused
+    /// under any other: a holder can only ever put back what the key's owner signed.
+    #[test]
+    fn a_held_packet_opens_only_for_the_key_that_signed_it() {
+        let records = vec![TxtRecord {
+            name: "_u0".into(),
+            value: "sia://held".into(),
+        }];
+        let packet = build_packet(&[3u8; 32], &records).unwrap();
+        let payload = packet.to_relay_payload().to_vec();
+
+        let owner = public_key_from_seed(&[3u8; 32]).unwrap();
+        let opened = held_packet(&owner, &payload).expect("its own key");
+        assert_eq!(opened.as_bytes(), packet.as_bytes());
+        assert_eq!(opened.timestamp(), packet.timestamp());
+
+        let other = public_key_from_seed(&[4u8; 32]).unwrap();
+        assert!(held_packet(&other, &payload).is_err());
+        assert!(held_packet(&owner, b"not a packet").is_err());
+    }
+
+    /// A put that lands is put back; one refused for a newer packet is superseded, which is
+    /// no failure; anything else is a failure to try again.
+    #[test]
+    fn a_republish_answer_reads_as_put_superseded_or_failed() {
+        use pkarr::errors::{ConcurrencyError, PublishError, QueryError};
+        assert_eq!(republished(Ok(())), Ok(Republished::Put));
+        assert_eq!(
+            republished(Err(PublishError::Concurrency(
+                ConcurrencyError::NotMostRecent
+            ))),
+            Ok(Republished::Superseded)
+        );
+        assert!(republished(Err(PublishError::Concurrency(
+            ConcurrencyError::ConflictRisk
+        )))
+        .is_err());
+        assert!(republished(Err(PublishError::Query(QueryError::Timeout))).is_err());
     }
 
     #[test]
