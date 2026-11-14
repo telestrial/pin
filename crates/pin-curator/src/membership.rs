@@ -414,9 +414,10 @@ async fn climb<N: Network>(
     // By the one route (`peer::read_owned`) and deliberately NOT down the rest of the ladder
     // (`crate::ladder`): no held URL stands in when the pointer names nothing. What a member
     // holds is a KEY — the one its invitation carried, or the last climb's — and an author who
-    // is away cannot rotate it, so an absent pointer leaves that key current. A held tree URL
-    // would buy nothing, and could do harm: nothing refuses an epoch that goes backwards, so
-    // climbing a tree older than the last one read could put a superseded key back.
+    // is away cannot rotate it, so an absent pointer leaves that key current, and a held tree
+    // URL would buy nothing. A tree older than the highest key held is refused below
+    // (`Climbed::Older`), so a stale pointer — a holder's put-back copy (`crate::held`)
+    // included — never puts a superseded key back.
     let (records, _, _) = net
         .read_owned(&locator, &membership.author, true)
         .await
