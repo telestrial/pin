@@ -201,6 +201,11 @@ impl Network for LiveNetwork {
         if from == crate::peer::Source::Peer {
             self.note_answered(did);
         }
+        // Absent: put back the packet the crawl's record of them holds (`crate::held`).
+        // Found needs nothing here, since that record keeps the packet itself.
+        if records.is_empty() {
+            crate::held::note_absent(&route.doc, &route.blobs, route.author_id, did).await;
+        }
         let url = pin_pkarr::rejoin_txt(&records, crate::identity::DIR_PREFIX);
         if let (Some(bytes), false) = (object, url.is_empty()) {
             if let Ok(mut served) = self.served.lock() {

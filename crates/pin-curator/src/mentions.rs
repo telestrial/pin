@@ -780,7 +780,10 @@ async fn check<N: crate::net::Network>(
         crate::ladder::Pointer::Deleted => return answer(Checked::Dormant("deleted")),
         crate::ladder::Pointer::Nothing(missed) => {
             match judge(seen, &watch, now) {
-                Verdict::Gone(why) => return answer(Checked::Dormant(why_of(why))),
+                Verdict::Gone(why) => {
+                    crate::held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
+                    return answer(Checked::Dormant(why_of(why)));
+                }
                 Verdict::Undecided(moved) => watch = moved,
                 Verdict::There => {}
             }
@@ -811,7 +814,11 @@ async fn check<N: crate::net::Network>(
                 object_missing: true,
                 ..seen
             };
-            return answer(undecided(judge(missing, &watch, now), &watch));
+            let checked = undecided(judge(missing, &watch, now), &watch);
+            if matches!(checked, Checked::Dormant(_)) {
+                crate::held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
+            }
+            return answer(checked);
         }
         Err(_) => return answer(Checked::Unknown(watch)),
     };

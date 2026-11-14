@@ -111,9 +111,10 @@ fn settings_rkey() -> &'static str {
 /// state may not start until the restore has put it back, so ALL of it goes in the first
 /// object. The index grows with how much of the network has been read and a re-read
 /// rebuilds most of it, so it fills the rest of that object and overflows into chunks.
-const INDEX_COLLECTIONS: [&str; 2] = [
+const INDEX_COLLECTIONS: [&str; 3] = [
     pin_derive::DIRECTORY_COLLECTION,
     pin_derive::SIGHTING_COLLECTION,
+    pin_derive::HELD_PACKET_COLLECTION,
 ];
 
 /// What the first object may hold once sealed: one slab at the shard counts `pin-sia`
@@ -655,9 +656,10 @@ async fn read_all(ctx: &SnapshotContext) -> Result<Vec<SnapshotEntry>, String> {
 /// The list names what may wait, so anything unlisted is prompt: forgetting a collection
 /// here costs an upload, never a delay to something that cannot be read back — a like,
 /// a comment, a settings change, or a stranger's knocked record, which exists nowhere else.
-const DEFERRED: [&str; 12] = [
+const DEFERRED: [&str; 13] = [
     pin_derive::DIRECTORY_COLLECTION,
     pin_derive::SIGHTING_COLLECTION,
+    pin_derive::HELD_PACKET_COLLECTION,
     crate::SUB_COLLECTION,
     pin_derive::TALLY_COLLECTION,
     pin_derive::THREAD_COLLECTION,

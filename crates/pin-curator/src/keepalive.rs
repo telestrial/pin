@@ -199,11 +199,18 @@ pub async fn run_keep_alive_loop(
     cadence: Duration,
     on_pass: impl Fn(Result<KeepAliveOutcome, String>),
 ) -> ! {
-    loop {
-        let outcome = keep_alive_once(&ctx).await;
-        on_pass(outcome);
-        n0_future::time::sleep(cadence).await;
-    }
+    // Beside the passes, in the same task: putting back other people's packets that reads
+    // found absent (`crate::held`) — keeping pointers alive from the copies this identity
+    // holds, where a pass keeps alive the ones it signs.
+    let lane = crate::held::run_reput_lane(ctx.doc.clone(), ctx.blobs.clone(), ctx.author_id);
+    let passes = async {
+        loop {
+            let outcome = keep_alive_once(&ctx).await;
+            on_pass(outcome);
+            n0_future::time::sleep(cadence).await;
+        }
+    };
+    n0_future::future::race(lane, passes).await
 }
 
 // The publish-state record's contract with the frontend is tested beside the type it

@@ -214,7 +214,17 @@ pub(crate) async fn read_owned(
         (Some(_), Some((doc, blobs, author_id))) => addrs_of(doc, blobs, author_id, owner).await,
         _ => Vec::new(),
     };
-    read_packet(endpoint, &addrs, key, pin_pkarr::lookup_records(key)).await
+    let read = read_packet(endpoint, &addrs, key, pin_pkarr::lookup_records(key)).await;
+    if let (Some((doc, blobs, author_id)), Ok((records, _, _))) = (doc, &read) {
+        // Found: keep the owner's packet. Absent — somebody answered, nothing published,
+        // which an `Err` (nobody answered) is not — put back what is held (`crate::held`).
+        if records.is_empty() {
+            crate::held::note_absent(doc, blobs, author_id, key).await;
+        } else {
+            crate::held::hold(doc, blobs, author_id, key).await;
+        }
+    }
+    read
 }
 
 enum Either<P, D> {

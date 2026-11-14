@@ -236,6 +236,10 @@ pub async fn visit_channel<N: crate::net::Network>(
             if let Some(moved) = moved {
                 write_sighting(&ctx.doc, ctx.author_id, rkey, &moved).await;
             }
+            if matches!(verdict, crate::gone::Verdict::Gone(_)) {
+                crate::held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, channel_key)
+                    .await;
+            }
             verdict
         }
     };
@@ -898,6 +902,11 @@ pub(crate) async fn judge_unadvertised(
         );
         if let Some(moved) = sighting_missed(&held, &verdict, now) {
             write_sighting(doc, author_id, &rkey, &moved).await;
+        }
+        if matches!(verdict, crate::gone::Verdict::Gone(_)) {
+            if let Some(k) = pin_crypto::channel_key_from_base64(&held.channel_key) {
+                crate::held::release_channel(doc, blobs, author_id, &k).await;
+            }
         }
     }
 }
@@ -2146,6 +2155,22 @@ mod tests {
             None,
         );
         super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-21T10:00:00.000Z").await;
+        // Packets held for its pointers, to put back were they read absent (`crate::held`).
+        let held_keys = [
+            pin_channel::manifest_locator_key(&OPEN).unwrap(),
+            pin_channel::tallies_locator_key(&OPEN).unwrap(),
+        ];
+        for key in &held_keys {
+            crate::write_record(
+                &john.doc,
+                john.author_id,
+                pin_derive::HELD_PACKET_COLLECTION,
+                key,
+                b"packet".to_vec(),
+            )
+            .await
+            .unwrap();
+        }
         world.put_packet(
             &pin_channel::manifest_locator_key(&OPEN).unwrap(),
             pin_channel::manifest_records(pin_channel::DELETED_POINTER),
@@ -2158,6 +2183,18 @@ mod tests {
                 why: crate::gone::Why::Deleted
             }
         );
+        for key in &held_keys {
+            let kept = crate::read_record(
+                &john.doc,
+                &john.blobs,
+                john.author_id,
+                pin_derive::HELD_PACKET_COLLECTION,
+                key,
+            )
+            .await
+            .unwrap();
+            assert_eq!(kept, None, "a channel judged gone is never put back");
+        }
         let sighting = held(&john, &OPEN).await.expect("kept");
         assert_eq!(
             sighting.gone.map(|g| g.why),

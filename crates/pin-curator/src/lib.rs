@@ -81,6 +81,7 @@ mod engagement;
 pub mod followers;
 mod gesture;
 pub mod gone;
+mod held;
 mod identity;
 mod instance;
 mod keepalive;
@@ -1891,6 +1892,9 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
                     (None, _) => outcome.unresolved += 1,
                 }
                 write_pull_mark(ctx, channel_id, &mark).await;
+                if mark.gone.is_some() {
+                    held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
+                }
                 continue;
             }
         };
@@ -1987,6 +1991,9 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
                     None => outcome.failed += 1,
                 }
                 write_pull_mark(ctx, channel_id, &mark).await;
+                if mark.gone.is_some() {
+                    held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
+                }
             }
             Err(_) => outcome.failed += 1,
         }
