@@ -931,6 +931,12 @@ pub const JOIN_DECISION_COLLECTION: &str = "join-decision";
 /// republished.
 pub const DELETED_MARKER_COLLECTION: &str = "deleted-marker";
 
+/// The collection holding, per pointer key of a channel somebody else publishes, the newest
+/// signed packet this identity read there, as a relay payload: what it puts back on the DHT,
+/// unchanged, when a later read finds the key absent (`pin_curator::held`). Written only when
+/// what the packet says moves, never for a re-sign; removed when the channel is judged gone.
+pub const HELD_PACKET_COLLECTION: &str = "held-packet";
+
 /// The collection recording which denials reached their asker, keyed like the inbox and
 /// holding the box's content hash.
 pub const JOIN_DENIAL_DELIVER_COLLECTION: &str = "join-denial-deliver";
@@ -1305,6 +1311,7 @@ mod tests {
         }
         for h in &hashes {
             add(DELETED_MARKER_COLLECTION, h.clone());
+            add(HELD_PACKET_COLLECTION, h.clone());
         }
         add(BLOCK_MARK_COLLECTION, BLOCK_MARK_RKEY.into());
         add(MENTION_SWEEP_COLLECTION, MENTION_SWEEP_RKEY.into());
