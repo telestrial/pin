@@ -318,6 +318,67 @@ mod tests {
         assert_eq!(held(&john, &key).await, Some(newer));
     }
 
+    /// AGAINST LIVE MAINLINE: a packet held for a key the DHT reads absent is put back by the
+    /// real route, the real lane and the real publish, and found afterwards byte for byte.
+    ///
+    /// A key nobody ever published stands in for one whose author went quiet: the DHT cannot
+    /// tell the two apart, both read Absent, so no two-hour wait is needed. A random seed
+    /// each run, since a seed of repeated bytes is already published under by somebody.
+    /// Run on demand: `cargo test -p pin-curator live_ -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_a_held_packet_read_absent_is_put_back_on_mainline() {
+        use std::hash::{BuildHasher, Hasher};
+        let seed: [u8; 32] = std::array::from_fn(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.finish() as u8
+        });
+        let packet =
+            pin_pkarr::build_packet(&seed, &pin_channel::manifest_records("sia://held-live"))
+                .unwrap();
+        let key = pin_pkarr::public_key_from_seed(&seed).unwrap();
+        let payload = packet.to_relay_payload().to_vec();
+
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        write_record(&john.doc, john.author_id, COLLECTION, &key, payload.clone())
+            .await
+            .unwrap();
+        let before = pin_pkarr::lookup(&key).await.unwrap();
+        println!("before: {before:?}");
+        assert!(matches!(before, pin_pkarr::Lookup::Absent), "{before:?}");
+
+        let lane = run_reput_lane(john.doc.clone(), john.blobs.clone(), john.author_id);
+        let drive = async {
+            let started = std::time::Instant::now();
+            let read = crate::peer::read_owned(
+                None,
+                Some((&john.doc, &john.blobs, john.author_id)),
+                &key,
+                "did:dht:nobody",
+            )
+            .await
+            .expect("somebody answered");
+            assert!(read.0.is_empty(), "the read finds the key absent");
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if let pin_pkarr::Lookup::Found(records) = pin_pkarr::lookup(&key).await.unwrap() {
+                    println!("found after {:?}: {records:?}", started.elapsed());
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::select! {
+            _ = lane => unreachable!("the lane never returns"),
+            found = drive => found,
+        };
+        assert!(found, "the held packet was put back");
+        let seen = pin_pkarr::seen_packet(&key).expect("the lookup saw it");
+        assert_eq!(seen, payload, "put back byte for byte, its own timestamp");
+    }
+
     /// A channel judged gone has every pointer's packet removed.
     #[tokio::test]
     async fn a_channel_released_keeps_no_packet_for_any_pointer() {
