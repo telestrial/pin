@@ -25,7 +25,7 @@ rust-version = "1.95"
 [dependencies]
 # Same version src-tauri pins, so one Sia implementation serves both targets. The JS
 # package (@siafoundation/sia-storage) is compiled from this very crate.
-sia_storage = "0.13.5"
+sia_storage = "0.13.6"
 # Shared hex decoding, so an AppKey is parsed the same way everywhere.
 pin-derive = { path = "../pin-derive" }
 # The plaintext content fingerprint stamped onto every upload. Not a Sia concept, but
@@ -39,14 +39,6 @@ serde = { version = "1", features = ["derive"] }
 # transitively via sia_storage anyway, but we use it directly so we ask for it
 # directly. Both are pure Rust and build for wasm32.
 tokio = { version = "1", default-features = false, features = ["sync", "rt"] }
-
-
-# A floor only, never used directly. sia_storage 0.13.5 declares `sia_mux = "0.1.1"` but
-# calls `Stream::set_idle_timeout`, which arrived in sia_mux 0.1.5, so a lockfile that
-# resolves the older one fails to compile inside the SDK. Native only, as the SDK's own
-# dependency is. Drop this once the SDK's manifest asks for what it needs.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-sia_mux = "0.1.5"
 
 [dev-dependencies]
 # A bare executor to drive the async surface in tests. None of them reach the network,
