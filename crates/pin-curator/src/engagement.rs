@@ -357,67 +357,26 @@ async fn own_subjects<N: crate::net::Network>(
         // A channel is a subject of its own, because it can be followed — and a follow
         // names the channel, not any post in it, so its tally sits beside the posts' in the
         // channel's doc. Every known tier: a public one by anybody, a private or secret one
-        // by its members. Unknown visibility is none of them. Before the manifest check,
-        // since a channel with no posts yet is still one somebody can follow.
+        // by its members. Unknown visibility is none of them. Whether or not it has posts,
+        // since a channel with none yet is still one somebody can follow.
         if matches!(
             owned.visibility.as_deref(),
             Some("public" | "private" | "secret")
         ) {
             table.insert(owned.channel_id.clone(), owned.channel_id.clone());
         }
-        let Some(k) = pin_crypto::channel_key_from_base64(&owned.channel_key) else {
-            continue;
-        };
-        let Ok(Some(sealed)) = read_record(
+    }
+    // Then every post and attachment, from the owned manifests.
+    table.extend(
+        crate::own_manifest::owned_post_subjects(
             &ctx.doc,
             &ctx.blobs,
             ctx.author_id,
-            crate::own_manifest::OWN_MANIFEST_COLLECTION,
-            &owned.channel_id,
+            &ctx.app_key,
+            settings,
         )
-        .await
-        else {
-            // No manifest recorded yet — nothing published, so nothing to be endorsed.
-            continue;
-        };
-        let Ok(blob) = String::from_utf8(sealed) else {
-            continue;
-        };
-        // Through the channel's own open, which reads the head, and never a raw decrypt: the
-        // record is the published object, and only `pin_channel` knows its layout.
-        // As its author, at whatever epoch it was sealed: a members-only channel's manifest
-        // carries no read key.
-        let _ = own_did;
-        let Ok((json, _)) =
-            pin_channel::open_as_author(&ctx.app_key, &k, &blob, pin_channel::Kind::Manifest)
-        else {
-            continue;
-        };
-        let Ok(json) = String::from_utf8(json) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_str::<pin_manifest::ChannelManifest>(&json) else {
-            continue;
-        };
-
-        for item in &manifest.items {
-            table.insert(
-                pin_crypto::engagement_subject(&owned.channel_id, &item.published_at),
-                owned.channel_id.clone(),
-            );
-            for att in item.attachments.iter().flatten() {
-                // An attachment with no content hash has no identity, so no subject. Its
-                // count is simply absent, which is better than one attached to the wrong
-                // file.
-                if let Some(hash) = &att.content_hash {
-                    table.insert(
-                        pin_crypto::attachment_subject(&owned.channel_id, &item.published_at, hash),
-                        owned.channel_id.clone(),
-                    );
-                }
-            }
-        }
-    }
+        .await,
+    );
 
     // Then the comments held on those posts, each a subject of its own. A comment is
     // engageable and the host folds that engagement, so it has to pass the same gate a post

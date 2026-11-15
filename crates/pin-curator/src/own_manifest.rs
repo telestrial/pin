@@ -43,6 +43,71 @@ pub struct OwnManifestContext {
     pub asks: crate::Asks,
 }
 
+/// Every post and attachment subject in the channels this identity owns, mapped to the
+/// channel it is in.
+///
+/// Built by opening each owned manifest as its author, at whatever epoch it was sealed — a
+/// members-only manifest carries no read key. A subject is a hash, so recomputing it over
+/// the manifest is the only way to recognise one; that is also what keeps an unlisted
+/// channel's subjects unrecognisable to anybody without K. A channel with no recorded
+/// manifest, or one that will not open, contributes nothing.
+pub(crate) async fn owned_post_subjects(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    settings: &crate::SettingsView,
+) -> std::collections::HashMap<String, String> {
+    let mut table = std::collections::HashMap::new();
+    for owned in &settings.my_channels {
+        let Some(k) = pin_crypto::channel_key_from_base64(&owned.channel_key) else {
+            continue;
+        };
+        let Ok(Some(sealed)) = crate::read_record(
+            doc,
+            blobs,
+            author_id,
+            OWN_MANIFEST_COLLECTION,
+            &owned.channel_id,
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(blob) = String::from_utf8(sealed) else {
+            continue;
+        };
+        // Through the channel's own open, which reads the head, and never a raw decrypt: the
+        // record is the published object, and only `pin_channel` knows its layout.
+        let Ok((json, _)) =
+            pin_channel::open_as_author(app_key, &k, &blob, pin_channel::Kind::Manifest)
+        else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<pin_manifest::ChannelManifest>(&json) else {
+            continue;
+        };
+        for item in &manifest.items {
+            table.insert(
+                pin_crypto::engagement_subject(&owned.channel_id, &item.published_at),
+                owned.channel_id.clone(),
+            );
+            for att in item.attachments.iter().flatten() {
+                // An attachment with no content hash has no identity, so no subject. Its
+                // count is simply absent, which is better than one attached to the wrong
+                // file.
+                if let Some(hash) = &att.content_hash {
+                    table.insert(
+                        pin_crypto::attachment_subject(&owned.channel_id, &item.published_at, hash),
+                        owned.channel_id.clone(),
+                    );
+                }
+            }
+        }
+    }
+    table
+}
+
 /// What publishing object `id` at `url` makes of the publish state `prev`, and the
 /// generation it frees, if any.
 ///

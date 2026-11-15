@@ -367,8 +367,8 @@ pub(crate) async fn subscribed_subjects(
 /// Who to tell about a record, by its subject: the host whose surface it lands on, and —
 /// for a comment — the person who wrote it.
 pub(crate) struct Targets {
-    /// Subject to host: every post and attachment of a channel this identity reads, and every
-    /// comment held in a cached conversation of a read or owned channel.
+    /// Subject to host: every post and attachment of a channel this identity reads or owns,
+    /// and every comment held in a cached conversation of a read or owned channel.
     pub(crate) hosts: HashMap<String, String>,
     /// A comment's subject to whoever wrote it.
     pub(crate) authors: HashMap<String, String>,
@@ -377,10 +377,24 @@ pub(crate) struct Targets {
     pub(crate) voices: HashMap<String, HashSet<String>>,
 }
 
-/// Build the whole table: the subscribed channels' posts, and the comments this identity
-/// has seen in the conversations it caches.
+/// Build the whole table: the read and owned channels' posts, and the comments this
+/// identity has seen in the conversations it caches.
 async fn targets(ctx: &DeliverContext, settings: &SettingsView, own_did: &str) -> Targets {
     let mut hosts = subscribed_subjects(ctx, settings).await;
+    // This identity's own posts. A public one's records carry a reference naming the author,
+    // so they never get this far; a members-only one's carry none, and without these a
+    // gesture on one — the pin publishing writes for its author — had nobody to go to.
+    for (subject, _channel) in crate::own_manifest::owned_post_subjects(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        settings,
+    )
+    .await
+    {
+        hosts.insert(subject, own_did.to_string());
+    }
     let mut authors = HashMap::new();
     let (comments, voices) = comment_targets(ctx, settings, own_did).await;
     for (subject, (host, author)) in comments {
@@ -2793,6 +2807,94 @@ mod tests {
         assert_eq!(
             edited.mentions_recall_failed, 1,
             "carol is told to look again; dave is not, his channel's manifest unread",
+        );
+    }
+
+    /// A GESTURE ON A POST IN A CHANNEL THIS IDENTITY OWNS IS ITS OWN, AT EVERY TIER.
+    ///
+    /// Publishing pins the post on its author's behalf. On a public channel that pin carries
+    /// the author's did as its reference; on a private one it carries none, by design, so
+    /// the subject is all there is to find its host by. Bob's own private post must read as
+    /// his, or the pass reports nobody to tell and comes back every retry, forever.
+    #[tokio::test]
+    async fn a_pin_of_an_own_private_post_is_own() {
+        const PRIV: [u8; 32] = [13u8; 32];
+        const AT: &str = "2026-10-01T00:00:01.000Z";
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 1).await;
+        let channel = pin_crypto::channel_id(&PRIV);
+        bob.set_settings(serde_json::json!({
+            "myChannels": [{
+                "channelID": channel,
+                "channelKey": pin_crypto::channel_key_to_base64(&PRIV),
+                "name": "mine",
+                "createdAt": AT,
+                "visibility": "private",
+            }],
+        }))
+        .await;
+        let json = serde_json::json!({
+            "version": 1,
+            "name": "mine",
+            "description": "",
+            "authorPubkey": "",
+            "publishedAt": AT,
+            "items": [{
+                "id": "obj", "itemURL": "sia://post", "type": "text", "title": "",
+                "summary": "x", "publishedAt": AT, "mimeType": "text/plain", "byteSize": 1,
+            }],
+        })
+        .to_string();
+        let blob = pin_channel::seal(
+            &pin_channel::author_sealing(&bob.app_key, &PRIV),
+            pin_channel::Kind::Manifest,
+            json.as_bytes(),
+        )
+        .unwrap();
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &channel,
+            blob.into_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let subject = pin_crypto::engagement_subject(&channel, AT);
+        let seed = pin_derive::did_dht_seed(&bob.app_key);
+        let pin = Endorsement::sign(&seed, "pin", &subject, "v1", AT, None).unwrap();
+        assert!(
+            pin.reference.is_none(),
+            "a private post's pin names no author"
+        );
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::ENDORSE_COLLECTION,
+            &pin_derive::endorse_rkey("pin", &subject),
+            serde_json::to_vec(&pin).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let ctx = DeliverContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: bob.app_key,
+            sia: None,
+        };
+        let out = deliver_once(&ctx, &bob.did, "2026-10-02T00:00:01.000Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            (out.no_target, out.own),
+            (0, 1),
+            "bob's own post, so nobody to tell"
         );
     }
 }
