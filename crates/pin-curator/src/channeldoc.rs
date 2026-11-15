@@ -39,10 +39,7 @@ use std::time::Duration;
 
 use iroh_blobs::api::Store;
 use iroh_docs::{
-    api::{
-        protocol::{AddrInfoOptions, ShareMode},
-        Doc, DocsApi,
-    },
+    api::{Doc, DocsApi},
     AuthorId, Capability, NamespaceSecret,
 };
 
@@ -67,6 +64,8 @@ pub struct ChannelDocContext {
     pub blobs: Store,
     pub author_id: AuthorId,
     pub docs: DocsApi,
+    /// The endpoint the channel docs are served on: the address their tickets name.
+    pub endpoint: iroh::Endpoint,
     /// The Sia AppKey: the settings key (what do I own) and each channel doc's
     /// namespace both derive from it.
     pub app_key: [u8; 32],
@@ -223,10 +222,9 @@ async fn serve_channel(
     }
     copied.insert(channel_id.to_string(), fingerprint);
 
-    let ticket = doc
-        .share(ShareMode::Read, AddrInfoOptions::RelayAndAddresses)
+    let ticket = crate::doc_ticket(&doc, Capability::Read(doc.id()), &ctx.endpoint)
         .await
-        .map_err(|e| format!("channel doc {channel_id}: share: {e}"))?;
+        .map_err(|e| format!("channel doc {channel_id}: {e}"))?;
     // Under C rather than K: the ticket is a read capability for the whole doc, so finding
     // it has to take what reading the channel takes.
     let seed = pin_derive::channel_doc_ticket_seed(&content.key);

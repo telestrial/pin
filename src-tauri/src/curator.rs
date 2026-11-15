@@ -26,7 +26,6 @@ use std::str::FromStr as _;
 
 use futures_lite::StreamExt as _;
 use iroh::{Endpoint, SecretKey, TransportAddr};
-use iroh_docs::api::protocol::{AddrInfoOptions, ShareMode};
 use iroh_docs::store::Query;
 use iroh_docs::DocTicket;
 // Shared with pin-core (the browser engine): both write into the SAME synced doc, so
@@ -1304,6 +1303,7 @@ pub async fn curator_start_channel_docs(
         blobs: (*engine.blobs).clone(),
         author_id: engine.author_id,
         docs: engine.docs.api().clone(),
+        endpoint: engine.endpoint.clone(),
         app_key,
     };
     let loop_handle = sia.detach(async move {
@@ -1544,6 +1544,7 @@ pub async fn curator_start_rendezvous(
     let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
     let ctx = pin_curator::RendezvousContext {
         doc: engine.doc.clone(),
+        endpoint: engine.endpoint.clone(),
         app_key,
         instance_id: engine.node_id.clone(),
         durable: true,
@@ -2570,13 +2571,11 @@ async fn curator_loop(
 
         // Refresh the shareable DocTicket so a browser peer can import + sync the
         // Curator's replica. Recomputed each poll so late-discovered direct addrs land
-        // in it; `share` is a pure read of the capability + current addrs (the Router
-        // is what actually serves the doc), so recomputing is cheap and side-effect
-        // free. A browser reaches us relay-first regardless.
+        // in it. Built by `doc_ticket` rather than `Doc::share`, which restarts sync with
+        // every peer iroh-docs remembers for the doc on every call; see
+        // `pin_curator::ticket`. A browser reaches us relay-first regardless.
         if let Some(engine) = doc_engine.as_ref() {
-            match engine
-                .doc
-                .share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
+            match pin_curator::doc_ticket(&engine.doc, engine.capability.clone(), &engine.endpoint)
                 .await
             {
                 Ok(ticket) => {
@@ -2587,7 +2586,7 @@ async fn curator_loop(
                     }
                     diag.lock().unwrap().doc_ticket = Some(ticket);
                 }
-                Err(e) => log::warn!("curator doc share failed: {e}"),
+                Err(e) => log::warn!("curator doc ticket: {e}"),
             }
         }
 

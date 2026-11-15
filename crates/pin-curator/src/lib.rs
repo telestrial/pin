@@ -105,6 +105,7 @@ mod settings;
 pub mod sightings;
 mod snapshot;
 mod testnet;
+mod ticket;
 pub use channeldoc::{
     channel_docs_once, run_channel_doc_loop, ChannelDocContext, ChannelDocOutcome,
 };
@@ -156,6 +157,7 @@ pub use serve::{run_serve_loop, ServeContext};
 pub use settings::{settings_value, write_settings};
 pub use sightings::{visit_channel, ChannelVisit};
 pub use snapshot::{run_snapshot_loop, snapshot_once, SnapshotContext, SnapshotOutcome};
+pub use ticket::{doc_ticket, own_doc_capability};
 
 /// The collection holding cached manifests of channels the user subscribes to. Keyed
 /// by channelID; the value is the sealed blob, byte-identical to Sia's copy.

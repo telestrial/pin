@@ -38,13 +38,7 @@ use std::collections::HashSet;
 use std::str::FromStr as _;
 use std::time::Duration;
 
-use iroh_docs::{
-    api::{
-        protocol::{AddrInfoOptions, ShareMode},
-        Doc,
-    },
-    DocTicket,
-};
+use iroh_docs::{api::Doc, DocTicket};
 
 /// TXT name prefixes: the directory (under the rendezvous key) and one instance's
 /// ticket (under its own key). A contract with anything else that reads this record.
@@ -57,8 +51,10 @@ pub const ENTRY_TTL_SECS: u64 = 15 * 60;
 
 /// Everything a pass needs, gathered by whichever engine is running it.
 pub struct RendezvousContext {
-    /// This identity's doc: shared to make a ticket, and synced when a peer is found.
+    /// This identity's doc, synced when a peer is found.
     pub doc: Doc,
+    /// The endpoint the doc is served on: the address its ticket names.
+    pub endpoint: iroh::Endpoint,
     /// The Sia AppKey — the rendezvous key derives from it, which is what makes the
     /// meeting point private to your own instances.
     pub app_key: [u8; 32],
@@ -182,11 +178,12 @@ async fn advertise(
 ) -> Result<(Vec<Entry>, bool), String> {
     // The ticket first: an entry pointing at a ticket that isn't published yet is an
     // invitation to dial nothing.
-    let ticket = ctx
-        .doc
-        .share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
-        .await
-        .map_err(|e| format!("share: {e}"))?;
+    let ticket = crate::doc_ticket(
+        &ctx.doc,
+        crate::own_doc_capability(&ctx.app_key),
+        &ctx.endpoint,
+    )
+    .await?;
     let dialable = ticket
         .nodes
         .iter()

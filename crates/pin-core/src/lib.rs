@@ -22,14 +22,8 @@ use futures_lite::StreamExt as _;
 use iroh::{protocol::Router, Endpoint};
 use iroh_blobs::{store::mem::MemStore, BlobsProtocol, ALPN as BLOBS_ALPN};
 use iroh_docs::{
-    api::{
-        protocol::{AddrInfoOptions, ShareMode},
-        Doc,
-    },
-    engine::LiveEvent,
-    protocol::Docs,
-    store::Query,
-    Author, AuthorId, Capability, DocTicket, NamespaceSecret, ALPN as DOCS_ALPN,
+    api::Doc, engine::LiveEvent, protocol::Docs, store::Query, Author, AuthorId, Capability,
+    DocTicket, NamespaceSecret, ALPN as DOCS_ALPN,
 };
 use iroh_gossip::{net::Gossip, ALPN as GOSSIP_ALPN};
 // Shared with the native Curator: same domain-separated derivation so a browser and a
@@ -50,6 +44,8 @@ use wasm_bindgen::prelude::*;
 // an await.
 struct Engine {
     doc: Doc,
+    /// Write capability for `doc`, which its tickets grant.
+    capability: Capability,
     /// How a gesture asks the identity and deliver loops to run now; the loops started on
     /// this engine wait on the same.
     asks: pin_curator::Asks,
@@ -235,14 +231,16 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
     docs.api().author_import(author).await.map_err(je)?;
     let ns = NamespaceSecret::from_bytes(&ns_seed);
     let namespace_id = ns.id().to_string();
+    let capability = Capability::Write(ns);
     let doc = docs
         .api()
-        .import_namespace(Capability::Write(ns))
+        .import_namespace(capability.clone())
         .await
         .map_err(je)?;
 
     let eng = Rc::new(Engine {
         doc,
+        capability,
         channels: RefCell::new(HashMap::new()),
         blobs,
         author_id,
@@ -698,6 +696,7 @@ pub async fn start_channel_doc_loop(
         blobs: (*eng.blobs).clone(),
         author_id: eng.author_id,
         docs: eng.docs.api().clone(),
+        endpoint: eng.endpoint.clone(),
         app_key,
     };
     wasm_bindgen_futures::spawn_local(async move {
@@ -961,6 +960,7 @@ pub async fn start_rendezvous_loop(
         .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
     let ctx = pin_curator::RendezvousContext {
         doc: eng.doc.clone(),
+        endpoint: eng.endpoint.clone(),
         app_key,
         instance_id: eng.endpoint.id().to_string(),
         durable: false,
@@ -1491,11 +1491,9 @@ pub async fn list_all() -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub async fn share() -> Result<String, JsValue> {
     let eng = engine()?;
-    let ticket = eng
-        .doc
-        .share(ShareMode::Write, AddrInfoOptions::RelayAndAddresses)
+    let ticket = pin_curator::doc_ticket(&eng.doc, eng.capability.clone(), &eng.endpoint)
         .await
-        .map_err(je)?;
+        .map_err(|e| JsValue::from_str(&e))?;
     Ok(ticket.to_string())
 }
 
@@ -1596,10 +1594,9 @@ pub async fn open_channel_doc(ns_seed_hex: String) -> Result<String, JsValue> {
 pub async fn share_channel_doc(ns_id: String) -> Result<String, JsValue> {
     let eng = engine()?;
     let doc = channel_doc(&eng, &ns_id)?;
-    let ticket = doc
-        .share(ShareMode::Read, AddrInfoOptions::RelayAndAddresses)
+    let ticket = pin_curator::doc_ticket(&doc, Capability::Read(doc.id()), &eng.endpoint)
         .await
-        .map_err(je)?;
+        .map_err(|e| JsValue::from_str(&e))?;
     Ok(ticket.to_string())
 }
 

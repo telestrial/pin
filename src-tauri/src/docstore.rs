@@ -27,14 +27,8 @@ use futures_lite::StreamExt as _;
 use iroh::Endpoint;
 use iroh_blobs::store::fs::FsStore;
 use iroh_docs::{
-    api::{
-        protocol::{AddrInfoOptions, ShareMode},
-        Doc,
-    },
-    engine::LiveEvent,
-    protocol::Docs,
-    store::Query,
-    Author, AuthorId, Capability, DocTicket, NamespaceSecret,
+    api::Doc, engine::LiveEvent, protocol::Docs, store::Query, Author, AuthorId, Capability,
+    DocTicket, NamespaceSecret,
 };
 use iroh_gossip::net::Gossip;
 // Shared with pin-core (the browser engine): the doc namespace/author `info`s +
@@ -59,6 +53,10 @@ pub struct DocEngine {
     /// The Curator's own doc replica (this namespace). Handle for reading/writing
     /// entries and for `share()`ing a `DocTicket` a browser peer imports to sync.
     pub doc: Doc,
+    /// Write capability for `doc`, which its tickets grant.
+    pub capability: Capability,
+    /// The endpoint the docs are served on: the address their tickets name.
+    pub endpoint: Endpoint,
     /// The docs protocol handler (mount on `iroh_docs::ALPN`; also the API for
     /// reading/writing the Curator's doc).
     pub docs: Docs,
@@ -157,10 +155,11 @@ pub async fn open_or_create(
         .map_err(|e| format!("author import: {e}"))?;
     let ns = NamespaceSecret::from_bytes(&ns_seed);
     let namespace_id = ns.id().to_string();
+    let capability = Capability::Write(ns);
     // import_namespace attaches to the persisted replica if it already exists in
     // redb, or creates it fresh — either way the entries persisted last run are here.
     let doc = docs
-        .import_namespace(Capability::Write(ns))
+        .import_namespace(capability.clone())
         .await
         .map_err(|e| format!("import namespace: {e}"))?;
 
@@ -183,6 +182,8 @@ pub async fn open_or_create(
 
     Ok(DocEngine {
         doc,
+        capability,
+        endpoint: endpoint.clone(),
         docs,
         blobs,
         gossip,
@@ -266,8 +267,7 @@ impl DocEngine {
     /// with no relay URL is undialable from a browser (which has no discovery).
     pub async fn share_channel(&self, ns_id: &str) -> Result<String, String> {
         let doc = self.channel(ns_id)?;
-        let ticket = doc
-            .share(ShareMode::Read, AddrInfoOptions::RelayAndAddresses)
+        let ticket = pin_curator::doc_ticket(&doc, Capability::Read(doc.id()), &self.endpoint)
             .await
             .map_err(|e| format!("share channel doc: {e}"))?;
         Ok(ticket.to_string())
