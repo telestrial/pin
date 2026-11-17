@@ -15,7 +15,8 @@ vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
 
-import { FeedRow, HomeFeed } from '../components/HomeFeed'
+import { FeedRow } from '../components/FeedRow'
+import { HomeFeed } from '../components/HomeFeed'
 import type { FeedEntry } from '../core/feed'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'

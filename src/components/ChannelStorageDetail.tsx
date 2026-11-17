@@ -7,7 +7,7 @@ import { itemRefFromAttachment } from '../lib/filePin'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import type { PinnedItemRef } from '../stores/pin'
 import { ChannelAvatar } from './channel/ChannelAvatar'
-import { FeedRow } from './HomeFeed'
+import { FeedRow } from './FeedRow'
 import { ItemTile } from './ItemTile'
 import { TabButton } from './ui/TabButton'
 

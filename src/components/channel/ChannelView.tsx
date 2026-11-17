@@ -29,8 +29,8 @@ import { renderable, useFeedStore } from '../../stores/feed'
 import { useReadChannels } from '../../stores/reading'
 import { useToastStore } from '../../stores/toast'
 import { holdVisited } from '../../stores/visited'
+import { FeedList } from '../FeedList'
 import { FollowButton } from '../FollowButton'
-import { FeedRow } from '../HomeFeed'
 import { ModerationMenu } from '../ModerationMenu'
 import { PersonRow } from '../PersonRow'
 import { ChannelPinButton } from '../pin/ChannelPinButton'
@@ -233,7 +233,6 @@ export function ChannelView({
   // pull loop keeps it cached.
   const sub = useReadChannels().find((x) => x.channelID === channelID)
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
-  const setSortOrder = useAuthStore((s) => s.setFeedSortOrder)
   const moderation = useModeration()
   // The owned channel itself, not just whether it is owned: removing a dead portal is a
   // write, and a write needs the channel's key. myChannels is the authority on that —
@@ -861,79 +860,33 @@ export function ChannelView({
 
           {composerSlot}
 
-          <div className="border border-neutral-200 rounded-lg bg-white p-4 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div
-                className="flex gap-0.5 bg-neutral-100 rounded-md p-0.5"
-                role="tablist"
-                aria-label="Sort items"
-              >
-                {(['newest', 'oldest'] as const).map((order) => {
-                  const active = sortOrder === order
-                  return (
-                    <button
-                      key={order}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSortOrder(order)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-white text-neutral-900 shadow-sm'
-                          : 'text-neutral-600 hover:text-neutral-900'
-                      }`}
-                    >
-                      {order === 'newest' ? 'Newest' : 'Oldest'}
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="flex items-center gap-2 text-xs text-neutral-500">
-                <button
-                  type="button"
-                  // Explicit user Refresh → force a network read (see HomeFeed).
-                  onClick={() => sub && refreshChannel(sub, true)}
-                  disabled={loading || !sub}
-                  className="relative px-2.5 py-1 text-xs font-medium text-neutral-700 hover:text-neutral-900 hover:bg-neutral-100 rounded transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  <span className={loading ? 'invisible' : ''}>Refresh</span>
-                  {loading && (
-                    <span className="absolute inset-0 flex items-center justify-center">
-                      <span className="size-3 border-2 border-neutral-300 border-t-neutral-700 rounded-full animate-spin" />
-                    </span>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {profileOnly ? (
-              <p className="text-neutral-500 text-sm">
-                Only approved members can read this channel.
-              </p>
-            ) : channelEntries.length === 0 && deadReposts.length === 0 ? (
-              <p className="text-neutral-500 text-sm">No items yet.</p>
-            ) : (
-              <ul className="divide-y divide-neutral-200/80">
-                {deadReposts.map((dead) => (
-                  <DeadRepost
-                    key={`dead:${portalKey(dead.repost)}`}
-                    channel={{ channelID, channelKey: owned?.channelKey ?? '' }}
-                    repost={dead.repost}
-                    state={dead.state}
-                  />
-                ))}
-                {channelEntries.map((entry) => (
-                  <FeedRow
-                    key={`${entry.channel.channelID}:${entry.item.publishedAt}`}
-                    entry={entry}
-                    onItemClick={onItemClick}
-                    onChannelClick={onChannelClick}
-                    onHandleClick={onHandleClick}
-                  />
-                ))}
-              </ul>
-            )}
-          </div>
+          <FeedList
+            entries={channelEntries}
+            emptyText="No items yet."
+            loading={loading}
+            onRefresh={sub ? () => refreshChannel(sub, true) : undefined}
+            closed={
+              profileOnly
+                ? 'Only approved members can read this channel.'
+                : undefined
+            }
+            // Portals with nothing at the other end, for the owner only — they produce no
+            // entry, so they are rows of this page's own above the feed's.
+            leading={
+              deadReposts.length > 0 &&
+              deadReposts.map((dead) => (
+                <DeadRepost
+                  key={`dead:${portalKey(dead.repost)}`}
+                  channel={{ channelID, channelKey: owned?.channelKey ?? '' }}
+                  repost={dead.repost}
+                  state={dead.state}
+                />
+              ))
+            }
+            onItemClick={onItemClick}
+            onChannelClick={onChannelClick}
+            onHandleClick={onHandleClick}
+          />
         </div>
         {rightSidebar}
       </div>

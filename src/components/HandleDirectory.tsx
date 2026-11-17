@@ -35,8 +35,8 @@ import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 import { ChannelHeroCard } from './channel/ChannelHeroCard'
+import { FeedList } from './FeedList'
 import { FollowHandleButton } from './FollowHandleButton'
-import { FeedRow } from './HomeFeed'
 import { ModerationMenu } from './ModerationMenu'
 import { PersonRow } from './PersonRow'
 import { Stat } from './ui/Stat'
@@ -690,36 +690,23 @@ function LoadedDirectory({
           <h2 className="text-xs font-medium text-neutral-500 uppercase tracking-wide px-1">
             Posts
           </h2>
-          {entries.length === 0 ? (
-            <div className="bg-white border border-neutral-200 rounded-lg p-5 text-center text-sm text-neutral-500">
-              Nothing published yet.
-            </div>
-          ) : (
-            <ul className="bg-white border border-neutral-200 rounded-lg divide-y divide-neutral-200/80">
-              {entries.map((entry) => (
-                <FeedRow
-                  // The pair the rest of the system uses as logical-post identity, same as
-                  // every other list of rows.
-                  key={`${entry.channel.channelID}:${entry.item.publishedAt}`}
-                  entry={entry}
-                  onItemClick={onItemClick}
-                  // A row names the channel that wrote it, and this page holds that
-                  // channel's K — so opening it from here carries the key the same way
-                  // opening its card does. A row whose channel is not in this list is
-                  // one this page did not produce, and there is no key to hand on.
-                  onChannelClick={(handle, id) =>
-                    onChannelClick(
-                      handle,
-                      id,
-                      ownChannels.find((c) => c.channelID === id)?.channelKey ??
-                        '',
-                    )
-                  }
-                  onHandleClick={onHandleClick}
-                />
-              ))}
-            </ul>
-          )}
+          <FeedList
+            entries={entries}
+            emptyText="Nothing published yet."
+            onItemClick={onItemClick}
+            // A row names the channel that wrote it, and this page holds that channel's K —
+            // so opening it from here carries the key the same way opening its card does. A
+            // row whose channel is not in this list is one this page did not produce, and
+            // there is no key to hand on.
+            onChannelClick={(handle, id) =>
+              onChannelClick(
+                handle,
+                id,
+                ownChannels.find((c) => c.channelID === id)?.channelKey ?? '',
+              )
+            }
+            onHandleClick={onHandleClick}
+          />
         </div>
       )}
 
