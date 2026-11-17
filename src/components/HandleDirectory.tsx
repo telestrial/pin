@@ -2,9 +2,14 @@ import { Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { advertisedChannels } from '../core/channels'
 import type { FeedEntry } from '../core/feed'
+import { viewFeed } from '../core/feedView'
 import { followsOfOthers } from '../core/followers'
 import type { PersonTally } from '../core/identityDoc'
-import { buildProfileFeed, includedOnProfile } from '../core/profileFeed'
+import {
+  buildProfileFeed,
+  includedOnProfile,
+  PROFILE_FEED_LIMIT,
+} from '../core/profileFeed'
 import {
   CHANNEL_MANIFEST_VERSION,
   type ChannelManifest,
@@ -25,6 +30,7 @@ import {
   usePersonFollowers,
 } from '../lib/hooks/useFollowers'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
+import { useModeration } from '../lib/hooks/useModeration'
 import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
 import { ChannelAvatar } from './channel/ChannelAvatar'
@@ -586,9 +592,18 @@ function LoadedDirectory({
   // its own: a card needs a manifest and a manifest carries the items. Rebuilt whenever the
   // channel set changes, which is what a landing does twice — cached cards, then the re-read
   // that replaces them.
+  //
+  // A profile is a place you went to, so it shows a muted person's posts — see `hideMuted`.
+  const sortOrder = useAuthStore((s) => s.feedSortOrder)
+  const moderation = useModeration()
   const entries = useMemo(
-    () => buildProfileFeed(did, ownChannels),
-    [did, ownChannels],
+    () =>
+      viewFeed(buildProfileFeed(did, ownChannels), moderation, {
+        order: sortOrder,
+        hideMuted: false,
+        limit: PROFILE_FEED_LIMIT,
+      }),
+    [did, ownChannels, moderation, sortOrder],
   )
   // Through the same predicate the feed builds on, rather than a second spelling of it —
   // the two disagreeing would render a heading over a feed that excluded everything.

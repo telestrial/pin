@@ -3,7 +3,6 @@ import { feedTimeOf, portalKey, type ResolvedPortalEntry } from './feed'
 import {
   buildProfileFeed,
   includedOnProfile,
-  PROFILE_FEED_LIMIT,
   type ProfileChannel,
 } from './profileFeed'
 import type { ChannelManifest, ItemRef, RepostRef } from './types'
@@ -76,23 +75,20 @@ describe('includedOnProfile', () => {
 })
 
 describe('buildProfileFeed', () => {
-  it('interleaves two channels by when each post was published', () => {
+  it('collates every post from every included channel', () => {
+    // Order and cap are `viewFeed`'s; this only says what the profile holds.
     const entries = buildProfileFeed(AUTHOR, [
       channel('one', [
         item('2026-05-01T00:00:00.000Z'),
         item('2026-05-05T00:00:00.000Z'),
       ]),
-      channel('two', [
-        item('2026-05-03T00:00:00.000Z'),
-        item('2026-05-07T00:00:00.000Z'),
-      ]),
+      channel('two', [item('2026-05-03T00:00:00.000Z')]),
     ])
 
-    expect(entries.map(feedTimeOf)).toEqual([
-      '2026-05-07T00:00:00.000Z',
-      '2026-05-05T00:00:00.000Z',
-      '2026-05-03T00:00:00.000Z',
+    expect(entries.map(feedTimeOf).sort()).toEqual([
       '2026-05-01T00:00:00.000Z',
+      '2026-05-03T00:00:00.000Z',
+      '2026-05-05T00:00:00.000Z',
     ])
   })
 
@@ -117,24 +113,10 @@ describe('buildProfileFeed', () => {
     ])
 
     expect(entries.map((e) => e.channel.authorDidDht)).toEqual([AUTHOR, AUTHOR])
-    expect(entries.map((e) => e.channel.name)).toEqual(['two', 'one'])
+    expect(entries.map((e) => e.channel.name).sort()).toEqual(['one', 'two'])
   })
 
-  it('caps what it returns at the newest N', () => {
-    const items = Array.from({ length: PROFILE_FEED_LIMIT + 10 }, (_, i) =>
-      item(`2026-05-01T00:00:${String(i).padStart(2, '0')}.000Z`),
-    )
-    const entries = buildProfileFeed(AUTHOR, [channel('one', items)])
-
-    expect(entries).toHaveLength(PROFILE_FEED_LIMIT)
-    // Newest kept, oldest dropped — a cap that trimmed the other end would
-    // show a profile frozen at whenever its author started.
-    expect(feedTimeOf(entries[0])).toBe(
-      `2026-05-01T00:00:${PROFILE_FEED_LIMIT + 9}.000Z`,
-    )
-  })
-
-  it('places a circulated post when it was circulated', () => {
+  it('contributes a resolved portal, timed by when it was circulated', () => {
     const target: RepostRef = {
       didDht: SOURCE,
       channelID: 'srcchannel000001',
@@ -160,17 +142,16 @@ describe('buildProfileFeed', () => {
 
     const entries = buildProfileFeed(AUTHOR, [one], portals)
 
-    expect(entries.map(feedTimeOf)).toEqual([
-      '2026-05-09T00:00:00.000Z',
-      '2026-05-04T00:00:00.000Z',
+    expect(entries.map(feedTimeOf).sort()).toEqual([
       '2026-05-01T00:00:00.000Z',
+      '2026-05-04T00:00:00.000Z',
+      '2026-05-09T00:00:00.000Z',
     ])
   })
 
   it('contributes nothing for a portal nothing has resolved', () => {
-    // The page has no resolution pass, so this is the state every portal is in
-    // today. An unresolved portal is indistinguishable from an unreadable one,
-    // and both show nothing.
+    // An unresolved portal is indistinguishable from an unreadable one, and both
+    // show nothing.
     const one = channel('one', [])
     one.manifest.reposts = [
       {

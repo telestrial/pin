@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import type { FeedSortOrder } from '../core/feedView'
 import {
   applyProfilePatch,
   type ProfilePatch,
@@ -26,12 +27,10 @@ export type AuthStep =
   | 'recovery'
   | 'connected'
 
-export type FeedSortOrder = 'oldest' | 'newest'
-
 // Re-exported so existing `import { ThemeMode } from '../stores/auth'` sites
 // keep working; the type itself lives in core/types (used by the settings
 // serializer, which mustn't import a store).
-export type { ThemeMode }
+export type { FeedSortOrder, ThemeMode }
 
 type AuthState = {
   client: SiaClient | null

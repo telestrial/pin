@@ -1,6 +1,7 @@
 import { Recycle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { type FeedEntry, feedTimeOf } from '../core/feed'
+import type { FeedEntry } from '../core/feed'
+import { viewFeed } from '../core/feedView'
 import { type EntryVerdict, entryVerdict } from '../core/moderation'
 import type { ItemRef } from '../core/types'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
@@ -43,19 +44,11 @@ export function HomeFeed({
     }
   }, [lastRefreshedAt, refresh, subscriptions])
 
-  const sortedEntries = useMemo(() => {
-    // Nothing in a voice this identity muted or blocked. Somebody else circulating it is
-    // kept, and the row stands in a placeholder for it.
-    return entries
-      .filter((e) => entryVerdict(e, moderation) !== 'hide')
-      .sort((a, b) => {
-        // A reposted post arrives when it was circulated, not when it was written —
-        // otherwise something reposted today lands wherever it was published, which for
-        // an old post is out of sight.
-        const cmp = feedTimeOf(a).localeCompare(feedTimeOf(b))
-        return sortOrder === 'oldest' ? cmp : -cmp
-      })
-  }, [entries, sortOrder, moderation])
+  // Home is where things reach you, so it leaves out what you muted — see `hideMuted`.
+  const sortedEntries = useMemo(
+    () => viewFeed(entries, moderation, { order: sortOrder, hideMuted: true }),
+    [entries, sortOrder, moderation],
+  )
 
   const toolbar = (
     <div className="flex items-center justify-between gap-3">

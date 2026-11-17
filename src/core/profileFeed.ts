@@ -1,18 +1,17 @@
 import {
   entriesForChannel,
   type FeedEntry,
-  feedTimeOf,
   type ResolvedPortalEntry,
 } from './feed'
 import type { ChannelManifest } from './types'
 
-/** How many posts a profile shows.
+/** How many posts a profile shows — the profile's `limit` in `viewFeed`.
  *
  *  PROVISIONAL, and the number is arbitrary on purpose. A manifest carries a channel's
  *  entire history and there is no pagination, so merging three channels is potentially
  *  thousands of items and this cap is the only thing keeping the page honest. The real
- *  answer is paging the manifest itself; until that lands, any value here is a placeholder
- *  and tuning it in isolation would be tuning the wrong thing. */
+ *  answer is paging, which lands in the shared list once rather than here; until then any
+ *  value is a placeholder and tuning it in isolation would be tuning the wrong thing. */
 export const PROFILE_FEED_LIMIT = 50
 
 /** One channel as the profile feed reads it.
@@ -36,22 +35,20 @@ export function includedOnProfile(channel: ProfileChannel): boolean {
   return channel.showOnProfile !== false
 }
 
-/** Every post the included channels contributed, newest first.
+/** Every post the included channels contributed, unordered.
  *
  *  The author is one person, so every row is presented under their did — the channel is
  *  still named, but which of their voices a post came from is a detail of the row rather
  *  than a separate list. That is what makes this a feed rather than a set of channels
  *  stacked.
  *
- *  Sorted by `feedTimeOf` so a circulated post lands when it was circulated, exactly as it
- *  does in the home feed. Portals contribute nothing until something resolves them — the
- *  same rule `entriesForChannel` states, and this page has no resolution pass yet, so a
- *  channel that only reposts shows empty here. */
+ *  Collation only: what the page leaves out, its order and its cap are `viewFeed`'s, the
+ *  same as every other list of posts. Portals contribute nothing until something resolves
+ *  them — the same rule `entriesForChannel` states. */
 export function buildProfileFeed(
   didDht: string,
   channels: readonly ProfileChannel[],
   portals: Readonly<Record<string, ResolvedPortalEntry | undefined>> = {},
-  limit: number = PROFILE_FEED_LIMIT,
 ): FeedEntry[] {
   const entries: FeedEntry[] = []
   for (const channel of channels) {
@@ -72,12 +69,5 @@ export function buildProfileFeed(
       ),
     )
   }
-
-  entries.sort((a, b) => {
-    const at = feedTimeOf(a)
-    const bt = feedTimeOf(b)
-    return at < bt ? 1 : at > bt ? -1 : 0
-  })
-
-  return entries.slice(0, limit)
+  return entries
 }

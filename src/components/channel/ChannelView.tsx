@@ -5,9 +5,9 @@ import {
   contributingChannelOf,
   entriesForChannel,
   type FeedEntry,
-  feedTimeOf,
   portalKey,
 } from '../../core/feed'
+import { viewFeed } from '../../core/feedView'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
 import type { ChannelProfile } from '../../lib/channelLocator'
 import { listRecords, subscribeDocChanges } from '../../lib/docs'
@@ -20,6 +20,7 @@ import {
 } from '../../lib/hooks/useFollowers'
 import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
+import { useModeration } from '../../lib/hooks/useModeration'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
 import { renderMarkdown } from '../../lib/markdown'
 import { type GoneWhy, visitChannel } from '../../lib/visit'
@@ -233,6 +234,7 @@ export function ChannelView({
   const sub = useReadChannels().find((x) => x.channelID === channelID)
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const setSortOrder = useAuthStore((s) => s.setFeedSortOrder)
+  const moderation = useModeration()
   // The owned channel itself, not just whether it is owned: removing a dead portal is a
   // write, and a write needs the channel's key. myChannels is the authority on that —
   // the owner's own subscription carries the same key, but only because owners
@@ -372,11 +374,14 @@ export function ChannelView({
   }, [browsed.manifest, applyManifest])
 
   const channelEntries = useMemo(() => {
+    // A channel page is a place you went to, so it shows a muted voice's posts — see
+    // `hideMuted`.
+    const view = { order: sortOrder, hideMuted: false }
     // A browsed channel contributes nothing to the feed store, so its rows come from the
     // manifest this page resolved — through the same collation a watched channel's rows
     // go through, so the two cannot drift into two ideas of what a channel published.
     if (browsing && manifest) {
-      const sorted = entriesForChannel(
+      const collated = entriesForChannel(
         {
           authorHandle,
           authorDidDht: manifest.authorDidDht,
@@ -391,11 +396,7 @@ export function ChannelView({
         // is the same empty an unresolved portal produces anywhere else.
         renderable(portals),
       )
-      sorted.sort((a, b) => {
-        const cmp = feedTimeOf(a).localeCompare(feedTimeOf(b))
-        return sortOrder === 'oldest' ? cmp : -cmp
-      })
-      return sorted
+      return viewFeed(collated, moderation, view)
     }
     // What this channel PUBLISHED, which includes the posts it circulates. A portal
     // carries the original author's identity on `channel`, so matching on that would
@@ -404,12 +405,17 @@ export function ChannelView({
       const from = contributingChannelOf(e)
       return from.authorHandle === authorHandle && from.channelID === channelID
     })
-    filtered.sort((a, b) => {
-      const cmp = feedTimeOf(a).localeCompare(feedTimeOf(b))
-      return sortOrder === 'oldest' ? cmp : -cmp
-    })
-    return filtered
-  }, [entries, authorHandle, channelID, sortOrder, browsing, manifest, portals])
+    return viewFeed(filtered, moderation, view)
+  }, [
+    entries,
+    authorHandle,
+    channelID,
+    sortOrder,
+    browsing,
+    manifest,
+    portals,
+    moderation,
+  ])
 
   // Portals in THIS channel with nothing at the other end, for its owner only. They
   // produce no feed entry — a resolution that failed contributes nothing — so they are
