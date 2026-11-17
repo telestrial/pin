@@ -22,6 +22,7 @@ import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { useModeration } from '../../lib/hooks/useModeration'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
+import { useShownManifests } from '../../lib/hooks/useShownManifests'
 import { renderMarkdown } from '../../lib/markdown'
 import { type GoneWhy, visitChannel } from '../../lib/visit'
 import { useAuthStore } from '../../stores/auth'
@@ -372,6 +373,16 @@ export function ChannelView({
     if (read && browsed.manifest) applyManifest(read, browsed.manifest)
   }, [browsed.manifest, applyManifest])
 
+  // A browsed channel is not in the feed store, so tell portal resolution it is on screen.
+  const browsedManifests = useMemo(
+    () =>
+      browsing && manifest
+        ? { [channelID]: manifest }
+        : ({} as Record<string, ChannelManifest>),
+    [browsing, manifest, channelID],
+  )
+  useShownManifests(browsedManifests)
+
   const channelEntries = useMemo(() => {
     // A channel page is a place you went to, so it shows a muted voice's posts — see
     // `hideMuted`.
@@ -390,9 +401,8 @@ export function ChannelView({
         },
         manifest,
         // Through the store's own converter rather than a second reading of what a
-        // resolved portal is. A browsed channel's portals are unresolved in practice —
-        // the resolution pass walks watched channels — so this is usually empty, and it
-        // is the same empty an unresolved portal produces anywhere else.
+        // resolved portal is. The page registers this manifest below, so the resolution
+        // pass reads its reposts into the same cache a watched channel's go into.
         renderable(portals),
       )
       return viewFeed(collated, moderation, view)

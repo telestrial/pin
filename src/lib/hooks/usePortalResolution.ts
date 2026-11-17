@@ -18,7 +18,7 @@
 import { useEffect, useRef } from 'react'
 import { portalsIn } from '../../core/feed'
 import { useAuthStore } from '../../stores/auth'
-import { useFeedStore } from '../../stores/feed'
+import { manifestsOnScreen, useFeedStore } from '../../stores/feed'
 import { readChannels } from '../../stores/reading'
 import {
   readConversation,
@@ -49,6 +49,9 @@ export function heldChannels(): HeldChannels {
 export function usePortalResolution() {
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
   const manifests = useFeedStore((s) => s.manifests)
+  // What pages are showing besides — a browsed channel, a profile's channels — so their
+  // reposts resolve into the same cache Home's do.
+  const shown = useFeedStore((s) => s.shown)
   // A pass in flight, and whether the world moved while it ran. Without the second
   // flag a manifest arriving mid-pass would wait for whatever changes next, which for
   // a channel that has stopped posting is never.
@@ -58,7 +61,7 @@ export function usePortalResolution() {
   // The portals the feed names, as one string. Depending on `manifests` directly would
   // re-run on every manifest write — a repack rewriting URLs, a background revalidate
   // finding nothing changed — none of which alters what there is to resolve.
-  const wanted = portalsIn(manifests)
+  const wanted = portalsIn(manifestsOnScreen({ manifests, shown }))
     .map((r) => `${r.didDht}/${r.channelID}/${r.publishedAt}`)
     .sort()
     .join(',')

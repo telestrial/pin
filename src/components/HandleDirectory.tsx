@@ -31,8 +31,10 @@ import {
 } from '../lib/hooks/useFollowers'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import { useModeration } from '../lib/hooks/useModeration'
+import { useShownManifests } from '../lib/hooks/useShownManifests'
 import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
+import { renderable, useFeedStore } from '../stores/feed'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 import { ChannelHeroCard } from './channel/ChannelHeroCard'
 import { FeedList } from './FeedList'
@@ -596,14 +598,31 @@ function LoadedDirectory({
   // A profile is a place you went to, so it shows a muted person's posts — see `hideMuted`.
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const moderation = useModeration()
+  // These channels are not in the feed store, so tell portal resolution they are on screen,
+  // and render their reposts from the cache it fills — the one every list reads.
+  const shownManifests = useMemo(
+    () =>
+      Object.fromEntries(
+        ownChannels
+          .filter(includedOnProfile)
+          .map((c) => [c.channelID, c.manifest]),
+      ),
+    [ownChannels],
+  )
+  useShownManifests(shownManifests)
+  const portals = useFeedStore((s) => s.portals)
   const entries = useMemo(
     () =>
-      viewFeed(buildProfileFeed(did, ownChannels), moderation, {
-        order: sortOrder,
-        hideMuted: false,
-        limit: PROFILE_FEED_LIMIT,
-      }),
-    [did, ownChannels, moderation, sortOrder],
+      viewFeed(
+        buildProfileFeed(did, ownChannels, renderable(portals)),
+        moderation,
+        {
+          order: sortOrder,
+          hideMuted: false,
+          limit: PROFILE_FEED_LIMIT,
+        },
+      ),
+    [did, ownChannels, portals, moderation, sortOrder],
   )
   // Through the same predicate the feed builds on, rather than a second spelling of it —
   // the two disagreeing would render a heading over a feed that excluded everything.

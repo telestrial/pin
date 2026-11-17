@@ -79,6 +79,15 @@ function worthAsking(known: PortalOutcome | undefined): boolean {
   return known === undefined || known.state !== 'deleted'
 }
 
+/** Every manifest whose reposts a list may render: what the feed reads, and what any page
+ *  is showing besides. Keyed by channel, so one channel on two pages is one entry. */
+export function manifestsOnScreen(s: {
+  manifests: Record<string, ChannelManifest>
+  shown: Record<string, Record<string, ChannelManifest>>
+}): Record<string, ChannelManifest> {
+  return Object.assign({}, ...Object.values(s.shown), s.manifests)
+}
+
 type FeedState = {
   entries: FeedEntry[]
   errors: FeedFetchError[]
@@ -87,6 +96,11 @@ type FeedState = {
   // of a channel can be told which of theirs has gone dead, and by the resolution pass
   // so it knows what is still worth asking about.
   portals: PortalCache
+  /** Manifests a page is showing that the feed does not hold — a channel only browsed, the
+   *  channels on somebody's profile — by the page showing them. Read by portal resolution
+   *  alongside `manifests`, so every list of posts gets its reposts from the one cache
+   *  rather than only Home. Memory only, and gone when the page unmounts. */
+  shown: Record<string, Record<string, ChannelManifest>>
   // Channels this identity reads that the Curator judged gone, and why
   // (`pin_curator::gone`). Their posts are kept out of the feed; the sidebar says why.
   gone: Record<string, GoneWhy>
@@ -114,6 +128,8 @@ type FeedState = {
   // the author) — rebuild the channel's entries + cache the manifest, no read.
   applyManifest: (sub: SubscriptionRef, manifest: ChannelManifest) => void
   setManifest: (channelID: string, manifest: ChannelManifest) => void
+  show: (page: string, manifests: Record<string, ChannelManifest>) => void
+  unshow: (page: string) => void
   removeChannel: (channelID: string) => void
   // Record the Curator's verdict on a channel: a reason takes its posts out of the feed,
   // null puts the channel back for its next read to fill in.
@@ -134,6 +150,7 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
   errors: [],
   manifests: {},
   portals: {},
+  shown: {},
   gone: {},
   loading: false,
   lastRefreshedAt: null,
@@ -193,7 +210,7 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
   },
   resolvePortals: async (resolver, subscriptions) => {
     const known = get().portals
-    const pending = portalsIn(get().manifests).filter((r) =>
+    const pending = portalsIn(manifestsOnScreen(get())).filter((r) =>
       worthAsking(known[portalKey(r)]),
     )
     if (pending.length === 0) return
@@ -248,6 +265,14 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
     set((s) => ({
       manifests: { ...s.manifests, [channelID]: manifest },
     })),
+  show: (page, manifests) =>
+    set((s) => ({ shown: { ...s.shown, [page]: manifests } })),
+  unshow: (page) =>
+    set((s) => {
+      if (!(page in s.shown)) return s
+      const { [page]: _, ...shown } = s.shown
+      return { shown }
+    }),
   removeChannel: (channelID) => {
     removedAt.set(channelID, ++removals)
     set((s) => {
@@ -282,6 +307,7 @@ export const useFeedStore = create<FeedState>()((set, get) => ({
       errors: [],
       manifests: {},
       portals: {},
+      shown: {},
       gone: {},
       loading: false,
       lastRefreshedAt: null,
