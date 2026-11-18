@@ -61,7 +61,6 @@ async function buildLabelMap(client: SiaClient): Promise<Map<string, string>> {
     if (!p.objectID) continue
     labelByID.set(p.objectID, `${p.channel.name} · ${titleOf(p.item)}`)
   }
-  if (auth.settingsObjectID) labelByID.set(auth.settingsObjectID, 'Settings')
 
   try {
     const images = await resolveChannelImageIDs(

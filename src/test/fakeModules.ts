@@ -1115,37 +1115,58 @@ function fakeAppKey(): string {
   return fakeEngineAppKey
 }
 
+/** `lib/api`'s refusal, spelled here because a mock factory must not import the module it
+ *  replaces. */
+class FakeCuratorError extends Error {
+  readonly kind: string
+  constructor(kind: string, message: string) {
+    super(message)
+    this.kind = kind
+  }
+}
+
 export function fakeApiModule() {
   const docs = fakeDocsModule()
+  const call = async (command: unknown, id: string = crypto.randomUUID()) => {
+    const held = await heldSettings()
+    const planned = JSON.parse(
+      api_plan_over(
+        fakeAppKey(),
+        JSON.stringify({ id, command }),
+        held.entries,
+        held.restored,
+        new Date().toISOString(),
+      ),
+    ) as {
+      answer: { ok?: unknown; error?: unknown }
+      writes: (
+        | { op: 'put'; collection: string; rkey: string; value: string }
+        | { op: 'delete'; collection: string; rkey: string }
+      )[]
+    }
+    for (const w of planned.writes) {
+      if (w.op === 'put')
+        await docs.putRecord(
+          w.collection,
+          w.rkey,
+          new TextEncoder().encode(w.value),
+        )
+      else await docs.deleteRecord(w.collection, w.rkey)
+    }
+    const { ok, error } = planned.answer
+    return error ? { error } : { ok }
+  }
   return {
-    call: async (command: unknown, id: string = crypto.randomUUID()) => {
-      const held = await heldSettings()
-      const planned = JSON.parse(
-        api_plan_over(
-          fakeAppKey(),
-          JSON.stringify({ id, command }),
-          held.entries,
-          held.restored,
-          new Date().toISOString(),
-        ),
-      ) as {
-        answer: { ok?: unknown; error?: unknown }
-        writes: (
-          | { op: 'put'; collection: string; rkey: string; value: string }
-          | { op: 'delete'; collection: string; rkey: string }
-        )[]
+    call,
+    CuratorError: FakeCuratorError,
+    command: async (command: unknown) => {
+      const answer = (await call(command)) as {
+        ok?: unknown
+        error?: { kind: string; message: string }
       }
-      for (const w of planned.writes) {
-        if (w.op === 'put')
-          await docs.putRecord(
-            w.collection,
-            w.rkey,
-            new TextEncoder().encode(w.value),
-          )
-        else await docs.deleteRecord(w.collection, w.rkey)
-      }
-      const { ok, error } = planned.answer
-      return error ? { error } : { ok }
+      if (answer.error)
+        throw new FakeCuratorError(answer.error.kind, answer.error.message)
+      return answer.ok
     },
     read: async (request: unknown) => {
       const held = await heldSettings()

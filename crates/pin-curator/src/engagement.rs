@@ -3159,10 +3159,10 @@ fn fold_input_moved(event: &LiveEvent) -> bool {
     if [
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
-        crate::SETTINGS_COLLECTION,
         pin_derive::MEMBERS_COLLECTION,
     ]
     .iter()
+    .chain(pin_derive::SETTINGS_COLLECTIONS.iter())
     .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
     {
         return remote;
@@ -4227,7 +4227,13 @@ mod tests {
         // A gesture, a comment or a follow made here is a command, which asks for the pass.
         // One synced in from another instance of this identity wakes it, since that
         // instance may have stopped before its fold ran.
-        for own in ["endorse/like:abc", "comment/abc:def", "settings/self"] {
+        for own in [
+            "endorse/like:abc",
+            "comment/abc:def",
+            "follow-person/did:dht:x",
+            "watch/aaaaaaaaaaaaaaaa",
+            "profile/self",
+        ] {
             assert!(!fold_input_moved(&wrote(own)), "{own} made here");
             assert!(fold_input_moved(&synced(own)), "{own} synced in");
         }

@@ -1,4 +1,4 @@
-import { unwatchOneChannel, watchOneChannel } from '../lib/channelWatch'
+import { command } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { RelationButton } from './RelationButton'
@@ -41,8 +41,6 @@ export function FollowButton({
   const following = useAuthStore((s) =>
     s.follows.some((f) => f.channelID === channelID),
   )
-  const addFollow = useAuthStore((s) => s.addFollow)
-  const removeFollow = useAuthStore((s) => s.removeFollow)
   const addToast = useToastStore((s) => s.addToast)
 
   // The edge toggles synchronously against the local store and the watch side-effect —
@@ -50,23 +48,24 @@ export function FollowButton({
   // the busy state, because by the time this awaits, `following` already describes where
   // the click is going rather than where it came from.
   async function handleClick() {
-    if (following) {
-      removeFollow(channelID)
-      if (!owned) await unwatchOneChannel(channelID).catch(() => false)
-      addToast(`Unfollowed “${channelName}”`)
-    } else {
-      addFollow({ didDht: authorDidDht, channelID, name: channelName })
-      // A follow stands whether or not the watch lands: the edge is the public
-      // statement, and a directory that would not resolve is a reason the
-      // channel is not readable yet rather than a reason not to have followed.
-      const added = owned
-        ? false
-        : await watchOneChannel(authorDidDht, channelID).catch(() => false)
-      addToast(
-        added
-          ? `Following “${channelName}” · added to your feed`
-          : `Following “${channelName}”`,
-      )
+    try {
+      if (following) {
+        await command({ verb: 'unfollow-channel', channelID })
+        addToast(`Unfollowed “${channelName}”`)
+      } else {
+        await command({
+          verb: 'follow-channel',
+          author: authorDidDht,
+          channelID,
+        })
+        addToast(
+          owned
+            ? `Following “${channelName}”`
+            : `Following “${channelName}” · added to your feed`,
+        )
+      }
+    } catch (e) {
+      addToast(`Couldn’t ${following ? 'unfollow' : 'follow'}: ${String(e)}`)
     }
   }
 

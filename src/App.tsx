@@ -5,9 +5,6 @@ import { Home, type View } from './components/Home'
 import { LockScreen } from './components/LockScreen'
 import { Navbar } from './components/Navbar'
 import { Toasts } from './components/ui/Toast'
-import { inTauri } from './lib/openExternal'
-import { deriveDidDht } from './lib/pkarr'
-import './lib/debug'
 import {
   useActionQueueHydration,
   useActionRunner,
@@ -21,10 +18,11 @@ import { usePinDocsMirror } from './lib/hooks/usePinDocsMirror'
 import { usePortalResolution } from './lib/hooks/usePortalResolution'
 import { useReading } from './lib/hooks/useReading'
 import { useRendezvousSync } from './lib/hooks/useRendezvousSync'
-import { useSettingsDocsMirror } from './lib/hooks/useSettingsDocsMirror'
-import { useSettingsSync } from './lib/hooks/useSettingsSync'
+import { useSettings } from './lib/hooks/useSettings'
 import { useSnapshotPointer } from './lib/hooks/useSnapshotPointer'
 import { useSubscriptionPull } from './lib/hooks/useSubscriptionPull'
+import { inTauri } from './lib/openExternal'
+import { deriveDidDht } from './lib/pkarr'
 import { useAuthStore } from './stores/auth'
 import { useComposeStore } from './stores/compose'
 import { usePinStore } from './stores/pin'
@@ -77,8 +75,7 @@ export default function App() {
   useActionRunner()
   useCuratorAutostart()
   useDocRestore()
-  useSettingsSync()
-  useSettingsDocsMirror()
+  useSettings()
   usePinDocsMirror()
   useSnapshotPointer()
   useReading()

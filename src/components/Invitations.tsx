@@ -3,12 +3,12 @@ import { useEffect, useState } from 'react'
 import { content_key_collection } from '../../crates/pin-core/pkg/pin_core.js'
 import type { ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import { command } from '../lib/api'
 import { resolveChannelViaLocator } from '../lib/channelLocator'
 import { subscribeDocChanges } from '../lib/docs'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { type Invitation, useInvitations } from '../lib/hooks/useInvitations'
 import { startWatching } from '../lib/watch'
-import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 
@@ -87,7 +87,10 @@ function InvitationRow({ invitation }: { invitation: Invitation }) {
   const { channelID, membership } = invitation
   const manifest = useInvitedChannel(invitation)
   const authorName = useIdentityName(membership.author)
-  const dismiss = useAuthStore((s) => s.dismissInvitation)
+  const dismiss = (channelID: string) =>
+    void command({ verb: 'dismiss-invitation', channelID }).catch((e) =>
+      console.warn('could not dismiss the invitation:', e),
+    )
   const addToast = useToastStore((s) => s.addToast)
   const [accepting, setAccepting] = useState(false)
   const name = manifest?.name ?? 'A secret channel'

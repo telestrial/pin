@@ -12,6 +12,7 @@ import {
   newChannelKey,
 } from '../core/channels'
 import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
+import type { Settings } from '../lib/api'
 import {
   commitChannelManifest,
   makeLocatorReader,
@@ -108,6 +109,50 @@ export function resetAllStores(): void {
   localStorage.clear()
   setCurrentWorld(null)
   fakeUnansweredKeys.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Settings, through the Curator's API.
+//
+// Settings are the Curator's: a command writes them and a read assembles them, and the
+// app's store is only a view of the last answer. A test that changes settings therefore
+// mocks `../lib/api` with `fakeApiModule` (and `../lib/docs` with `fakeDocsModule`),
+// opens the fake doc as its account and marks it restored, as the boot restore does —
+// then seeds and reads settings through the same commands and read the app uses.
+// ---------------------------------------------------------------------------
+
+/** Open the fake doc as `account` and mark it restored, so settings read and commands
+ *  run. */
+export async function restoredAs(account: FakeAccount): Promise<void> {
+  const { openDocs } = await import('../lib/docs')
+  await openDocs(account.appKeyHex)
+  const { command } = await import('../lib/api')
+  await command({ verb: 'mark-restored' })
+}
+
+/** `restoredAs`, then keep the app's store current with the Curator's settings the way
+ *  the running app does (`keepSettingsCurrent`). Resolves once the first answer is in the
+ *  store; returns what stops it. */
+export async function settingsFromCurator(
+  account: FakeAccount,
+): Promise<() => void> {
+  await restoredAs(account)
+  const { keepSettingsCurrent } = await import('../lib/hooks/useSettings')
+  useAuthStore.setState({ settingsLoaded: false })
+  const stop = keepSettingsCurrent(account.appKeyHex)
+  for (let i = 0; i < 200 && !useAuthStore.getState().settingsLoaded; i++)
+    await new Promise((r) => setTimeout(r, 5))
+  if (!useAuthStore.getState().settingsLoaded)
+    throw new Error('settings never loaded')
+  return stop
+}
+
+/** This identity's settings, as the Curator answers them now. */
+export async function heldSettings(): Promise<Settings> {
+  const { read } = await import('../lib/api')
+  const answer = await read({ read: 'settings' })
+  if (!answer.ok) throw new Error(`settings: ${answer.error?.message}`)
+  return answer.ok
 }
 
 // The channel's current published manifest, read back off its locator (the

@@ -1,5 +1,6 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
+import { command } from '../../lib/api'
 import { makeLocatorReader } from '../../lib/channelLocator'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import {
@@ -28,10 +29,11 @@ export function EditChannel({
   rightSidebar?: React.ReactNode
 }) {
   const client = useAuthStore((s) => s.client)
-  const updateMyChannelName = useAuthStore((s) => s.updateMyChannelName)
-  const updateSubscriptionName = useAuthStore((s) => s.updateSubscriptionName)
   const enqueueChannelEdit = useActionStore((s) => s.enqueueChannelEdit)
-  const setChannelShowOnProfile = useAuthStore((s) => s.setChannelShowOnProfile)
+  const setChannelShowOnProfile = (channelID: string, on: boolean) =>
+    void command({ verb: 'set-show-on-profile', channelID, on }).catch((e) =>
+      console.warn('could not change whether it shows on your profile:', e),
+    )
   // Absent means on, so the box starts checked for every channel that predates it.
   const showOnProfile = useAuthStore(
     (s) =>
@@ -157,12 +159,6 @@ export function EditChannel({
         cover: newCoverFile ? await toSource(newCoverFile) : undefined,
         removeAvatar: !newAvatarFile && removeAvatar,
         removeCover: !newCoverFile && removeCover,
-      }
-      // The name the sidebar shows is a cache of the manifest's, so it moves now and the
-      // handler sets it again from what the manifest ends up saying.
-      if (intent.name) {
-        updateMyChannelName(channelID, intent.name)
-        updateSubscriptionName(channelID, intent.name)
       }
       enqueueChannelEdit(intent, trimmedName)
       onSaved()

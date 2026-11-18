@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { command } from '../lib/api'
 import { confirmFullReset } from '../lib/fullReset'
 import { type ThemeMode, useAuthStore } from '../stores/auth'
 import { CopyButton } from './ui/CopyButton'
@@ -8,7 +9,10 @@ import { CopyButton } from './ui/CopyButton'
 export function SettingsView() {
   const client = useAuthStore((s) => s.client)
   const theme = useAuthStore((s) => s.theme)
-  const setTheme = useAuthStore((s) => s.setTheme)
+  const setTheme = (theme: ThemeMode) =>
+    void command({ verb: 'set-theme', theme }).catch((e) =>
+      console.warn('could not set the theme:', e),
+    )
   const [resetting, setResetting] = useState(false)
 
   const publicKey = useMemo(() => {

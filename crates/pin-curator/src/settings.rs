@@ -1,62 +1,22 @@
-//! This identity's settings, written as one command.
-//!
-//! The frontend holds settings while the user edits them and hands the whole record here.
-//! The Curator checks it reads as settings, seals it under the settings key, writes
-//! `settings/self`, then ASKS the two loops that read it: the identity publisher, whose
-//! directory carries the profile, the advertised channels and the follows, and the
-//! engagement pass, which reads anybody newly followed. Neither waits to notice a doc write.
+//! This identity's settings: one record per entry, written only by the Curator's own
+//! commands (`crate::api`) and read only through `read`, which assembles them.
 //!
 //! A start finishes what a crash left: the identity loop's first pass assembles the
-//! directory from whatever `settings/self` holds and publishes it if its fingerprint moved,
-//! and the engagement loop's first pass crawls.
+//! directory from whatever the records hold and publishes it if its fingerprint moved, and
+//! the engagement loop's first pass crawls.
 
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
 
-use crate::{write_record, GestureContext, SettingsView, SETTINGS_COLLECTION, SETTINGS_RKEY};
-
-/// What `settings/self` holds for `json`: the record sealed under this identity's settings
-/// key. Refused when it does not read as settings, so nothing the Curator cannot read back
-/// is ever written over what it can.
-pub fn settings_value(app_key: &[u8; 32], json: &str) -> Result<Vec<u8>, String> {
-    // An object first: serde reads a struct from an array too, positionally.
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("settings: {e}"))?;
-    if !value.is_object() {
-        return Err("settings: not an object".into());
-    }
-    serde_json::from_value::<SettingsView>(value).map_err(|e| format!("settings: {e}"))?;
-    let key = pin_derive::settings_key(app_key);
-    Ok(pin_crypto::encrypt_settings(&key, json.as_bytes())?.into_bytes())
-}
-
-/// Write this identity's settings and ask the directory and the engagement pass to run now.
-pub async fn write_settings(ctx: &GestureContext, json: &str) -> Result<(), String> {
-    let value = settings_value(&ctx.app_key, json)?;
-    write_record(
-        &ctx.doc,
-        ctx.author_id,
-        SETTINGS_COLLECTION,
-        SETTINGS_RKEY,
-        value,
-    )
-    .await?;
-    ctx.asks.publish_directory();
-    ctx.asks.engage();
-    Ok(())
-}
+use crate::SettingsView;
 
 // ---------------------------------------------------------------------------------------
 // Settings as one record per entry.
 //
-// What replaces `settings/self`: each owned channel, watch, follow and dismissed
-// invitation is its own record, and the profile and preferences one each, all sealed under
-// the settings key. The Curator is the only writer (its commands are the next commit), and
-// `read` is the only way to read them, assembling the whole in ONE scan of the doc.
-//
-// Not yet what the loops read: they move over from `settings/self` together with the
-// frontend, since the two have to switch at once or a loop would read settings nobody
-// writes yet.
+// Each owned channel, watch, follow and dismissed invitation is its own record, and the
+// profile and preferences one each, all sealed under the settings key. The Curator is the
+// only writer, and `read` is the only way to read them, assembling the whole in ONE scan of
+// the doc.
 // ---------------------------------------------------------------------------------------
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -190,6 +150,53 @@ fn open<T: DeserializeOwned>(
     let json = pin_crypto::decrypt(&pin_derive::settings_key(app_key), sealed)
         .map_err(|e| format!("{collection}/{rkey}: {e}"))?;
     serde_json::from_slice(&json).map_err(|e| format!("{collection}/{rkey}: {e}"))
+}
+
+impl From<&Settings> for SettingsView {
+    fn from(s: &Settings) -> Self {
+        let mut profile = s
+            .profile
+            .as_ref()
+            .map(|p| serde_json::to_value(p).expect("a profile serializes"));
+        // Published as it always has been: readers tell a profile by its type.
+        if let Some(serde_json::Value::Object(p)) = profile.as_mut() {
+            p.insert(
+                "$type".into(),
+                serde_json::Value::String("dev.sia.pin.profile".into()),
+            );
+        }
+        SettingsView {
+            subscriptions: s
+                .watches
+                .iter()
+                .map(|w| crate::SubscriptionView {
+                    channel_id: w.channel_id.clone(),
+                    channel_key: w.record.channel_key.clone(),
+                    did_dht: Some(w.record.author.clone()).filter(|a| !a.is_empty()),
+                })
+                .collect(),
+            my_channels: s
+                .own_channels
+                .iter()
+                .map(|c| crate::OwnedChannelView {
+                    channel_id: c.channel_id.clone(),
+                    channel_key: c.record.channel_key.clone(),
+                    name: c.record.name.clone(),
+                    visibility: Some(c.record.visibility.clone()),
+                    show_on_profile: Some(c.record.show_on_profile),
+                })
+                .collect(),
+            profile,
+            follows: s
+                .followed_channels
+                .iter()
+                .map(
+                    |f| serde_json::json!({ "didDht": f.record.author, "channelID": f.channel_id }),
+                )
+                .collect(),
+            handle_follows: s.followed_people.iter().map(|p| p.did.clone()).collect(),
+        }
+    }
 }
 
 /// One settings record as the doc holds it: where, and its sealed bytes.
@@ -340,46 +347,7 @@ pub fn assemble(app_key: &[u8; 32], entries: Vec<Entry>) -> Result<Settings, Str
 mod tests {
     use super::*;
     use crate::testnet::{Identity, World};
-
-    const SETTINGS: &str = r#"{"version":1,"myChannels":[],"subscriptions":[],"handleFollows":["did:dht:x"],"updatedAt":"2026-10-18T00:00:00.000Z"}"#;
-
-    #[tokio::test]
-    async fn written_settings_read_back_and_ask_both_loops() {
-        let world = World::new();
-        let me = Identity::new(&world, 1).await;
-        let asks = crate::Asks::default();
-        let ctx = GestureContext {
-            doc: me.doc.clone(),
-            blobs: me.blobs.clone(),
-            author_id: me.author_id,
-            app_key: me.app_key,
-            asks: asks.clone(),
-        };
-        write_settings(&ctx, SETTINGS).await.expect("write");
-
-        let read = crate::read_settings(&me.doc, &me.blobs, me.author_id, &me.app_key)
-            .await
-            .expect("read back");
-        assert_eq!(read.handle_follows, vec!["did:dht:x".to_string()]);
-
-        let asked = |a: crate::Asked| async move {
-            tokio::time::timeout(std::time::Duration::from_millis(100), a.wait())
-                .await
-                .is_ok()
-        };
-        assert!(
-            asked(asks.identity_asked()).await,
-            "the directory was asked"
-        );
-        assert!(
-            asked(asks.engagement_asked()).await,
-            "the engagement pass was asked"
-        );
-        assert!(
-            !asked(asks.deliver_asked()).await,
-            "delivery has nothing to do with settings"
-        );
-    }
+    use crate::{write_record, GestureContext};
 
     /// Seal `value` and write it as `collection/rkey`, as the commands will.
     async fn put<T: Serialize>(
@@ -723,13 +691,5 @@ mod tests {
             ]
         );
         assert_eq!(keys(&json["preferences"]), ["theme"]);
-    }
-
-    #[test]
-    fn what_does_not_read_as_settings_is_refused() {
-        assert!(settings_value(&[1u8; 32], "not json").is_err());
-        assert!(settings_value(&[1u8; 32], "[]").is_err());
-        assert!(settings_value(&[1u8; 32], r#"{"myChannels":"no"}"#).is_err());
-        assert!(settings_value(&[1u8; 32], SETTINGS).is_ok());
     }
 }

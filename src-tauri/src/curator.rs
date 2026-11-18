@@ -862,20 +862,6 @@ pub async fn curator_withdraw_comment(
         .inspect_err(|e| log::warn!("curator comment: withdraw: {e}"))
 }
 
-/// Write this identity's settings, sealed under its settings key, and ask the directory and
-/// the engagement pass to run now.
-#[tauri::command]
-pub async fn curator_write_settings(
-    state: tauri::State<'_, CuratorState>,
-    app_key_hex: String,
-    settings_json: String,
-) -> Result<(), String> {
-    let ctx = gesture_ctx(&state, &app_key_hex)?;
-    pin_curator::write_settings(&ctx, &settings_json)
-        .await
-        .inspect_err(|e| log::warn!("curator settings: {e}"))
-}
-
 /// Withdraw a gesture, and ask delivery and the directory to run now.
 #[tauri::command]
 pub async fn curator_withdraw(

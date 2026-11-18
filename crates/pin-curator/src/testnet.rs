@@ -343,30 +343,124 @@ impl Identity {
         pin_derive::hkdf32(&self.app_key, b"pin:testnet-channel:v1")
     }
 
-    /// Seed this identity's settings — the record the frontend writes and every loop
-    /// reads. Sealed with the real settings key, so `read_settings` opens it exactly as
-    /// it opens the app's own.
+    /// Seed this identity's settings, given in the shape scenarios are written in —
+    /// `myChannels`, `subscriptions`, `follows`, `handleFollows`, `profile`, `theme`,
+    /// `dismissedInvitations` — as the records the Curator's commands write, with the doc
+    /// marked restored. Replaces whatever settings were held, so a scenario that sets them
+    /// twice ends with the second.
     ///
     /// A scenario's whole graph is built from these: `handle_follows` is what `edges_of`
     /// walks, so who-follows-whom needs no channels, no posts and no publishing gesture.
     /// That is the "intent in, state out" boundary — write the intent, let the loops do
     /// the rest.
     pub async fn set_settings(&self, settings: serde_json::Value) {
-        let key = crate::settings_key(&self.app_key);
-        let blob = pin_crypto::encrypt_settings(
-            &key,
-            &serde_json::to_vec(&settings).expect("settings serialize"),
-        )
-        .expect("seal settings");
+        use pin_derive::*;
+        for collection in SETTINGS_COLLECTIONS {
+            for rkey in crate::list_rkeys(&self.doc, self.author_id, collection)
+                .await
+                .expect("list")
+            {
+                crate::delete_record(&self.doc, self.author_id, collection, &rkey)
+                    .await
+                    .expect("clear");
+            }
+        }
+        let at = "2026-01-01T00:00:00.000Z";
+        let key = pin_derive::settings_key(&self.app_key);
+        let put = |collection: &'static str, rkey: String, value: serde_json::Value| {
+            let sealed =
+                pin_crypto::encrypt(&key, &serde_json::to_vec(&value).unwrap()).expect("seal");
+            async move {
+                crate::write_record(
+                    &self.doc,
+                    self.author_id,
+                    collection,
+                    &rkey,
+                    sealed.into_bytes(),
+                )
+                .await
+                .expect("write settings")
+            }
+        };
+        let list = |field: &str| settings[field].as_array().cloned().unwrap_or_default();
+        let text = |v: &serde_json::Value, f: &str| v[f].as_str().unwrap_or("").to_string();
+        for c in list("myChannels") {
+            put(
+                OWN_CHANNEL_COLLECTION,
+                text(&c, "channelID"),
+                serde_json::json!({
+                    "channelKey": text(&c, "channelKey"),
+                    "name": text(&c, "name"),
+                    "createdAt": at,
+                    // A channel whose visibility a scenario leaves out reads as members-only,
+                    // the direction that announces nothing.
+                    "visibility": c["visibility"].as_str().unwrap_or("secret"),
+                    "showOnProfile": c["showOnProfile"].as_bool().unwrap_or(true),
+                }),
+            )
+            .await;
+        }
+        for w in list("subscriptions") {
+            put(
+                WATCH_COLLECTION,
+                text(&w, "channelID"),
+                serde_json::json!({
+                    "channelKey": text(&w, "channelKey"),
+                    "author": text(&w, "didDht"),
+                    "at": at,
+                }),
+            )
+            .await;
+        }
+        for f in list("follows") {
+            put(
+                FOLLOW_CHANNEL_COLLECTION,
+                text(&f, "channelID"),
+                serde_json::json!({ "author": text(&f, "didDht"), "at": at }),
+            )
+            .await;
+        }
+        for did in list("handleFollows") {
+            put(
+                FOLLOW_PERSON_COLLECTION,
+                did.as_str().unwrap().to_string(),
+                serde_json::json!({ "at": at }),
+            )
+            .await;
+        }
+        for ch in list("dismissedInvitations") {
+            put(
+                DISMISSED_INVITATION_COLLECTION,
+                ch.as_str().unwrap().to_string(),
+                serde_json::json!({ "at": at }),
+            )
+            .await;
+        }
+        if let Some(profile) = settings.get("profile").filter(|p| p.is_object()) {
+            let mut profile = profile.clone();
+            profile.as_object_mut().unwrap().remove("$type");
+            if profile.get("updatedAt").is_none() {
+                profile["updatedAt"] = serde_json::json!(at);
+            }
+            put(PROFILE_COLLECTION, SELF_RKEY.to_string(), profile).await;
+        }
+        if let Some(theme) = settings.get("theme").and_then(|t| t.as_str()) {
+            put(
+                PREFERENCES_COLLECTION,
+                SELF_RKEY.to_string(),
+                serde_json::json!({ "theme": theme }),
+            )
+            .await;
+        }
         crate::write_record(
             &self.doc,
             self.author_id,
-            crate::SETTINGS_COLLECTION,
-            crate::SETTINGS_RKEY,
-            blob.into_bytes(),
+            RESTORED_COLLECTION,
+            SELF_RKEY,
+            serde_json::to_vec(&serde_json::json!({ "at": at })).unwrap(),
         )
         .await
-        .expect("write settings");
+        .expect("mark restored");
     }
 
     /// Follow these identities wholesale, which is the edge `edges_of` walks.
@@ -1190,8 +1284,8 @@ mod loops {
             crate::write_record(
                 &doc,
                 author,
-                crate::SETTINGS_COLLECTION,
-                "self",
+                pin_derive::FOLLOW_PERSON_COLLECTION,
+                "did:dht:x",
                 b"x".to_vec(),
             )
             .await

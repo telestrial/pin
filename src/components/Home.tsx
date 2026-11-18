@@ -1,9 +1,9 @@
 import type { FeedChannel, FeedEntry } from '../core/feed'
 import type { ItemRef } from '../core/types'
+import { command } from '../lib/api'
 import type { ThreadEntry } from '../lib/channelConversations'
 import { retractChannel } from '../lib/channelWrites'
 import { useChannelVisit } from '../lib/hooks/useChannelVisit'
-import { flushSettingsBestEffort } from '../lib/hooks/useSettingsSync'
 import { opened } from '../lib/openedView'
 import { objectIDsInManifests } from '../lib/scopeRefs'
 import { useActionStore } from '../stores/actionQueue'
@@ -412,8 +412,7 @@ export function Home({
           )
             return
           // The feed follows the read set, which may still hold this channel.
-          useAuthStore.getState().removeSubscription(channelID)
-          await flushSettingsBestEffort()
+          await command({ verb: 'unwatch', channelID })
           addToast(`Stopped watching "${name}"`)
         }}
         sidebar={renderSidebar()}
@@ -449,14 +448,13 @@ export function Home({
         // clears the locator pointer, and drops the channel from the feed. The
         // pkarr record expires by TTL once we stop republishing it.
         const { objectIDs, urls } = await retractChannel(owned, protectedIDs)
-        // Channel, subscription and self-follow together — see `forgetOwnChannel`. A
-        // follow edge left behind is published into your directory, telling the graph you
-        // follow a channel whose locator no longer resolves.
-        useAuthStore.getState().forgetOwnChannel(owned.channelID)
-        // The removal is durable once it reaches the PDS settings record.
-        // Flush now (awaited) so the retract is durable when we report it done,
-        // rather than relying on a background save a reload/close could lose.
-        await flushSettingsBestEffort()
+        // Owned, watched and self-followed, all three together — see `forget-own-channel`.
+        // A follow edge left behind is published into your directory, telling the graph
+        // you follow a channel whose locator no longer resolves.
+        await command({
+          verb: 'forget-own-channel',
+          channelID: owned.channelID,
+        })
         // Byte cleanup as a durable, retried journal action — not a
         // fire-and-forget delete a QUIC blip could silently drop.
         useActionStore.getState().enqueueDeleteObjects({

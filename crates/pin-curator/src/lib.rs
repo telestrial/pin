@@ -65,7 +65,7 @@ use std::time::Duration;
 
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
-use pin_derive::{record_key, settings_key};
+use pin_derive::record_key;
 use pin_engagement::Aggregate;
 
 pub mod access;
@@ -155,7 +155,6 @@ pub use repack::{
     RepackContext, RepackOutcome, ScopeRef, SlabAggregate, SlabObject, SlabPiece, Source,
 };
 pub use serve::{run_serve_loop, ServeContext};
-pub use settings::{settings_value, write_settings};
 pub use sightings::{visit_channel, ChannelVisit};
 pub use snapshot::{run_snapshot_loop, snapshot_once, SnapshotContext, SnapshotOutcome};
 pub use ticket::{doc_ticket, own_doc_capability};
@@ -165,8 +164,6 @@ pub use ticket::{doc_ticket, own_doc_capability};
 pub const SUB_COLLECTION: &str = "sub";
 
 /// Where the settings record lives — the loop's source for who's subscribed.
-const SETTINGS_COLLECTION: &str = "settings";
-const SETTINGS_RKEY: &str = "self";
 
 /// Everything a pass needs, gathered by whichever engine is running it.
 ///
@@ -746,11 +743,10 @@ pub(crate) async fn record_content_hash(
     Some(entry.content_hash().to_string())
 }
 
-/// The subscription list, as much of it as a pass needs.
+/// This identity's settings, in the shape the loops read them.
 ///
-/// Deserialized permissively: this reads a record the frontend writes, and a settings
-/// record that grows a field must not stop the loop. Only the fields below are
-/// required to mean anything.
+/// Assembled from the settings records (`settings::read`), and also read from JSON where a
+/// caller hands settings in rather than holding a doc (`reading_json`).
 #[derive(serde::Deserialize)]
 pub(crate) struct SettingsView {
     #[serde(default)]
@@ -1638,13 +1634,10 @@ pub(crate) async fn read_settings(
     author_id: AuthorId,
     app_key: &[u8; 32],
 ) -> Result<SettingsView, String> {
-    let raw = read_record(doc, blobs, author_id, SETTINGS_COLLECTION, SETTINGS_RKEY)
+    let settings = settings::read(doc, blobs, author_id, app_key)
         .await?
-        .ok_or("no settings record yet")?;
-    let blob = String::from_utf8(raw).map_err(|_| "settings blob is not UTF-8")?;
-    let key = settings_key(app_key);
-    let json = pin_crypto::decrypt_settings(&key, &blob)?;
-    serde_json::from_slice(&json).map_err(|e| format!("settings decode: {e}"))
+        .ok_or("settings not loaded yet")?;
+    Ok(SettingsView::from(&settings))
 }
 
 /// Which channels a pass should keep cached: the ones this identity reads, less its own.

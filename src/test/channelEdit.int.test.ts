@@ -18,21 +18,27 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import {
   type ChannelEditContext,
   runChannelEdit,
 } from '../lib/actions/channelEdit'
+import { command } from '../lib/api'
 import type { ChannelEditAction } from '../stores/actionQueue'
 import { useActionStore } from '../stores/actionQueue'
-import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { fakeDocStore } from './fakeModules'
 import type { FakeAccount } from './setupFakeApp'
 import {
   authorCreateChannel,
   createFakeApp,
+  heldSettings,
   mountAs,
   resetAllStores,
+  restoredAs,
 } from './setupFakeApp'
 
 const AVATAR = new Uint8Array([1, 2, 3])
@@ -77,19 +83,18 @@ describe('integration: a channel edit through the journal', () => {
       handle: 'alice.test',
     })
     mountAs(author)
+    fakeDocStore.clear()
+    await restoredAs(author)
     const created = await authorCreateChannel(author, { name: 'A channel' })
     channelID = created.channelID
     channelKey = created.channelKey
     useFeedStore.getState().setManifest(channelID, created.manifest)
-    useAuthStore.setState({
-      myChannels: [
-        {
-          channelID,
-          channelKey,
-          name: 'A channel',
-          createdAt: created.manifest.publishedAt,
-        },
-      ],
+    await command({
+      verb: 'record-own-channel',
+      channelKey,
+      name: 'A channel',
+      visibility: 'public',
+      showOnProfile: true,
     })
   })
 
@@ -194,10 +199,10 @@ describe('integration: a channel edit through the journal', () => {
     ).toEqual([first])
   })
 
-  it('sets the cached channel name from what the manifest ends up saying', async () => {
+  it('names the owned channel what the manifest ends up saying', async () => {
     await runChannelEdit(action({ name: 'Renamed' }), ctx())
 
-    expect(useAuthStore.getState().myChannels[0].name).toBe('Renamed')
+    expect((await heldSettings()).ownChannels[0].name).toBe('Renamed')
     expect(useFeedStore.getState().manifests[channelID].name).toBe('Renamed')
   })
 })

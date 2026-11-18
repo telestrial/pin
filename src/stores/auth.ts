@@ -1,11 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { FeedSortOrder } from '../core/feedView'
-import {
-  applyProfilePatch,
-  type ProfilePatch,
-  type ProfileRecord,
-} from '../core/profile'
+import { PROFILE_LEXICON, type ProfileRecord } from '../core/profile'
 import type { SiaClient } from '../core/siaClient'
 import type {
   ChannelVisibility,
@@ -14,6 +10,7 @@ import type {
   SubscriptionRef,
   ThemeMode,
 } from '../core/types'
+import type { Settings } from '../lib/api'
 import { APP_KEY, type RelayPreset } from '../lib/constants'
 import { useActionStore } from './actionQueue'
 import { useFeedStore } from './feed'
@@ -46,20 +43,19 @@ type AuthState = {
   step: AuthStep
   error: string | null
   approvalURL: string | null
+  // THIS IDENTITY'S SETTINGS, AS THE CURATOR LAST ANSWERED THEM. A view, never a source:
+  // the Curator holds them, a command changes them (`lib/api`), and `useSettings` puts
+  // its answer here whenever the records move. Nothing here is persisted, and nothing in
+  // the app writes these fields but `applySettings`.
   myChannels: OwnedChannel[]
+  // The channels watched — read privately by the key a link gave.
   subscriptions: SubscriptionRef[]
-  // Public follow graph (Phase D step 6). `follows` = channel-follows as
-  // did:dht-native edges; `handleFollows` = handle-follows as target did:dhts.
-  // Local source of truth (mirrored into the identity-doc + settings record),
-  // replacing the atproto dev.sia.pin.subscription / .handlefollow records.
+  // Channels followed in public, and people followed in public.
   follows: FollowEdge[]
   handleFollows: string[]
-  // The user's own profile — canonical locally (settings-synced), published into
-  // the identity-doc. Replaces the atproto dev.sia.pin.profile record.
   profile: ProfileRecord | null
-  // Invitations to members-only channels turned down, by channelID — settings-synced so
-  // a dismissal holds on every device. The membership itself is the Curator's record and
-  // stays; this is only whether the sidebar still offers it.
+  // Invitations to members-only channels turned down, by channelID. The membership is the
+  // Curator's record and stays; this is only whether the sidebar still offers it.
   dismissedInvitations: string[]
   // This identity's own did:dht, derived from the Sia AppKey (HKDF, same as the
   // Curator / identity-doc). The self-sovereign "who am I" — used for isSelf and
@@ -68,7 +64,8 @@ type AuthState = {
   myDidDht: string | null
   feedSortOrder: FeedSortOrder
   theme: ThemeMode
-  settingsObjectID: string | null
+  // Whether the fields above are the Curator's answer yet. Until they are, they are empty
+  // because nothing was read, which is not the same as an identity with no settings.
   settingsLoaded: boolean
   // True when THIS session just created a brand-new account (the "Create a new
   // account" onboarding path), so there is nothing to recover. Gates the settings
@@ -90,48 +87,48 @@ type AuthState = {
   setIndexerURL: (url: string) => void
   setRelays: (preset: RelayPreset, pkarr?: string[], iroh?: string[]) => void
   setApprovalURL: (url: string | null) => void
-  addMyChannel: (channel: OwnedChannel) => void
-  updateMyChannelName: (channelID: string, name: string) => void
-  // Backfill only — visibility is sticky, so this exists to record what a
-  // pre-existing channel's manifest already says, never to change it.
-  setChannelVisibility: (
-    channelID: string,
-    visibility: ChannelVisibility,
-  ) => void
-  setChannelShowOnProfile: (channelID: string, showOnProfile: boolean) => void
-  /** Drop a channel you authored and everything local that names it.
-   *
-   *  One action rather than three calls, because the three have to happen together and
-   *  the caller forgetting one is invisible: a left-behind follow edge is PUBLISHED into
-   *  your directory, so the whole graph is told you follow a channel whose locator no
-   *  longer resolves, and nothing reconciles it away — nor should anything, since a pass
-   *  that rewrote follow edges would fight the unfollow. */
-  forgetOwnChannel: (channelID: string) => void
-  addSubscription: (sub: SubscriptionRef) => void
-  updateSubscriptionName: (channelID: string, name: string) => void
-  removeSubscription: (channelID: string) => void
-  addFollow: (edge: FollowEdge) => void
-  removeFollow: (channelID: string) => void
-  addHandleFollow: (didDht: string) => void
-  removeHandleFollow: (didDht: string) => void
-  setProfile: (patch: ProfilePatch) => void
-  dismissInvitation: (channelID: string) => void
   setMyDidDht: (did: string) => void
   setFeedSortOrder: (order: FeedSortOrder) => void
-  setTheme: (theme: ThemeMode) => void
-  hydrateSettings: (
-    myChannels: OwnedChannel[],
-    subscriptions: SubscriptionRef[],
-    theme: ThemeMode,
-    follows: FollowEdge[],
-    handleFollows: string[],
-    profile: ProfileRecord | null,
-    dismissedInvitations: string[],
-  ) => void
-  setSettingsObjectID: (id: string) => void
-  setSettingsLoaded: (loaded: boolean) => void
+  /** Put the Curator's answer in place. `useSettings` is the only caller. */
+  applySettings: (settings: Settings) => void
   setLocked: (locked: boolean) => void
   reset: () => void
+}
+
+/** The Curator's settings in the shapes the app reads them in. */
+function fromSettings(s: Settings) {
+  return {
+    myChannels: s.ownChannels.map(
+      (c): OwnedChannel => ({
+        channelID: c.channelID,
+        channelKey: c.channelKey,
+        name: c.name,
+        createdAt: c.createdAt,
+        visibility: c.visibility as ChannelVisibility,
+        // Absent means shown, as the rest of the app reads it.
+        ...(c.showOnProfile ? {} : { showOnProfile: false }),
+      }),
+    ),
+    subscriptions: s.watches.map(
+      (w): SubscriptionRef => ({
+        authorHandle: '',
+        authorDID: '',
+        didDht: w.author,
+        channelID: w.channelID,
+        channelKey: w.channelKey,
+        addedAt: w.at,
+      }),
+    ),
+    follows: s.followedChannels.map(
+      (f): FollowEdge => ({ didDht: f.author, channelID: f.channelID }),
+    ),
+    handleFollows: s.followedPeople.map((p) => p.did),
+    profile: s.profile
+      ? ({ $type: PROFILE_LEXICON, ...s.profile } satisfies ProfileRecord)
+      : null,
+    dismissedInvitations: s.dismissedInvitations,
+    theme: (s.preferences.theme as ThemeMode | undefined) ?? 'rounded',
+  }
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -155,7 +152,6 @@ export const useAuthStore = create<AuthState>()(
       myDidDht: null,
       feedSortOrder: 'newest',
       theme: 'rounded',
-      settingsObjectID: null,
       settingsLoaded: false,
       locked: false,
       setClient: (client) => set({ client, step: 'connected', error: null }),
@@ -170,125 +166,10 @@ export const useAuthStore = create<AuthState>()(
           customIrohRelays: iroh ?? [],
         }),
       setApprovalURL: (url) => set({ approvalURL: url }),
-      addMyChannel: (channel) =>
-        // Keyed by channelID, the way `addSubscription` beside it is: a channelID names
-        // one channel, so adding one twice is a resumed creation rather than a second
-        // channel, and two entries would advertise it twice and count it twice.
-        set((s) =>
-          s.myChannels.some((c) => c.channelID === channel.channelID)
-            ? s
-            : { myChannels: [...s.myChannels, channel] },
-        ),
-      updateMyChannelName: (channelID, name) =>
-        set((s) => ({
-          myChannels: s.myChannels.map((c) =>
-            c.channelID === channelID ? { ...c, name } : c,
-          ),
-        })),
-      // Recorded only when turned off, so a channel left alone reads identically
-      // to one made before the field existed — absent means on.
-      setChannelShowOnProfile: (channelID, showOnProfile) =>
-        set((s) => ({
-          myChannels: s.myChannels.map((c) =>
-            c.channelID === channelID
-              ? showOnProfile
-                ? (({ showOnProfile: _drop, ...rest }) => rest)(c)
-                : { ...c, showOnProfile: false }
-              : c,
-          ),
-        })),
-      setChannelVisibility: (channelID, visibility) =>
-        set((s) => ({
-          myChannels: s.myChannels.map((c) =>
-            c.channelID === channelID ? { ...c, visibility } : c,
-          ),
-        })),
-      forgetOwnChannel: (channelID) =>
-        set((s) => ({
-          myChannels: s.myChannels.filter((c) => c.channelID !== channelID),
-          // The create wrote both: a subscription so your own voice is in your own feed,
-          // and — for a public channel — the self-follow that puts you among its
-          // followers. A retract is the inverse gesture and owns undoing them.
-          subscriptions: s.subscriptions.filter(
-            (x) => x.channelID !== channelID,
-          ),
-          follows: s.follows.filter((f) => f.channelID !== channelID),
-        })),
-      addSubscription: (sub) =>
-        set((s) => {
-          const already = s.subscriptions.some(
-            (x) =>
-              x.authorHandle === sub.authorHandle &&
-              x.channelID === sub.channelID,
-          )
-          return already ? s : { subscriptions: [...s.subscriptions, sub] }
-        }),
-      updateSubscriptionName: (channelID, name) =>
-        set((s) => ({
-          subscriptions: s.subscriptions.map((sub) =>
-            sub.channelID === channelID
-              ? { ...sub, cachedName: name, label: name }
-              : sub,
-          ),
-        })),
-      removeSubscription: (channelID) =>
-        set((s) => ({
-          subscriptions: s.subscriptions.filter(
-            (sub) => sub.channelID !== channelID,
-          ),
-        })),
-      addFollow: (edge) =>
-        set((s) =>
-          s.follows.some((f) => f.channelID === edge.channelID)
-            ? s
-            : { follows: [...s.follows, edge] },
-        ),
-      removeFollow: (channelID) =>
-        set((s) => ({
-          follows: s.follows.filter((f) => f.channelID !== channelID),
-        })),
-      addHandleFollow: (didDht) =>
-        set((s) =>
-          s.handleFollows.includes(didDht)
-            ? s
-            : { handleFollows: [...s.handleFollows, didDht] },
-        ),
-      removeHandleFollow: (didDht) =>
-        set((s) => ({
-          handleFollows: s.handleFollows.filter((d) => d !== didDht),
-        })),
-      setProfile: (patch) =>
-        set((s) => ({ profile: applyProfilePatch(s.profile, patch) })),
-      dismissInvitation: (channelID) =>
-        set((s) =>
-          s.dismissedInvitations.includes(channelID)
-            ? s
-            : { dismissedInvitations: [...s.dismissedInvitations, channelID] },
-        ),
       setMyDidDht: (myDidDht) => set({ myDidDht }),
       setFeedSortOrder: (feedSortOrder) => set({ feedSortOrder }),
-      setTheme: (theme) => set({ theme }),
-      hydrateSettings: (
-        myChannels,
-        subscriptions,
-        theme,
-        follows,
-        handleFollows,
-        profile,
-        dismissedInvitations,
-      ) =>
-        set({
-          myChannels,
-          subscriptions,
-          theme,
-          follows,
-          handleFollows,
-          profile,
-          dismissedInvitations,
-          settingsLoaded: true,
-        }),
-      setSettingsObjectID: (settingsObjectID) => set({ settingsObjectID }),
-      setSettingsLoaded: (settingsLoaded) => set({ settingsLoaded }),
+      applySettings: (settings) =>
+        set({ ...fromSettings(settings), settingsLoaded: true }),
       setLocked: (locked) => set({ locked }),
       reset: () => {
         useFeedStore.getState().reset()
@@ -307,7 +188,6 @@ export const useAuthStore = create<AuthState>()(
           profile: null,
           dismissedInvitations: [],
           myDidDht: null,
-          settingsObjectID: null,
           settingsLoaded: false,
           locked: false,
         })
@@ -321,16 +201,8 @@ export const useAuthStore = create<AuthState>()(
         relayPreset: state.relayPreset,
         customPkarrRelays: state.customPkarrRelays,
         customIrohRelays: state.customIrohRelays,
-        myChannels: state.myChannels,
-        subscriptions: state.subscriptions,
-        follows: state.follows,
-        handleFollows: state.handleFollows,
-        profile: state.profile,
-        dismissedInvitations: state.dismissedInvitations,
         myDidDht: state.myDidDht,
         feedSortOrder: state.feedSortOrder,
-        theme: state.theme,
-        settingsObjectID: state.settingsObjectID,
       }),
     },
   ),

@@ -20,6 +20,9 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 vi.mock('../lib/pkarr', async () =>
   (await import('./fakeModules')).fakePkarrModule(),
 )
@@ -28,15 +31,24 @@ vi.mock('../lib/channelLocatorNative', async () =>
 )
 
 import { ChannelView } from '../components/channel/ChannelView'
+import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest, ChannelVisibility } from '../core/types'
+import { command } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import type { FakeAccount } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  resetAllStores,
+  settingsFromCurator,
+} from './setupFakeApp'
 
-const ME = 'did:dht:me'
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
-const CHANNEL = 'myownchannel0001'
+let CHANNEL = ''
+let me: FakeAccount
+let stop: () => void = () => {}
 
 function manifest(visibility: ChannelVisibility = 'public'): ChannelManifest {
   return {
@@ -44,42 +56,27 @@ function manifest(visibility: ChannelVisibility = 'public'): ChannelManifest {
     name: 'My own voice',
     description: 'mine',
     authorPubkey: 'ed25519:aa',
-    authorDidDht: ME,
+    authorDidDht: me.didDht,
     publishedAt: '2026-09-01T00:00:00.000Z',
     visibility,
     items: [],
   } as ChannelManifest
 }
 
-/** Signed in, owning this channel, exactly as the create leaves things: in myChannels,
- *  subscribed to itself, and followed when it is listed — public or private. */
-function owning(visibility: ChannelVisibility = 'public') {
-  useAuthStore.setState({
-    myDidDht: ME,
-    myChannels: [
-      {
-        channelID: CHANNEL,
-        channelKey: KEY,
-        name: 'My own voice',
-        createdAt: '2026-09-01T00:00:00.000Z',
-        visibility,
-      },
-    ],
-    subscriptions: [
-      {
-        authorHandle: '',
-        authorDID: '',
-        didDht: ME,
-        channelID: CHANNEL,
-        channelKey: KEY,
-        addedAt: '2026-09-01T00:00:00.000Z',
-      },
-    ],
-    follows:
-      visibility === 'public' || visibility === 'private'
-        ? [{ didDht: ME, channelID: CHANNEL, name: 'My own voice' }]
-        : [],
+/** Signed in, owning this channel, exactly as the create leaves things — owned, watched,
+ *  and followed when it is listed — held by the Curator and shown by the store. */
+async function owning(visibility: ChannelVisibility = 'public') {
+  stop = await settingsFromCurator(me)
+  await command({
+    verb: 'record-own-channel',
+    channelKey: KEY,
+    name: 'My own voice',
+    visibility,
+    showOnProfile: true,
   })
+  await waitFor(() =>
+    expect(useAuthStore.getState().myChannels).toHaveLength(1),
+  )
   useFeedStore.setState({ manifests: { [CHANNEL]: manifest(visibility) } })
 }
 
@@ -101,20 +98,23 @@ function view() {
 }
 
 describe('integration: the follow claim on your own channel', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    me = createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' })
+    mountAs(me)
+    CHANNEL = await deriveChannelID(channelKeyFromBase64(KEY))
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   it('can be taken back, and leaves the subscription standing', async () => {
     // Unfollowing your own channel drops the public claim and nothing else. The watch
     // half exists to acquire a read capability you already have, and releasing it would
     // take your own voice out of your own feed.
-    owning()
+    await owning()
 
     view()
 
@@ -131,7 +131,7 @@ describe('integration: the follow claim on your own channel', () => {
   it('can be taken back on a private channel you own too', async () => {
     // The create follows a private channel as it does a public one, so its author is
     // among its followers — and this is where they can take that back.
-    owning('private')
+    await owning('private')
 
     view()
 
@@ -149,7 +149,7 @@ describe('integration: the follow claim on your own channel', () => {
     // Nobody can follow one: a FollowEdge carries no K and resolves through the author's
     // directory, where an unlisted channel is absent by construction. Absent rather than
     // disabled — there is nothing to enable.
-    owning('secret')
+    await owning('secret')
 
     view()
 

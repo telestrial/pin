@@ -20,6 +20,9 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { newChannelKey } from '../core/channels'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
@@ -28,10 +31,16 @@ import {
   runChannelCreate,
 } from '../lib/actions/channelCreate'
 import type { ChannelCreateAction } from '../stores/actionQueue'
-import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { fakeDocStore } from './fakeModules'
 import type { FakeAccount } from './setupFakeApp'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  heldSettings,
+  mountAs,
+  resetAllStores,
+  restoredAs,
+} from './setupFakeApp'
 
 const AVATAR = new Uint8Array([1, 2, 3])
 const COVER = new Uint8Array([4, 5, 6])
@@ -85,6 +94,8 @@ describe('integration: creating a channel through the journal', () => {
       handle: 'alice.test',
     })
     mountAs(author)
+    fakeDocStore.clear()
+    await restoredAs(author)
     channelKey = await newChannelKey()
     channelID = await deriveChannelID(channelKeyFromBase64(channelKey))
   })
@@ -103,23 +114,23 @@ describe('integration: creating a channel through the journal', () => {
     await runChannelCreate(a, ctx(a))
     await runChannelCreate(a, ctx(a))
 
-    const mine = useAuthStore.getState().myChannels
-    expect(mine).toHaveLength(1)
-    expect(mine[0].channelID).toBe(channelID)
-    expect(useAuthStore.getState().subscriptions).toHaveLength(1)
+    const held = await heldSettings()
+    expect(held.ownChannels).toHaveLength(1)
+    expect(held.ownChannels[0].channelID).toBe(channelID)
+    expect(held.watches).toHaveLength(1)
   })
 
   it('follows a public channel it creates, once across resumes', async () => {
     // An author standing behind their own voice, which is what puts them among its
     // followers — the count on its page reads 1 the moment it exists. Written at the
-    // commit and never reconciled: `addFollow` dedupes on channelID, so a resume adds
-    // nothing, and a pass that re-added it would fight the unfollow.
+    // commit and never reconciled: the Curator writes it once per channel, so a resume
+    // adds nothing, and a pass that re-added it would fight the unfollow.
     const a = action()
     await runChannelCreate(a, ctx(a))
     await runChannelCreate(a, ctx(a))
 
-    expect(useAuthStore.getState().follows).toEqual([
-      { didDht: 'did:dht:alice', channelID, name: 'A channel' },
+    expect((await heldSettings()).followedChannels).toEqual([
+      expect.objectContaining({ author: author.didDht, channelID }),
     ])
   })
 
@@ -129,8 +140,8 @@ describe('integration: creating a channel through the journal', () => {
     const a = action({ visibility: 'private' })
     await runChannelCreate(a, ctx(a))
 
-    expect(useAuthStore.getState().follows).toEqual([
-      { didDht: 'did:dht:alice', channelID, name: 'A channel' },
+    expect((await heldSettings()).followedChannels).toEqual([
+      expect.objectContaining({ author: author.didDht, channelID }),
     ])
   })
 
@@ -141,11 +152,12 @@ describe('integration: creating a channel through the journal', () => {
     const a = action({ visibility: 'secret' })
     await runChannelCreate(a, ctx(a))
 
-    expect(useAuthStore.getState().myChannels).toHaveLength(1)
-    expect(useAuthStore.getState().follows).toEqual([])
+    const held = await heldSettings()
+    expect(held.ownChannels).toHaveLength(1)
+    expect(held.followedChannels).toEqual([])
     // Both say secret: the publish path seals from the manifest's, and the Curator's
     // sealers from settings'.
-    expect(useAuthStore.getState().myChannels[0].visibility).toBe('secret')
+    expect(held.ownChannels[0].visibility).toBe('secret')
     expect(useFeedStore.getState().manifests[channelID].visibility).toBe(
       'secret',
     )
@@ -187,7 +199,7 @@ describe('integration: creating a channel through the journal', () => {
 
     await expect(runChannelCreate(a, ctx(a))).rejects.toThrow('host down')
 
-    expect(useAuthStore.getState().myChannels).toEqual([])
+    expect((await heldSettings()).ownChannels).toEqual([])
     expect(useFeedStore.getState().manifests[channelID]).toBeUndefined()
   })
 
@@ -205,8 +217,9 @@ describe('integration: creating a channel through the journal', () => {
     await expect(runChannelCreate(a, ctx(a))).rejects.toThrow('locator refused')
 
     expect(checkpoints).toBe(1)
-    expect(useAuthStore.getState().myChannels).toEqual([])
-    expect(useAuthStore.getState().subscriptions).toEqual([])
+    const held = await heldSettings()
+    expect(held.ownChannels).toEqual([])
+    expect(held.watches).toEqual([])
   })
 
   it('skips the upload on a resume that carries a checkpoint', async () => {
@@ -230,9 +243,7 @@ describe('integration: creating a channel through the journal', () => {
     )
   })
 
-  it('records showOnProfile only when it is off', async () => {
-    // Absent reads as on, so an ordinary channel adds nothing to the blob the whole
-    // graph downloads to read a display name.
+  it('records whether each channel shows on the profile', async () => {
     const on = action()
     await runChannelCreate(on, ctx(on))
 
@@ -246,10 +257,8 @@ describe('integration: creating a channel through the journal', () => {
     })
     await runChannelCreate(off, ctx(off))
 
-    const mine = useAuthStore.getState().myChannels
-    expect(
-      mine.find((c) => c.name === 'A channel')?.showOnProfile,
-    ).toBeUndefined()
+    const mine = (await heldSettings()).ownChannels
+    expect(mine.find((c) => c.name === 'A channel')?.showOnProfile).toBe(true)
     expect(mine.find((c) => c.name === 'Kept off')?.showOnProfile).toBe(false)
   })
 })

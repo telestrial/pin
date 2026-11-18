@@ -30,10 +30,8 @@ if (import.meta.env.DEV || inTauri()) {
   const g = window as unknown as {
     __pinMirrorWrite?: (text: string) => Promise<string>
     __pinMirrorRead?: () => Promise<string>
-    __pinSettingsDocsCheck?: () => Promise<string>
     __pinDocsList?: () => Promise<string>
     __pinRestoreDiag?: () => Promise<string>
-    __pinSettingsFromSnapshot?: () => Promise<string>
     __pinDidDht?: () => Promise<string>
     __pinPkarrRoundTrip?: () => Promise<string>
     __pinChannelLocatorRoundTrip?: () => Promise<string>
@@ -149,9 +147,7 @@ if (import.meta.env.DEV || inTauri()) {
         deriveChannelDocSeed,
       } = await import('./core/crypto')
       const { CHANNEL_MANIFEST_VERSION } = await import('./core/types')
-      const { SETTINGS_VERSION } = await import('./core/settings')
-      const { writeSettings } = await import('./lib/settingsCommand')
-      type Settings = import('./core/settings').DispatchSettings
+      const { command } = await import('./lib/api')
       type Manifest = import('./core/types').ChannelManifest
       const { openDocs, openChannelDoc, putRecord, startChannelDocLoop } =
         await import('./lib/docs')
@@ -199,21 +195,14 @@ if (import.meta.env.DEV || inTauri()) {
         }),
       )
       // And what tells the loop this channel is ours to serve.
-      const settings: Settings = {
-        version: SETTINGS_VERSION,
-        myChannels: [
-          {
-            channelID,
-            channelKey,
-            name,
-            visibility: 'public',
-            createdAt: new Date().toISOString(),
-          },
-        ],
-        subscriptions: [],
-        updatedAt: new Date().toISOString(),
-      }
-      await writeSettings(hex, settings)
+      await command({ verb: 'mark-restored' })
+      await command({
+        verb: 'record-own-channel',
+        channelKey,
+        name,
+        visibility: 'public',
+        showOnProfile: true,
+      })
 
       // The namespace the loop will serve this channel under, so the subscriber's
       // import can be checked against it. Opening is idempotent — the loop imports the
@@ -262,9 +251,7 @@ if (import.meta.env.DEV || inTauri()) {
     ) => {
       const hex = hexOverride ?? (await session()).hex
       if (!hex) return 'not signed in'
-      const { SETTINGS_VERSION } = await import('./core/settings')
-      const { writeSettings } = await import('./lib/settingsCommand')
-      type Settings = import('./core/settings').DispatchSettings
+      const { command } = await import('./lib/api')
       const { openDocs, putRecord, getRecord, startChannelSyncLoop } =
         await import('./lib/docs')
       const { decodeChannelManifest } = await import('./lib/channelLocator')
@@ -272,22 +259,8 @@ if (import.meta.env.DEV || inTauri()) {
 
       await openDocs(hex)
       // What a subscribe leaves behind — the loop reads this to learn who to watch.
-      const settings: Settings = {
-        version: SETTINGS_VERSION,
-        myChannels: [],
-        subscriptions: [
-          {
-            authorHandle: '',
-            authorDID: authorDid ?? '',
-            didDht: authorDid,
-            channelID,
-            channelKey,
-            addedAt: new Date().toISOString(),
-          },
-        ],
-        updatedAt: new Date().toISOString(),
-      }
-      await writeSettings(hex, settings)
+      await command({ verb: 'mark-restored' })
+      await command({ verb: 'watch', author: authorDid ?? '', channelKey })
 
       // What the pull loop leaves behind after reading the channel from Sia, which is
       // where the content key the ticket is found under comes from. Only once: a poll
@@ -359,27 +332,8 @@ if (import.meta.env.DEV || inTauri()) {
     const v = await getRecord('probe', 'persist')
     return `hydrated ${n}; probe/persist = ${v ? new TextDecoder().decode(v) : 'MISSING'}`
   }
-  // Phase C inc.1 proof: are settings dual-written into iroh-docs + durable via
-  // Sia? Change a setting (subscribe / theme), wait ~2s, RELOAD, run this — it
-  // hydrates from Sia and reads settings/self back out of the doc.
-  g.__pinSettingsDocsCheck = async () => {
-    const { client, hex } = await session()
-    if (!client || !hex) return 'not signed in'
-    const { openDocs, getRecord } = await import('./lib/docs')
-    const { hydrateFromSia } = await import('./lib/docsMirror')
-    const { deriveSettingsKey, decryptSettings } = await import('./core/crypto')
-    await openDocs(hex)
-    const n = describeHydration(await hydrateFromSia(client, hexToBytes(hex)))
-    const raw = await getRecord('settings', 'self')
-    if (!raw) return `hydrated ${n}; no settings/self in the doc yet`
-    const key = await deriveSettingsKey(hexToBytes(hex))
-    const s = JSON.parse(
-      await decryptSettings(key, new TextDecoder().decode(raw)),
-    )
-    return `hydrated ${n}; settings/self: ${s.myChannels?.length ?? 0} channels, ${s.subscriptions?.length ?? 0} subs, theme=${s.theme}`
-  }
   // What's in the doc after hydrating from Sia? Lists every record key
-  // (settings/self, published/<id>, ...) — the durability check for whatever the
+  // (watch/<id>, published/<id>, ...) — the durability check for whatever the
   // doc currently holds.
   g.__pinDocsList = async () => {
     const { client, hex } = await session()
@@ -474,28 +428,6 @@ if (import.meta.env.DEV || inTauri()) {
     for (const a of withdrawn) out.push(`  ${a}`)
 
     return out.join('\n')
-  }
-  // Phase C inc.3 proof: exercises the EXACT snapshot-read path the settings load
-  // uses (readRecordFromSnapshot + decryptSettings, no pin-core). freshest-wins
-  // means atproto usually wins on load, so this is how we confirm the snapshot
-  // source itself is valid before inc.4 drops atproto and relies on it.
-  g.__pinSettingsFromSnapshot = async () => {
-    const { client, hex } = await session()
-    if (!client || !hex) return 'not signed in'
-    const { readRecordFromSnapshot } = await import('./lib/docsMirror')
-    const { deriveSettingsKey, decryptSettings } = await import('./core/crypto')
-    const bytes = await readRecordFromSnapshot(
-      client,
-      hexToBytes(hex),
-      'settings',
-      'self',
-    )
-    if (!bytes) return 'no settings/self in the Sia snapshot'
-    const key = await deriveSettingsKey(hexToBytes(hex))
-    const s = JSON.parse(
-      await decryptSettings(key, new TextDecoder().decode(bytes)),
-    )
-    return `snapshot settings: ${s.myChannels?.length ?? 0} channels, ${s.subscriptions?.length ?? 0} subs, theme=${s.theme}, updatedAt=${s.updatedAt}`
   }
   // Phase D step-1 proof: derive this browser's did:dht from the Sia AppKey. MUST
   // equal the Curator's did:dht for the same account (rung-6a Rust identity.rs) —

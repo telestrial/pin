@@ -4,14 +4,13 @@ import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
 import { endorsedItemFor, usePinStore } from '../../stores/pin'
 import { requestAccess } from '../access'
-import { unwatchOneChannel, watchOneChannel } from '../channelWatch'
+import { command } from '../api'
 import { repostInChannel, unrepostFromChannel } from '../channelWrites'
 import {
   deleteEndorsement,
   referenceAuthorFor,
   writeEndorsement,
 } from '../engagement'
-import { flushSettingsBestEffort } from '../hooks/useSettingsSync'
 import { removeMember } from '../members'
 import { blockPerson, setModeration } from '../moderation'
 import { targetOf } from '../repost'
@@ -79,12 +78,9 @@ export async function runBlock(
       name: 'follows',
       phase: 'Unfollowing',
       run: async () => {
-        const auth = useAuthStore.getState()
-        if (undo.person) auth.removeHandleFollow(did)
-        for (const edge of undo.follows) auth.removeFollow(edge.channelID)
-        await flushSettingsBestEffort()
-        // Following a channel watches it, so unfollowing one stops watching it too.
-        for (const edge of undo.follows) await unwatchOneChannel(edge.channelID)
+        if (undo.person) await command({ verb: 'unfollow-person', did })
+        for (const edge of undo.follows)
+          await command({ verb: 'unfollow-channel', channelID: edge.channelID })
       },
     },
     {
@@ -138,7 +134,7 @@ export async function runBlock(
       name: `left:${left.channelID}`,
       phase: 'Leaving their channels',
       run: async () => {
-        await unwatchOneChannel(left.channelID)
+        await command({ verb: 'unwatch', channelID: left.channelID })
         await requestAccess(
           hex,
           channelKeyFromBase64(left.channelKey),
@@ -173,13 +169,13 @@ export async function runUnblock(
       name: 'follows',
       phase: 'Following again',
       run: async () => {
-        const auth = useAuthStore.getState()
-        if (undo.person) auth.addHandleFollow(did)
-        for (const edge of undo.follows) auth.addFollow(edge)
-        await flushSettingsBestEffort()
-        for (const edge of undo.follows) {
-          await watchOneChannel(edge.didDht, edge.channelID)
-        }
+        if (undo.person) await command({ verb: 'follow-person', did })
+        for (const edge of undo.follows)
+          await command({
+            verb: 'follow-channel',
+            author: edge.didDht,
+            channelID: edge.channelID,
+          })
       },
     },
     {

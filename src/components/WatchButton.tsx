@@ -1,7 +1,7 @@
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { requestAccess } from '../lib/access'
-import { unwatchOneChannel } from '../lib/channelWatch'
+import { command } from '../lib/api'
 import { startWatching } from '../lib/watch'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
@@ -62,7 +62,7 @@ export function WatchButton({
       ) {
         return
       }
-      await unwatchOneChannel(channelID)
+      await command({ verb: 'unwatch', channelID })
       // The request that got this identity in is taken back with it, or a later visit
       // would read as still asking.
       if (member && storedKeyHex && didDht) {

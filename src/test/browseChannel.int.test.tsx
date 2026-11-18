@@ -31,6 +31,9 @@ import {
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
@@ -59,6 +62,7 @@ import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest, ItemRef } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import { command } from '../lib/api'
 import { readConversation } from '../lib/channelConversations'
 import { startWatching } from '../lib/watch'
 import { useAuthStore } from '../stores/auth'
@@ -70,7 +74,12 @@ import {
   publishFakeConversations,
   publishFakeTallies,
 } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  resetAllStores,
+  settingsFromCurator,
+} from './setupFakeApp'
 
 /** The AppKey their channel is sealed under. */
 const THEIR_APP_KEY = '22'.repeat(32)
@@ -447,6 +456,7 @@ describe('integration: who follows a private channel you belong to', () => {
   const OTHER_APP_KEY = '44'.repeat(32)
   // The channel K derives, which is what its follows name and what the checks hold them to.
   let ID = ''
+  let stop: () => void = () => {}
 
   beforeEach(async () => {
     ID = await deriveChannelID(channelKeyFromBase64(KEY))
@@ -457,19 +467,12 @@ describe('integration: who follows a private channel you belong to', () => {
       handle: 'member.test',
     })
     mountAs(me)
-    useAuthStore.setState({
-      myDidDht: didOfSync(MY_APP_KEY),
-      subscriptions: [
-        {
-          authorHandle: '',
-          authorDID: '',
-          didDht: THEM,
-          channelID: ID,
-          channelKey: KEY,
-          addedAt: '2026-09-01T00:00:00.000Z',
-        },
-      ],
-    })
+    stop = await settingsFromCurator(me)
+    await command({ verb: 'watch', author: THEM, channelKey: KEY })
+    await waitFor(() =>
+      expect(useAuthStore.getState().subscriptions).toHaveLength(1),
+    )
+    useAuthStore.setState({ myDidDht: didOfSync(MY_APP_KEY) })
     useFeedStore.setState({
       manifests: {
         [ID]: manifest('The back room', [], 'private'),
@@ -481,7 +484,10 @@ describe('integration: who follows a private channel you belong to', () => {
       new TextEncoder().encode('{}'),
     )
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   /** Their channel's tallies as published, following by these AppKeys, with `head` as the
    *  count non-members are shown. */
@@ -549,14 +555,21 @@ describe('integration: who follows a private channel you belong to', () => {
 })
 
 describe('integration: the relation you have with a channel', () => {
-  beforeEach(() => {
+  let stop: () => void = () => {}
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    stop = await settingsFromCurator(me)
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   it('offers both relations on a public channel you have neither with', async () => {
     // The state that could not exist before: on a channel page, holding nothing. Both are
@@ -577,10 +590,12 @@ describe('integration: the relation you have with a channel', () => {
 
     await userEvent.click(screen.getByText('Watch'))
 
+    // Kept by the key: a watch is filed under the channelID its key derives.
+    const id = await deriveChannelID(channelKeyFromBase64(KEY))
     await waitFor(() =>
       expect(
         useAuthStore.getState().subscriptions.map((s) => s.channelID),
-      ).toEqual([CHANNEL]),
+      ).toEqual([id]),
     )
     // The page still shows the channel after the toggle. Deliberately NOT a claim about
     // WHERE those bytes came from: the page's own cold-mount refresh would put them there
@@ -608,13 +623,18 @@ describe('integration: the relation you have with a channel', () => {
 })
 
 describe('starting a watch seeds what the page falls back to', () => {
-  beforeEach(() => {
+  let stop: () => void = () => {}
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    stop = await settingsFromCurator(me)
   })
+  afterEach(() => stop())
 
   it('records the channel and its posts from the manifest in hand', async () => {
     // The moment a watch starts, the page reading that channel stops being the browsed
@@ -636,9 +656,12 @@ describe('starting a watch seeds what the page falls back to', () => {
       manifest: m,
     })
 
-    expect(
-      useAuthStore.getState().subscriptions.map((x) => x.channelID),
-    ).toEqual([CHANNEL])
+    const id = await deriveChannelID(channelKeyFromBase64(KEY))
+    await waitFor(() =>
+      expect(
+        useAuthStore.getState().subscriptions.map((x) => x.channelID),
+      ).toEqual([id]),
+    )
     expect(useFeedStore.getState().manifests[CHANNEL]).toEqual(m)
     expect(useFeedStore.getState().entries.map((e) => e.item.summary)).toEqual([
       'already in hand',

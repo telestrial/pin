@@ -1357,7 +1357,6 @@ fn directory_moved(event: &LiveEvent) -> bool {
     // instance of this identity is the one that wakes it: that instance may have stopped
     // before it published.
     if [
-        crate::SETTINGS_COLLECTION,
         pin_derive::ENDORSE_COLLECTION,
         pin_derive::COMMENT_COLLECTION,
         pin_derive::COMMENT_SEAL_COLLECTION,
@@ -1370,6 +1369,7 @@ fn directory_moved(event: &LiveEvent) -> bool {
         pin_derive::MEMBERSHIP_COLLECTION,
     ]
     .iter()
+    .chain(pin_derive::SETTINGS_COLLECTIONS.iter())
     .any(|c| key.starts_with(&pin_derive::collection_prefix(c)))
     {
         return remote;
@@ -1400,8 +1400,8 @@ enum Woke {
 /// Anything short of that retries promptly, and the three ways to fall short all happen on
 /// an ordinary first run:
 ///
-/// - **The pass failed.** The commonest is `no settings record yet`: this loop's first pass
-///   fires as soon as the engine is up, which is before the frontend has written settings.
+/// - **The pass failed.** The commonest is `settings not loaded yet`: this loop's first pass
+///   fires as soon as the engine is up, which can be before the doc is marked restored.
 ///   Treating that like a settled success meant a fresh identity published NOTHING for half
 ///   an hour — no directory, no namespace, no endpoints — so nobody could resolve it, dial
 ///   it, or knock at it. It is the whole reason a first-run knock never landed.
@@ -1516,8 +1516,10 @@ mod tests {
     fn a_write_to_what_the_packet_is_made_of_wakes_the_publisher() {
         // Following somebody writes settings, and every reader of that edge waits on this
         // loop republishing. Made here, the settings command asks; synced in, it wakes.
-        assert!(!directory_moved(&wrote("settings/self")));
-        assert!(directory_moved(&crate::testnet::synced("settings/self")));
+        assert!(!directory_moved(&wrote("follow-person/did:dht:x")));
+        assert!(directory_moved(&crate::testnet::synced(
+            "follow-person/did:dht:x"
+        )));
         // A gesture made here asks for the directory itself; one synced in from another
         // instance of this identity wakes it, since that instance may have stopped first.
         assert!(!directory_moved(&wrote("endorse/like:abc")));
@@ -1560,7 +1562,7 @@ mod tests {
         // The packet is assembled from the doc rather than from what this instance did,
         // so another instance's edit is news here as much as a local one — and whichever
         // instance is up should be the one that publishes it.
-        assert!(directory_moved(&synced("settings/self")));
+        assert!(directory_moved(&synced("follow-person/did:dht:x")));
     }
 
     #[test]
@@ -2837,11 +2839,11 @@ mod tests {
 
     #[test]
     fn a_failed_pass_retries_rather_than_settling() {
-        // THE one that cost a first-run knock. This loop's first pass fires before the
-        // frontend has written settings, so `no settings record yet` is the ordinary
+        // THE one that cost a first-run knock. This loop's first pass can fire before the
+        // doc is marked restored, so `settings not loaded yet` is the ordinary
         // opening state — and settling on it meant a fresh identity published nothing at
         // all for half an hour, so nobody could resolve it, dial it, or knock at it.
-        assert!(!settled(&Err("no settings record yet".to_string())));
+        assert!(!settled(&Err("settings not loaded yet".to_string())));
     }
 
     #[test]

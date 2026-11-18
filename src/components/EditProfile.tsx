@@ -1,9 +1,6 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
-import {
-  normalizeUsername,
-  type ProfilePatch,
-  type ProfileRecord,
-} from '../core/profile'
+import type { ProfileRecord } from '../core/profile'
+import { command } from '../lib/api'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
@@ -23,7 +20,6 @@ export function EditProfile({
   rightSidebar?: React.ReactNode
 }) {
   const client = useAuthStore((s) => s.client)
-  const setProfile = useAuthStore((s) => s.setProfile)
   const enqueueImages = useActionStore((s) => s.enqueueProfileImages)
 
   const [loading, setLoading] = useState(true)
@@ -134,19 +130,15 @@ export function EditProfile({
     setSubmitting(true)
     setError(null)
     try {
-      // The text, now. It is a local store write that cannot fail, so the name on your
-      // own profile changes as you save rather than when Sia is done with the pictures.
-      //
-      // setProfile's read-current-then-patch path interprets undefined as "keep what's
-      // there." Explicit clearing for displayName/bio isn't a v1 affordance (vs.
-      // avatar/cover, which are explicit via removeAvatar / removeCover flags). Local
-      // write; the identity-doc publisher pushes it.
-      const patch: ProfilePatch = {
-        username: normalizeUsername(username) || undefined,
-        displayName: displayName.trim() || undefined,
-        bio: bio.trim() || undefined,
-      }
-      setProfile(patch)
+      // The text, now: a command to the Curator, so the name on your own profile changes
+      // as you save rather than when Sia is done with the pictures. A field left empty is
+      // cleared; the Curator normalizes the username.
+      await command({
+        verb: 'edit-profile',
+        username: username.trim(),
+        displayName: displayName.trim(),
+        bio: bio.trim(),
+      })
 
       // The images, through the journal: bytes are the unbounded, failure-prone half, and
       // reading them here rather than in the handler keeps the File out of a record that

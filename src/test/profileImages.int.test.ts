@@ -6,6 +6,14 @@
 // cannot fail; what moves through the journal is the unbounded half.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../lib/docs', async () =>
+  (await import('./fakeModules')).fakeDocsModule(),
+)
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
+
 import {
   type ProfileImagesContext,
   runProfileImages,
@@ -15,9 +23,14 @@ import {
   type ProfileImagesIntent,
   useActionStore,
 } from '../stores/actionQueue'
-import { useAuthStore } from '../stores/auth'
+import { fakeDocStore } from './fakeModules'
 import type { FakeSiaClient } from './fakeSia'
-import { createFakeApp, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  heldSettings,
+  resetAllStores,
+  restoredAs,
+} from './setupFakeApp'
 
 const AVATAR = new Uint8Array([1, 2, 3])
 const COVER = new Uint8Array([4, 5, 6])
@@ -53,13 +66,16 @@ describe('integration: profile images through the journal', () => {
     },
   })
 
-  beforeEach(() => {
+  beforeEach(async () => {
     resetAllStores()
     checkpointed = null
-    client = createFakeApp().createAccount({
+    const account = createFakeApp().createAccount({
       did: 'did:plc:alice',
       handle: 'alice.test',
-    }).client
+    })
+    client = account.client
+    fakeDocStore.clear()
+    await restoredAs(account)
   })
 
   it('checkpoints the uploaded URLs before the record names them', async () => {
@@ -75,10 +91,10 @@ describe('integration: profile images through the journal', () => {
 
     expect(checkpointed?.avatarURL).toBeTruthy()
     expect(checkpointed?.coverURL).toBeTruthy()
-    expect(useAuthStore.getState().profile?.avatarURL).toBe(
+    expect((await heldSettings()).profile?.avatarURL).toBe(
       checkpointed?.avatarURL,
     )
-    expect(useAuthStore.getState().profile?.coverURL).toBe(
+    expect((await heldSettings()).profile?.coverURL).toBe(
       checkpointed?.coverURL,
     )
   })
@@ -118,7 +134,7 @@ describe('integration: profile images through the journal', () => {
     ).rejects.toThrow('host down')
 
     expect(checkpointed).toBeNull()
-    expect(useAuthStore.getState().profile?.avatarURL).toBeUndefined()
+    expect((await heldSettings()).profile?.avatarURL).toBeUndefined()
     expect(useActionStore.getState().actions).toEqual([])
   })
 
@@ -138,7 +154,7 @@ describe('integration: profile images through the journal', () => {
     )
 
     expect(packed).not.toHaveBeenCalled()
-    expect(useAuthStore.getState().profile?.avatarURL).toBe(
+    expect((await heldSettings()).profile?.avatarURL).toBe(
       'sia://kept#encryption_key=bb',
     )
   })

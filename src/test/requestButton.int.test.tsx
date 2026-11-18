@@ -21,6 +21,9 @@ import {
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
@@ -73,7 +76,12 @@ import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64 } from '../core/crypto'
 import { useAuthStore } from '../stores/auth'
 import { didOfSync, fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  resetAllStores,
+  settingsFromCurator,
+} from './setupFakeApp'
 
 const THEIR_APP_KEY = '22'.repeat(32)
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
@@ -105,15 +113,22 @@ async function publishedPrivate() {
 }
 
 describe('integration: asking to read a private channel', () => {
-  beforeEach(() => {
+  let stop: () => void = () => {}
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
     requestAccess.mockClear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    stop = await settingsFromCurator(me)
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   it('names the author to a non-member and links to their profile', async () => {
     await publishedPrivate()

@@ -1,15 +1,14 @@
 import { useState } from 'react'
 import { normalizeUsername } from '../../core/profile'
-import { useAuthStore } from '../../stores/auth'
+import { command } from '../../lib/api'
 import { AuthShell } from './AuthShell'
 
 // Genesis naming beat — the post-connect first-run gate (App renders it when
 // connected + settingsLoaded + no profile username). Every new did:dht identity
-// lands named. Writes the profile locally; useSettingsDocsMirror persists it to
-// Sia and useIdentityDocPublish publishes it into the identity-doc, so as soon
-// as `username` is set the gate closes and Home takes over.
+// lands named. Saves the profile through the Curator, which publishes it into the
+// directory; as soon as the settings it answers with carry a `username` the gate
+// closes and Home takes over.
 export function NamingScreen() {
-  const setProfile = useAuthStore((s) => s.setProfile)
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
 
@@ -19,10 +18,11 @@ export function NamingScreen() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!canContinue) return
-    setProfile({
+    void command({
+      verb: 'edit-profile',
       username: normalized,
-      displayName: displayName.trim() || undefined,
-    })
+      ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+    }).catch((e) => console.warn('could not save the profile:', e))
   }
 
   return (

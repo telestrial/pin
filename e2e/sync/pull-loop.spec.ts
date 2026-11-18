@@ -12,7 +12,7 @@
 //
 // It does NOT prove a pass resolves channels — that needs Sia credentials, which this
 // tier deliberately doesn't have. Here the pass fails, and its failure is the proof:
-// reaching "no settings record yet" means the loop read the doc and came back.
+// reaching "settings not loaded yet" means the loop read the doc and came back.
 
 import { expect, type Page, test } from '@playwright/test'
 
@@ -59,11 +59,11 @@ test('the pull loop runs a pass in the browser and reports it', async ({
     })
     .not.toHaveLength(0)
 
-  // An empty doc has no settings record, so the pass has nothing to read a
+  // An empty doc is not marked restored, so the pass has no settings to read a
   // subscription list out of. Reporting that is the loop working, not failing: it
   // got as far as the doc and returned an answer rather than hanging.
   const [first] = await page.evaluate(() => window.__pinSync!.passes())
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the keep-alive loop runs a pass in the browser and reports it', async ({
@@ -89,7 +89,7 @@ test('the keep-alive loop runs a pass in the browser and reports it', async ({
   const [first] = await page.evaluate(() =>
     window.__pinSync!.keepAlivePasses(),
   )
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the instance loop registers this tab as a live endpoint', async ({
@@ -137,7 +137,7 @@ test('the identity loop runs a pass in the browser and reports it', async ({
   // for — so the reachable proof is the same one the other reading loops give: it got
   // to the doc, found no settings, and said so instead of hanging.
   const [first] = await page.evaluate(() => window.__pinSync!.identityPasses())
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the channel-doc serve loop runs a pass in the browser and reports it', async ({
@@ -168,7 +168,7 @@ test('the channel-doc serve loop runs a pass in the browser and reports it', asy
   const [first] = await page.evaluate(() =>
     window.__pinSync!.channelDocPasses(),
   )
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the channel live-sync loop runs a pass in the browser and reports it', async ({
@@ -194,7 +194,7 @@ test('the channel live-sync loop runs a pass in the browser and reports it', asy
   const [first] = await page.evaluate(() =>
     window.__pinSync!.channelSyncPasses(),
   )
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the engagement loop runs a pass in the browser and reports it', async ({
@@ -225,7 +225,7 @@ test('the engagement loop runs a pass in the browser and reports it', async ({
   const [first] = await page.evaluate(() =>
     window.__pinSync!.engagementPasses(),
   )
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })
 
 test('the delivery loop runs a pass in the browser and reports it', async ({
@@ -251,5 +251,5 @@ test('the delivery loop runs a pass in the browser and reports it', async ({
   // list first (to work out who an unlisted endorsement is about), so an empty doc stops
   // it there, which is the answer available without a peer to knock.
   const [first] = await page.evaluate(() => window.__pinSync!.deliverPasses())
-  expect(JSON.parse(first)).toEqual({ error: 'no settings record yet' })
+  expect(JSON.parse(first)).toEqual({ error: 'settings not loaded yet' })
 })

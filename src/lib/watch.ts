@@ -1,8 +1,7 @@
 import { entriesForChannel } from '../core/feed'
 import type { ChannelManifest } from '../core/types'
-import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
-import { flushSettingsBestEffort } from './hooks/useSettingsSync'
+import { command } from './api'
 
 /** Start watching a channel whose manifest is already in hand.
  *
@@ -19,8 +18,7 @@ import { flushSettingsBestEffort } from './hooks/useSettingsSync'
  *  watching is one the store has nothing for, so the page it is on goes blank until a
  *  refresh lands — visible, and avoidable, since the bytes are right here.
  *
- *  Settings are flushed before this reports done: a reload inside the background debounce
- *  used to drop the subscription entirely, which is the ghost-channel shape. */
+ *  A command, so the watch is in the doc when this returns. */
 export async function startWatching(sub: {
   authorHandle: string
   authorDID?: string
@@ -30,15 +28,10 @@ export async function startWatching(sub: {
   manifest: ChannelManifest
 }): Promise<void> {
   const { manifest, ...ref } = sub
-  useAuthStore.getState().addSubscription({
-    authorHandle: ref.authorHandle,
-    authorDID: ref.authorDID ?? manifest.authorATProtoDID ?? '',
-    didDht: ref.didDht,
-    channelID: ref.channelID,
+  await command({
+    verb: 'watch',
+    author: ref.didDht ?? manifest.authorDidDht ?? '',
     channelKey: ref.channelKey,
-    cachedName: manifest.name,
-    label: manifest.name,
-    addedAt: new Date().toISOString(),
   })
 
   // Through the shared collation rather than a map over `items`, so what a just-watched
@@ -60,8 +53,6 @@ export async function startWatching(sub: {
     entries: [...s.entries, ...fresh],
     manifests: { ...s.manifests, [ref.channelID]: manifest },
   }))
-
-  await flushSettingsBestEffort()
 }
 
 /** Start watching a channel that cannot be read yet: a private one this identity has asked
@@ -75,15 +66,9 @@ export async function startWatchingByKey(sub: {
   channelKey: string
   name?: string
 }): Promise<void> {
-  useAuthStore.getState().addSubscription({
-    authorHandle: '',
-    authorDID: '',
-    didDht: sub.didDht,
-    channelID: sub.channelID,
+  await command({
+    verb: 'watch',
+    author: sub.didDht,
     channelKey: sub.channelKey,
-    cachedName: sub.name,
-    label: sub.name,
-    addedAt: new Date().toISOString(),
   })
-  await flushSettingsBestEffort()
 }

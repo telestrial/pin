@@ -8,7 +8,7 @@
 // they do to the durable copy what a tab did to it before any of this existed: publish a
 // directory with no endorsements in it, and mirror the empty doc over the snapshot.
 //
-// So the evidence is the doc's settings record rather than the platform. These tests are
+// So the evidence is the doc's restored marker rather than the platform. These tests are
 // about which of the two is consulted, which is why they assert on whether the snapshot
 // was read at all.
 
@@ -16,28 +16,36 @@ import { renderHook } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { hydrated, settled, docState, tauri, outcome } = vi.hoisted(() => ({
-  hydrated: [] as string[],
-  settled: [] as string[],
-  // What the durable doc holds when the restore runs. `undefined` stands for the empty
-  // store a fresh install opens.
-  docState: { settings: undefined as Uint8Array | undefined },
-  tauri: { value: false },
-  // What the restore reports. `core` stands for the first object having been put back.
-  outcome: {
-    value: { kind: 'restored', records: 3 } as
-      | { kind: 'restored'; records: number }
-      | { kind: 'unknown'; error: string; core: boolean }
-      | { kind: 'outdated'; error: string },
-  },
-}))
+const { hydrated, settled, marked, docState, tauri, outcome } = vi.hoisted(
+  () => ({
+    hydrated: [] as string[],
+    settled: [] as string[],
+    // Each time the hook told the Curator the doc is restored.
+    marked: [] as string[],
+    // What the durable doc holds when the restore runs. `undefined` stands for the empty
+    // store a fresh install opens.
+    docState: { marker: undefined as Uint8Array | undefined },
+    tauri: { value: false },
+    // What the restore reports. `core` stands for the first object having been put back.
+    outcome: {
+      value: { kind: 'restored', records: 3 } as
+        | { kind: 'restored'; records: number }
+        | { kind: 'unknown'; error: string; core: boolean }
+        | { kind: 'outdated'; error: string },
+    },
+  }),
+)
 
 vi.mock('../lib/docs', () => ({
   openDocs: async () => 'namespace-id',
   getRecord: async (collection: string, rkey: string) =>
-    collection === 'settings' && rkey === 'self'
-      ? docState.settings
-      : undefined,
+    collection === 'restored' && rkey === 'self' ? docState.marker : undefined,
+}))
+vi.mock('../lib/api', () => ({
+  call: async (command: { verb: string }) => {
+    marked.push(command.verb)
+    return { ok: null }
+  },
 }))
 
 vi.mock('../lib/docsMirror', () => ({
@@ -68,12 +76,10 @@ import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
 
-// One microtask turn past the awaits inside the effect.
+// Enough microtask turns to get past the awaits inside the effect.
 const settle = async () => {
   await act(async () => {
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
   })
 }
 
@@ -82,7 +88,8 @@ describe('integration: the doc restore across platforms', () => {
     resetAllStores()
     hydrated.length = 0
     settled.length = 0
-    docState.settings = undefined
+    marked.length = 0
+    docState.marker = undefined
     tauri.value = false
     outcome.value = { kind: 'restored', records: 3 }
     const account = createFakeApp().createAccount({
@@ -103,17 +110,18 @@ describe('integration: the doc restore across platforms', () => {
     vi.restoreAllMocks()
   })
 
-  it('reads the snapshot on desktop when the durable doc holds no settings', async () => {
+  it('reads the snapshot on desktop when the durable doc is not marked restored', async () => {
     // THE REGRESSION. A fresh install of an existing identity, or a second identity on
     // an existing one: the store is durable and empty at once. Reporting ready here is
     // what lets the publishing loops overwrite the durable copy with nothing.
     tauri.value = true
-    docState.settings = undefined
+    docState.marker = undefined
 
     renderHook(() => useDocRestore())
     await settle()
 
     expect(hydrated).toEqual(['read'])
+    expect(marked, 'core back, so the doc is marked').toEqual(['mark-restored'])
     expect(useCuratorStore.getState().docRestore).toBe('ready')
     expect(useCuratorStore.getState().indexRestore).toBe('ready')
   })
@@ -137,6 +145,7 @@ describe('integration: the doc restore across platforms', () => {
     renderHook(() => useDocRestore())
     await settle()
 
+    expect(marked, 'nothing put back, so nothing marked').toEqual([])
     expect(useCuratorStore.getState().docRestore).toBe('unknown')
     expect(useCuratorStore.getState().indexRestore).toBe('unknown')
   })
@@ -182,12 +191,13 @@ describe('integration: the doc restore across platforms', () => {
     // re-reading the snapshot into a doc that already holds it would churn the very
     // records the snapshot loop fingerprints.
     tauri.value = true
-    docState.settings = new Uint8Array([1, 2, 3])
+    docState.marker = new Uint8Array([1, 2, 3])
 
     renderHook(() => useDocRestore())
     await settle()
 
     expect(hydrated).toEqual([])
+    expect(marked).toEqual([])
     expect(useCuratorStore.getState().docRestore).toBe('ready')
     expect(useCuratorStore.getState().indexRestore).toBe('ready')
   })
@@ -197,7 +207,7 @@ describe('integration: the doc restore across platforms', () => {
     // that skips it has to do that job itself — otherwise a ledger entry outlives the
     // record it was protecting and is never cleared.
     tauri.value = true
-    docState.settings = new Uint8Array([1, 2, 3])
+    docState.marker = new Uint8Array([1, 2, 3])
 
     renderHook(() => useDocRestore())
     await settle()
@@ -206,11 +216,10 @@ describe('integration: the doc restore across platforms', () => {
   })
 
   it('reads the snapshot on web whatever the doc holds', async () => {
-    // A MemStore that answers for `settings/self` was filled by the settings mirror from
-    // localStorage, which says nothing about the rest of the doc — so the web path must
-    // not inherit the desktop shortcut.
+    // A tab's MemStore is fresh every session, so whatever it answers says nothing about
+    // what the snapshot holds — the web path must not inherit the desktop shortcut.
     tauri.value = false
-    docState.settings = new Uint8Array([1, 2, 3])
+    docState.marker = new Uint8Array([1, 2, 3])
 
     renderHook(() => useDocRestore())
     await settle()

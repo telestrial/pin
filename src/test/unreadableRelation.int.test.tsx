@@ -12,6 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
@@ -26,29 +29,31 @@ vi.mock('../lib/visit', async () =>
 )
 
 import { ChannelView } from '../components/channel/ChannelView'
+import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
+import { command } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
 import { fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import type { FakeAccount } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  resetAllStores,
+  settingsFromCurator,
+} from './setupFakeApp'
 
 const AUTHOR = 'did:dht:gone'
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
-const CHANNEL = 'retractedchan001'
+let CHANNEL = ''
+let me: FakeAccount
+let stop: () => void = () => {}
 
 /** Watching a channel nothing publishes any more: no manifest anywhere. */
-function watching() {
-  useAuthStore.setState({
-    subscriptions: [
-      {
-        authorHandle: '',
-        authorDID: '',
-        didDht: AUTHOR,
-        channelID: CHANNEL,
-        channelKey: KEY,
-        cachedName: 'Gone now',
-        addedAt: '2026-10-01T00:00:00.000Z',
-      },
-    ],
-  })
+async function watching() {
+  stop = await settingsFromCurator(me)
+  await command({ verb: 'watch', author: AUTHOR, channelKey: KEY })
+  await waitFor(() =>
+    expect(useAuthStore.getState().subscriptions).toHaveLength(1),
+  )
 }
 
 function view() {
@@ -67,17 +72,20 @@ function view() {
 }
 
 describe('integration: a relation to a channel that cannot be read', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    me = createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' })
+    mountAs(me)
+    CHANNEL = await deriveChannelID(channelKeyFromBase64(KEY))
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   it('can still be unwatched', async () => {
-    watching()
+    await watching()
     view()
 
     await userEvent.click(
@@ -89,20 +97,22 @@ describe('integration: a relation to a channel that cannot be read', () => {
     )
   })
 
-  it('can still be unfollowed', async () => {
-    watching()
-    useAuthStore.setState({
-      follows: [{ didDht: AUTHOR, channelID: CHANNEL, name: 'Gone now' }],
+  it('can still be unfollowed, leaving a watch made on its own', async () => {
+    await watching()
+    await command({
+      verb: 'follow-channel',
+      author: AUTHOR,
+      channelID: CHANNEL,
     })
+    await waitFor(() => expect(useAuthStore.getState().follows).toHaveLength(1))
     view()
 
     await userEvent.click(
       await screen.findByRole('button', { name: 'Following' }),
     )
 
-    await waitFor(() => {
-      expect(useAuthStore.getState().follows).toEqual([])
-      expect(useAuthStore.getState().subscriptions).toEqual([])
-    })
+    await waitFor(() => expect(useAuthStore.getState().follows).toEqual([]))
+    // A follow no longer brings a watch with it, so dropping one takes no watch away.
+    expect(useAuthStore.getState().subscriptions).toHaveLength(1)
   })
 })

@@ -1,6 +1,6 @@
 import { channelKeyFromBase64 } from '../core/crypto'
 import { isStanding, requestAccess } from '../lib/access'
-import { unwatchOneChannel } from '../lib/channelWatch'
+import { command } from '../lib/api'
 import { useMyRequest } from '../lib/hooks/useMyRequest'
 import { startWatchingByKey } from '../lib/watch'
 import { useAuthStore } from '../stores/auth'
@@ -47,7 +47,7 @@ export function RequestButton({
       standing,
     )
     if (standing) {
-      await unwatchOneChannel(channelID)
+      await command({ verb: 'unwatch', channelID })
     } else {
       await startWatchingByKey({
         didDht: author,

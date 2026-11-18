@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
+import { call } from '../api'
 import { getRecord, openDocs } from '../docs'
 import { hydrateFromSia } from '../docsMirror'
 import { inTauri } from '../openExternal'
@@ -23,10 +24,11 @@ import { settleWithdrawals } from '../withdrawn'
 // existed — identity republishes a directory carrying no endorsements, snapshot mirrors
 // the empty doc and moves the pointer onto it.
 //
-// So the question belongs to the doc rather than to the platform. Asked as "does this
-// doc hold this identity's settings": one record, written by nothing but the settings
-// mirror, and the mirror cannot run before this settles (it waits on `settingsLoaded`,
-// which waits on `docRestore`), so there is no circularity in reading it here. Asking
+// So the question belongs to the doc rather than to the platform. Asked as "is this doc
+// marked restored": one record, `restored/self`, written by this hook and nothing else —
+// once core is back from the snapshot, or once the snapshot read says there is nothing to
+// put back. Until it is there the Curator reads settings as not loaded and refuses every
+// settings command, so nothing can be written over state not yet put back. Asking
 // `listAll` whether the doc is empty would NOT be safe — the instance loop is in the
 // ungated group and registers this endpoint immediately, so an untouched doc answers
 // non-empty within a second of boot.
@@ -75,6 +77,14 @@ export function useDocRestore() {
       })
     }
 
+    // Say the doc holds this identity's state. Refused or failed, it is said again on the
+    // next attempt; the marker is one record and writing it twice changes nothing.
+    const markRestored = async () => {
+      const answer = await call({ verb: 'mark-restored' })
+      if (answer.error)
+        throw new Error(`could not mark restored: ${answer.error.message}`)
+    }
+
     const attemptRestore = async () => {
       if (cancelled) return
       try {
@@ -82,8 +92,8 @@ export function useDocRestore() {
         if (cancelled) return
         // A durable store that has already been populated has nothing to put back, and
         // reading the snapshot back into it every boot would churn the doc the snapshot
-        // loop is fingerprinting. The settings record is what says it was populated.
-        if (inTauri() && (await getRecord('settings', 'self'))) {
+        // loop is fingerprinting. The marker is what says it was populated.
+        if (inTauri() && (await getRecord('restored', 'self'))) {
           if (cancelled) return
           useCuratorStore
             .getState()
@@ -93,14 +103,23 @@ export function useDocRestore() {
           void settleWithdrawals()
           return
         }
+        // Core back is what settings live in, so the doc is restored as far as anything
+        // reading them is concerned, whatever the index chunks do after.
+        let marked: Promise<void> | null = null
+        const coreIsBack = () => {
+          marked ??= markRestored().then(() => {
+            if (!cancelled)
+              useCuratorStore.getState().set({ docRestore: 'ready' })
+          })
+          return marked
+        }
         const outcome = await hydrateFromSia(
           client,
           Uint8Array.fromHex(storedKeyHex),
-          () => {
-            if (!cancelled)
-              useCuratorStore.getState().set({ docRestore: 'ready' })
-          },
+          () => void coreIsBack().catch(() => {}),
         )
+        if (cancelled) return
+        if (marked || outcome.kind === 'none') await coreIsBack()
         if (cancelled) return
         // An identity that has published no snapshot has nothing to put back, which is
         // as restored as it can be — a brand-new account, and the state every account

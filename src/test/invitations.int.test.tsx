@@ -14,10 +14,21 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 
 vi.mock('../lib/docs', async () =>
   (await import('./fakeModules')).fakeDocsModule(),
+)
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
 )
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
@@ -41,15 +52,25 @@ import {
   membership_collection,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { Sidebar } from '../components/Sidebar'
+import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { putRecord } from '../lib/docs'
 import { useAuthStore } from '../stores/auth'
 import { fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  resetAllStores,
+  settingsFromCurator,
+} from './setupFakeApp'
 
 const ALICE = 'did:dht:alice'
-const CHANNEL = 'secretchannel001'
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
+// The channelID KEY derives: a watch is keyed by what its key derives.
+let CHANNEL = ''
+beforeAll(async () => {
+  CHANNEL = await deriveChannelID(channelKeyFromBase64(KEY))
+})
 
 const encode = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value))
@@ -112,17 +133,24 @@ const invitations = () =>
   within(screen.getByRole('list', { name: 'Invitations to channels' }))
 
 describe('integration: invitations in the sidebar', () => {
-  beforeEach(() => {
+  let stop: () => void = () => {}
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
     resolveChannelViaLocator.mockReset()
     resolveChannelViaLocator.mockResolvedValue(null)
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    stop = await settingsFromCurator(me)
     holdAlice()
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    stop()
+    cleanup()
+  })
 
   it('accepts by watching the channel with the invitation’s key', async () => {
     invited()
@@ -193,7 +221,9 @@ describe('integration: invitations in the sidebar', () => {
       }),
     )
 
-    expect(useAuthStore.getState().dismissedInvitations).toEqual([channel])
+    await waitFor(() =>
+      expect(useAuthStore.getState().dismissedInvitations).toEqual([channel]),
+    )
     expect(
       screen.queryByRole('list', { name: 'Invitations to channels' }),
     ).toBeNull()

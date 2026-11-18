@@ -3,7 +3,7 @@ import {
   type ProfileImagesAction,
   useActionStore,
 } from '../../stores/actionQueue'
-import { useAuthStore } from '../../stores/auth'
+import { command } from '../api'
 
 // The byte half of saving a profile.
 //
@@ -67,7 +67,8 @@ export async function runProfileImages(
   setPhase('Saving', 97)
   // Patch-merge, so this names only what it decided. The text fields went in at enqueue
   // and are not restated here, where a stale copy of them could overwrite a later edit.
-  useAuthStore.getState().setProfile({
+  await command({
+    verb: 'set-profile-images',
     ...(avatarURL ? { avatarURL } : {}),
     ...(coverURL ? { coverURL } : {}),
     ...(intent.removeAvatar && !avatarURL ? { removeAvatar: true } : {}),

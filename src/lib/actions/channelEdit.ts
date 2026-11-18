@@ -4,7 +4,7 @@ import {
   type ChannelEditAction,
   useActionStore,
 } from '../../stores/actionQueue'
-import { useAuthStore } from '../../stores/auth'
+import { command } from '../api'
 import { saveChannelEdits } from '../channelWrites'
 
 // Saving a channel's settings, as a resumable action.
@@ -87,19 +87,13 @@ export async function runChannelEdit(
     },
   )
 
-  const auth = useAuthStore.getState()
-  // The manifest is what these cache, so they are set from what it says rather than from
-  // what was asked for.
-  if (intent.name) {
-    auth.updateMyChannelName(intent.channelID, manifest.name)
-    auth.updateSubscriptionName(intent.channelID, manifest.name)
-  }
-  // Backfill visibility for channels created before settings recorded it. Sticky, so this
-  // only ever writes down what the manifest already says — and until it is written, the
-  // identity publisher won't advertise the channel, because it can't tell public from
-  // obscure.
-  if (manifest.visibility)
-    auth.setChannelVisibility(intent.channelID, manifest.visibility)
+  // The owned channel's name, from what the manifest ends up saying.
+  if (intent.name)
+    await command({
+      verb: 'rename-own-channel',
+      channelID: intent.channelID,
+      name: manifest.name,
+    })
 
   if (reclaimURLs.length > 0) {
     useActionStore.getState().enqueueDeleteObjects({

@@ -129,6 +129,24 @@ export async function call(
   return error ? { error } : { ok }
 }
 
+/** A command the Curator refused, with the kind of refusal. */
+export class CuratorError extends Error {
+  readonly kind: ErrorKind
+  constructor(kind: ErrorKind, message: string) {
+    super(message)
+    this.kind = kind
+  }
+}
+
+/** Run a command and return what it answered, or throw a `CuratorError` saying why not. For
+ *  a caller that has nothing to do about a refusal but report it. */
+export async function command(command: Command): Promise<unknown> {
+  const answer = await call(command)
+  if (answer.error)
+    throw new CuratorError(answer.error.kind, answer.error.message)
+  return answer.ok
+}
+
 /** Answer a read. */
 export async function read<R extends Read>(
   request: R,

@@ -20,6 +20,9 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 const curator = vi.hoisted(() => ({
   blocked: [] as { did: string; undo: unknown }[],
   unblocked: [] as string[],
@@ -62,6 +65,7 @@ vi.mock('../lib/access', () => ({
 import type { Undo } from '../core/moderation'
 import type { RepostRef } from '../core/types'
 import { type BlockContext, runBlock, runUnblock } from '../lib/actions/block'
+import { command } from '../lib/api'
 import { undoFor } from '../lib/blockUndo'
 import { resolveChannelViaLocator } from '../lib/channelLocator'
 import { repostInChannel } from '../lib/channelWrites'
@@ -74,8 +78,10 @@ import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
   createFakeApp,
+  heldSettings,
   mountAs,
   resetAllStores,
+  restoredAs,
 } from './setupFakeApp'
 
 const POSTED = '2026-10-01T00:00:00.000Z'
@@ -107,6 +113,14 @@ describe('integration: blocking and unblocking', () => {
           addedAt: POSTED,
         } as never,
       ],
+    })
+    // Followed as the Curator holds it, and as the screen the block was pressed on saw it.
+    await restoredAs(me)
+    await command({ verb: 'follow-person', did: dave.didDht })
+    await command({
+      verb: 'follow-channel',
+      author: dave.didDht,
+      channelID: daves.channelID,
     })
     useAuthStore.setState({
       handleFollows: [dave.didDht],
@@ -218,8 +232,9 @@ describe('integration: blocking and unblocking', () => {
     expect(curator.blocked, 'the record first, with what it took').toEqual([
       { did: dave.didDht, undo },
     ])
-    expect(useAuthStore.getState().handleFollows).toEqual([])
-    expect(useAuthStore.getState().follows).toEqual([])
+    const blocked = await heldSettings()
+    expect(blocked.followedPeople).toEqual([])
+    expect(blocked.followedChannels).toEqual([])
     expect(docStore.has(likeKey), 'the like is taken back').toBe(false)
     expect(docStore.has(pinKey), 'the pin is no longer counted').toBe(false)
     expect(usePinStore.getState().pinned, 'and still kept').toHaveLength(1)
@@ -245,9 +260,13 @@ describe('integration: blocking and unblocking', () => {
     }
     await runUnblock(unblock, { ...ctx, markStep: () => {} })
     expect(curator.unblocked).toEqual([dave.didDht])
-    expect(useAuthStore.getState().handleFollows).toEqual([dave.didDht])
-    expect(useAuthStore.getState().follows).toEqual([
-      { didDht: dave.didDht, channelID: daves.channelID },
+    const unblocked = await heldSettings()
+    expect(unblocked.followedPeople.map((p) => p.did)).toEqual([dave.didDht])
+    expect(unblocked.followedChannels).toEqual([
+      expect.objectContaining({
+        author: dave.didDht,
+        channelID: daves.channelID,
+      }),
     ])
     expect(docStore.has(likeKey), 'the like is back').toBe(true)
     expect(

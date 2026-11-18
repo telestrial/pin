@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { flushSettingsBestEffort } from '../lib/hooks/useSettingsSync'
+import { command } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 
@@ -16,11 +16,9 @@ export function FollowHandleButton({
   subjectHandle: string
 }) {
   const following = useAuthStore((s) => s.handleFollows.includes(subjectDidDht))
-  const addHandleFollow = useAuthStore((s) => s.addHandleFollow)
-  const removeHandleFollow = useAuthStore((s) => s.removeHandleFollow)
   const addToast = useToastStore((s) => s.addToast)
 
-  // The edge toggles synchronously; busy covers making it durable.
+  // Busy while the command lands.
   const [busy, setBusy] = useState(false)
 
   async function handleClick() {
@@ -28,14 +26,14 @@ export function FollowHandleButton({
     setBusy(true)
     try {
       if (following) {
-        removeHandleFollow(subjectDidDht)
-        await flushSettingsBestEffort()
+        await command({ verb: 'unfollow-person', did: subjectDidDht })
         addToast(`Unfollowed @${subjectHandle}`)
       } else {
-        addHandleFollow(subjectDidDht)
-        await flushSettingsBestEffort()
+        await command({ verb: 'follow-person', did: subjectDidDht })
         addToast(`Following @${subjectHandle}`)
       }
+    } catch (e) {
+      addToast(`Couldn’t ${following ? 'unfollow' : 'follow'}: ${String(e)}`)
     } finally {
       setBusy(false)
     }

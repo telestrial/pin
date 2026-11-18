@@ -105,7 +105,14 @@ describe('deleting your own channel', () => {
 
     // What the delete button does (`Home`'s `handleUnpinChannel`), in its order.
     const { objectIDs } = await retractChannel(own(doomed, 'Doomed'))
-    useAuthStore.getState().forgetOwnChannel(doomed.channelID)
+    // What `forget-own-channel` leaves the settings the Curator answers with.
+    useAuthStore.setState((s) => ({
+      myChannels: s.myChannels.filter((c) => c.channelID !== doomed.channelID),
+      subscriptions: s.subscriptions.filter(
+        (c) => c.channelID !== doomed.channelID,
+      ),
+      follows: s.follows.filter((c) => c.channelID !== doomed.channelID),
+    }))
     for (const id of objectIDs) await alice.client.deleteObject(id)
 
     // Every refresh the delete started has landed: the feed is idle and has been
