@@ -534,6 +534,55 @@ pub const MUTE_PERSON_COLLECTION: &str = "mute-person";
 /// The channels this identity has muted, one record per channelID.
 pub const MUTE_CHANNEL_COLLECTION: &str = "mute-channel";
 
+// This identity's settings, ONE RECORD PER ENTRY. Each is sealed under the settings key
+// and written only by the Curator's settings commands (`pin_curator::settings`). Per entry
+// rather than one record because the doc keeps one value per key: two devices changing
+// settings at once would otherwise lose one device's change whole, where this way they
+// merge as a union, the way pins and endorsements do.
+
+/// The channels this identity authors, one record per channelID.
+pub const OWN_CHANNEL_COLLECTION: &str = "own-channel";
+
+/// The channels this identity watches, one record per channelID.
+pub const WATCH_COLLECTION: &str = "watch";
+
+/// The channels this identity follows in public, one record per channelID.
+pub const FOLLOW_CHANNEL_COLLECTION: &str = "follow-channel";
+
+/// The people this identity follows in public, one record per did:dht.
+pub const FOLLOW_PERSON_COLLECTION: &str = "follow-person";
+
+/// Invitations to members-only channels this identity turned down, one record per
+/// channelID. Only keeps the invitation off the screen; the membership is the Curator's.
+pub const DISMISSED_INVITATION_COLLECTION: &str = "dismissed-invitation";
+
+/// This identity's own profile, one record at `SELF_RKEY`.
+pub const PROFILE_COLLECTION: &str = "profile";
+
+/// This identity's preferences that travel between its devices, one record at `SELF_RKEY`.
+pub const PREFERENCES_COLLECTION: &str = "preferences";
+
+/// That this doc holds this identity's state, one record at `SELF_RKEY`: written once the
+/// restore has put back what the snapshot held, or found there was nothing to put back.
+/// Until it is there, settings read as NOT LOADED rather than empty, and no settings
+/// command writes — an empty doc read as empty settings is how a new tab once published
+/// an account's emptiness over it.
+pub const RESTORED_COLLECTION: &str = "restored";
+
+/// The rkey of a collection holding one record.
+pub const SELF_RKEY: &str = "self";
+
+/// Every settings collection, for anything that has to notice a settings write.
+pub const SETTINGS_COLLECTIONS: [&str; 7] = [
+    OWN_CHANNEL_COLLECTION,
+    WATCH_COLLECTION,
+    FOLLOW_CHANNEL_COLLECTION,
+    FOLLOW_PERSON_COLLECTION,
+    DISMISSED_INVITATION_COLLECTION,
+    PROFILE_COLLECTION,
+    PREFERENCES_COLLECTION,
+];
+
 /// The block list this identity's counts were last folded under, as a fingerprint, one
 /// record at `BLOCK_MARK_RKEY`. A block moves every count without moving any record, so
 /// the engagement pass compares this to tell that it has to fold everything again.
@@ -1308,7 +1357,17 @@ mod tests {
         }
         for ch in &channels {
             add(MUTE_CHANNEL_COLLECTION, ch.clone());
+            add(OWN_CHANNEL_COLLECTION, ch.clone());
+            add(WATCH_COLLECTION, ch.clone());
+            add(FOLLOW_CHANNEL_COLLECTION, ch.clone());
+            add(DISMISSED_INVITATION_COLLECTION, ch.clone());
         }
+        for did in &dids {
+            add(FOLLOW_PERSON_COLLECTION, did.clone());
+        }
+        add(PROFILE_COLLECTION, SELF_RKEY.into());
+        add(PREFERENCES_COLLECTION, SELF_RKEY.into());
+        add(RESTORED_COLLECTION, SELF_RKEY.into());
         for h in &hashes {
             add(DELETED_MARKER_COLLECTION, h.clone());
             add(HELD_PACKET_COLLECTION, h.clone());
