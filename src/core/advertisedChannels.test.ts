@@ -22,7 +22,6 @@ describe('advertisedChannels', () => {
       owned('pub', { visibility: 'public' }),
       owned('pri', { visibility: 'private' }),
       owned('sec', { visibility: 'secret' }),
-      owned('unc', { visibility: 'public', advertised: false }),
       // Unknown visibility is not public, so it is never named.
       owned('old'),
     ]).map((c) => c.channelID)

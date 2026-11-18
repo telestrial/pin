@@ -260,7 +260,6 @@ fn advertised_channels(settings: &SettingsView) -> Vec<DirectoryChannel> {
     settings
         .my_channels
         .iter()
-        .filter(|owned| owned.advertised != Some(false))
         .filter(|owned| {
             matches!(
                 owned.visibility.as_deref(),
@@ -2689,7 +2688,7 @@ mod tests {
     }
 
     #[test]
-    fn only_known_public_claimed_channels_are_advertised() {
+    fn only_known_public_and_private_channels_are_advertised() {
         // Parsed from JSON rather than constructed, so this also pins the settings
         // field names the frontend writes — the class of mistake that has bitten this
         // codebase before, and one no compiler on either side can see.
@@ -2697,7 +2696,6 @@ mod tests {
             r#"{"myChannels":[
                 {"channelID":"pub","channelKey":"KP","name":"Public","visibility":"public"},
                 {"channelID":"obs","channelKey":"KO","name":"Secret","visibility":"secret"},
-                {"channelID":"unc","channelKey":"KU","name":"Unclaimed","visibility":"public","advertised":false},
                 {"channelID":"old","channelKey":"KL","name":"Legacy"},
                 {"channelID":"pub2","channelKey":"KP2","name":"Also public","visibility":"public"},
                 {"channelID":"pri","channelKey":"KR","name":"Private","visibility":"private"}

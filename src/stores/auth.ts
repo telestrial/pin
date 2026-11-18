@@ -98,7 +98,6 @@ type AuthState = {
     channelID: string,
     visibility: ChannelVisibility,
   ) => void
-  setChannelAdvertised: (channelID: string, advertised: boolean) => void
   setChannelShowOnProfile: (channelID: string, showOnProfile: boolean) => void
   /** Drop a channel you authored and everything local that names it.
    *
@@ -202,12 +201,6 @@ export const useAuthStore = create<AuthState>()(
         set((s) => ({
           myChannels: s.myChannels.map((c) =>
             c.channelID === channelID ? { ...c, visibility } : c,
-          ),
-        })),
-      setChannelAdvertised: (channelID, advertised) =>
-        set((s) => ({
-          myChannels: s.myChannels.map((c) =>
-            c.channelID === channelID ? { ...c, advertised } : c,
           ),
         })),
       forgetOwnChannel: (channelID) =>

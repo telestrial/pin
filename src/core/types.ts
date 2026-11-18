@@ -252,15 +252,10 @@ export type OwnedChannel = {
   // enumerate a channel that is not in the directory — the one thing that must
   // never happen. It backfills the next time the channel is edited.
   visibility?: ChannelVisibility
-  // Whether this public channel is advertised in your identity-doc (shows under
-  // "Voices"). Undefined = advertised — the default, "claimed at birth". Set
-  // false by Unclaim. Secret channels are never advertised regardless.
-  advertised?: boolean
   // Whether this channel's posts appear in your profile's feed. Undefined = yes.
   //
-  // Distinct from `advertised`, which decides whether the channel is in your
-  // directory at all: a channel can be findable and followable while its posts
-  // stay off the page that stands for you. A link dump, or work you'd rather not
+  // A channel can be findable and followable while its posts stay off the page
+  // that stands for you. A link dump, or work you'd rather not
   // interleave with everything else.
   //
   // Absent reads as YES, the opposite of `visibility` and for the opposite

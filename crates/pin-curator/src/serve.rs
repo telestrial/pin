@@ -12,12 +12,12 @@
 //! channel's visibility does. Anything else — the settings locator, the rendezvous keys,
 //! any key nobody here published — is refused.
 //!
-//! WHO MAY BE SERVED FOLLOWS WHO CAN ALREADY KNOW. A channel that is Public or Private and
-//! advertised is served to anyone: the directory names it with its key, so the association
+//! WHO MAY BE SERVED FOLLOWS WHO CAN ALREADY KNOW. A channel that is Public or Private is
+//! advertised, and is served to anyone: the directory names it with its key, so the association
 //! is public, and what it carries is what Sia hands anyone holding the pointer — a Private
 //! channel's body sealed under C, readable by nobody who is not a member, with only its head
 //! readable. (The head cannot be sent alone: the author's signature on it covers the sealed
-//! body's digest.) A Secret channel, or one unadvertised, keeps the association itself
+//! body's digest.) A Secret channel, or one whose visibility is unknown, keeps the association itself
 //! secret, so it is served only to this identity's own instances and to standing members —
 //! a requester whose node id, authenticated by the connection, is in the signed `_iroh` the
 //! crawl last read of a member still seated. Unforgeable without stealing a key: the
@@ -127,10 +127,10 @@ pub async fn run_serve_loop(ctx: ServeContext, requests: pin_rpc::GetRequests) {
 const NAMED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Everybody this identity's published objects name: whom it follows, and everybody its
-/// public, advertised channels name — mentions and reposts in its posts, commenters on them
+/// public channels name — mentions and reposts in its posts, commenters on them
 /// and who those comments mention. Never this identity.
 ///
-/// Members-only and unadvertised channels are left out: who they name is not published.
+/// Members-only channels are left out: who they name is not published.
 /// A settings record that will not read names nobody, the direction that hands on nothing.
 pub(crate) async fn named_people(ctx: &ServeContext) -> BTreeSet<String> {
     let own = crate::own_did(&ctx.app_key);
@@ -149,9 +149,7 @@ pub(crate) async fn named_people(ctx: &ServeContext) -> BTreeSet<String> {
         .await
         .unwrap_or_default();
     for owned in &settings.my_channels {
-        let listed =
-            owned.visibility.as_deref() == Some("public") && owned.advertised != Some(false);
-        if !listed {
+        if owned.visibility.as_deref() != Some("public") {
             continue;
         }
         let manifest = own_manifest(ctx, &owned.channel_id, &owned.channel_key).await;
@@ -370,7 +368,7 @@ async fn servable(ctx: &ServeContext, key: &str) -> Option<Servable> {
         let listed = matches!(
             owned.visibility.as_deref(),
             Some("public") | Some("private")
-        ) && owned.advertised != Some(false);
+        );
         let members_of = (!listed).then(|| owned.channel_id.clone());
         let candidates = [
             (
@@ -450,7 +448,7 @@ mod tests {
     /// A node id nobody here knows.
     const STRANGER: &str = "1238ae212c14022ec58c4d4f3a8d97c88308caa7bee544a930bd9902c7d40ee1";
 
-    /// An owner holding one public channel, one secret and one public but unadvertised,
+    /// An owner holding one public channel, one secret and one of unknown visibility,
     /// each under its own key so tests running at once never share a held pointer.
     async fn owner(seed: u8) -> (crate::testnet::Identity, ServeContext, [[u8; 32]; 3]) {
         let world = crate::testnet::World::new();
@@ -460,23 +458,22 @@ mod tests {
             [seed.wrapping_add(100); 32],
             [seed.wrapping_add(200); 32],
         ];
-        let entry = |k: &[u8; 32], visibility: &str, advertised: Option<bool>| {
+        let entry = |k: &[u8; 32], visibility: Option<&str>| {
             let mut e = serde_json::json!({
                 "channelID": pin_crypto::channel_id(k),
                 "channelKey": pin_crypto::channel_key_to_base64(k),
                 "name": "A channel",
-                "visibility": visibility,
             });
-            if let Some(a) = advertised {
-                e["advertised"] = serde_json::json!(a);
+            if let Some(v) = visibility {
+                e["visibility"] = serde_json::json!(v);
             }
             e
         };
         bob.set_settings(serde_json::json!({
             "myChannels": [
-                entry(&keys[0], "public", None),
-                entry(&keys[1], "secret", None),
-                entry(&keys[2], "public", Some(false)),
+                entry(&keys[0], Some("public")),
+                entry(&keys[1], Some("secret")),
+                entry(&keys[2], None),
             ],
         }))
         .await;
@@ -565,7 +562,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_secret_or_unadvertised_channel_is_refused_to_a_stranger() {
+    async fn a_secret_channel_or_one_of_unknown_visibility_is_refused_to_a_stranger() {
         let (_bob, ctx, keys) = owner(14).await;
         for k in [&keys[1], &keys[2]] {
             let key = hold_manifest(k, "sia://held", false);

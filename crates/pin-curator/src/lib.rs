@@ -798,15 +798,10 @@ pub(crate) struct OwnedChannelView {
     /// advertised, because guessing 'public' would enumerate an obscure channel.
     #[serde(default)]
     pub(crate) visibility: Option<String>,
-    /// Whether this public channel is advertised in the identity's directory.
-    /// Absent means advertised — the default, claimed at creation.
-    #[serde(default)]
-    pub(crate) advertised: Option<bool>,
     /// Whether its posts belong on the author's profile feed. Absent means yes.
     ///
-    /// Separate from `advertised`, which decides whether the channel is in the directory
-    /// at all: a channel can be findable and followable while its posts stay off the page
-    /// that stands for its author.
+    /// A channel can be findable and followable while its posts stay off the page that
+    /// stands for its author.
     #[serde(default, rename = "showOnProfile")]
     pub(crate) show_on_profile: Option<bool>,
 }

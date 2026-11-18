@@ -291,12 +291,10 @@ describe('integration: your own directory comes from local state', () => {
     // the only place claiming otherwise.
     signedInWith([
       owned(),
-      owned({ channelID: 'chan2', name: 'Unclaimed', advertised: false }),
       owned({ channelID: 'chan3', name: 'Unlisted', visibility: 'secret' }),
       owned({ channelID: 'chan4', name: 'Older', visibility: undefined }),
     ])
     await inTheDoc('chan1', 'A channel')
-    await inTheDoc('chan2', 'Unclaimed')
     await inTheDoc('chan3', 'Unlisted')
     await inTheDoc('chan4', 'Older')
 
@@ -305,7 +303,6 @@ describe('integration: your own directory comes from local state', () => {
     await waitFor(() => {
       expect(screen.getByText('A channel')).toBeInTheDocument()
     })
-    expect(screen.queryByText('Unclaimed')).toBeNull()
     expect(screen.queryByText('Unlisted')).toBeNull()
     // Visibility absent means UNKNOWN, and unknown is never advertised — the rule that
     // stops a channel written before the field existed being enumerated on a guess.

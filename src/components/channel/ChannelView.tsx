@@ -11,7 +11,6 @@ import { viewFeed } from '../../core/feedView'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
 import type { ChannelProfile } from '../../lib/channelLocator'
 import { listRecords, subscribeDocChanges } from '../../lib/docs'
-import { useChannelClaim } from '../../lib/hooks/useChannelClaim'
 import {
   useChannelFollowerCount,
   useChannelFollowers,
@@ -40,7 +39,6 @@ import { RequestButton } from '../RequestButton'
 import { Stat } from '../ui/Stat'
 import { WatchButton } from '../WatchButton'
 import { ChannelAvatar } from './ChannelAvatar'
-import { ChannelOwnerMenu } from './ChannelOwnerMenu'
 import { DeadRepost } from './DeadRepost'
 import { MembersPanel } from './MembersPanel'
 import { RequestsPanel } from './RequestsPanel'
@@ -307,7 +305,6 @@ export function ChannelView({
   // once, so the control and the number it explains cannot disagree about which is which.
   const isPublic = manifest?.visibility === 'public'
   const isOwnPublic = isOwned && isPublic
-  const { claimed, setClaimed } = useChannelClaim(channelID, isOwnPublic)
   // The list is who this device knows of; the number is the author's published tally
   // where one is held, which reaches past that — strangers who followed by knock — and
   // never reads below the list.
@@ -559,11 +556,6 @@ export function ChannelView({
                         <h1 className="text-xl font-semibold text-neutral-900 truncate">
                           {channelName}
                         </h1>
-                        {isOwnPublic && claimed === false && (
-                          <span className="shrink-0 inline-flex items-center px-2 py-0.5 text-[11px] font-medium text-neutral-400 bg-neutral-100 border border-neutral-200 rounded-full">
-                            Unclaimed
-                          </span>
-                        )}
                       </div>
                       {/* Author line: navigate to the author's directory. did:dht
                           (the identity now) → identity-doc name; legacy handle →
@@ -597,7 +589,7 @@ export function ChannelView({
                     )}
                   </div>
                   {/* Actions: below the cover, upper-right, even with the
-                      name/Unclaimed row. */}
+                      name row. */}
                   {(onEdit ||
                     onUnpin ||
                     manifest ||
@@ -658,16 +650,6 @@ export function ChannelView({
                                 ? `Requests · ${pending.length}`
                                 : 'Requests'}
                             </button>
-                          )}
-                          {/* Context menu — only the claim toggle, so it
-                              shows for public channels only (claim doesn't
-                              apply to obscure ones). */}
-                          {isOwnPublic && claimed !== null && (
-                            <ChannelOwnerMenu
-                              channelName={channelName}
-                              claimed={claimed}
-                              onClaimedChange={setClaimed}
-                            />
                           )}
                           {/* Your own voice, as a claim you can take back. The create
                               follows a public channel you author — which is what puts

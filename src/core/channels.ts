@@ -132,8 +132,7 @@ export async function createChannel(
   )
 
   // No atproto write — the caller commits this manifest to the channel's pkarr
-  // locator (Sia object + K-derived DHT pointer) via lib/channelWrites. Claim
-  // ("Voices") is the local `advertised` flag on the OwnedChannel.
+  // locator (Sia object + K-derived DHT pointer) via lib/channelWrites.
   return { channelID, channelKey, manifest }
 }
 
@@ -436,10 +435,8 @@ export async function parseSubscribeURL(url: string): Promise<{
  *
  *  MIRRORS `advertised_channels` in `pin-curator`'s identity loop, which is what actually
  *  publishes the list — so the two must agree or your own profile shows you a channel the
- *  world cannot see, or hides one it can. Both halves matter and neither is the default:
- *  `advertised` is undefined until Unclaim sets it false, and `visibility` is undefined on
- *  a channel created before the field existed. ABSENT VISIBILITY IS UNKNOWN AND UNKNOWN IS
- *  NOT ADVERTISED — guessing public there would enumerate an unlisted channel, the one
+ *  world cannot see, or hides one it can. `visibility` is undefined on a channel created
+ *  before the field existed, and ABSENT VISIBILITY IS UNKNOWN AND UNKNOWN IS NOT ADVERTISED — guessing public there would enumerate an unlisted channel, the one
  *  thing the directory must never do. */
 export function advertisedChannels(
   owned: readonly OwnedChannel[],
@@ -447,9 +444,7 @@ export function advertisedChannels(
   // Public and private both list: a private channel's page is open to anyone and its posts
   // are not. Mirrors `advertised_channels` in the identity loop.
   return owned.filter(
-    (c) =>
-      c.advertised !== false &&
-      (c.visibility === 'public' || c.visibility === 'private'),
+    (c) => c.visibility === 'public' || c.visibility === 'private',
   )
 }
 
