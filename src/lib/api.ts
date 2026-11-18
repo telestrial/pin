@@ -21,22 +21,40 @@ import { inTauri } from './openExternal'
 
 /** What the person did. Mirrors `pin_curator::api::Command`. */
 export type Command =
-  | { name: 'mark-restored' }
-  | { name: 'watch'; author: string; channelKey: string }
-  | { name: 'unwatch'; channelID: string }
-  | { name: 'follow-channel'; author: string; channelID: string }
-  | { name: 'unfollow-channel'; channelID: string }
-  | { name: 'follow-person'; did: string }
-  | { name: 'unfollow-person'; did: string }
+  | { verb: 'mark-restored' }
+  | { verb: 'watch'; author: string; channelKey: string }
+  | { verb: 'unwatch'; channelID: string }
+  | { verb: 'follow-channel'; author: string; channelID: string }
+  | { verb: 'unfollow-channel'; channelID: string }
+  | { verb: 'follow-person'; did: string }
+  | { verb: 'unfollow-person'; did: string }
   | {
-      name: 'edit-profile'
+      verb: 'edit-profile'
       username?: string
       displayName?: string
       bio?: string
     }
-  | { name: 'set-theme'; theme: string }
-  | { name: 'set-show-on-profile'; channelID: string; on: boolean }
-  | { name: 'dismiss-invitation'; channelID: string }
+  | { verb: 'set-theme'; theme: string }
+  | { verb: 'set-show-on-profile'; channelID: string; on: boolean }
+  | { verb: 'dismiss-invitation'; channelID: string }
+  // INTERIM, until creating, editing and deleting a channel and setting profile images are
+  // whole Curator commands: the frontend still does those flows and reports what it made.
+  | {
+      verb: 'record-own-channel'
+      channelKey: string
+      name: string
+      visibility: 'public' | 'private' | 'secret'
+      showOnProfile: boolean
+    }
+  | { verb: 'forget-own-channel'; channelID: string }
+  | { verb: 'rename-own-channel'; channelID: string; name: string }
+  | {
+      verb: 'set-profile-images'
+      avatarURL?: string
+      coverURL?: string
+      removeAvatar?: boolean
+      removeCover?: boolean
+    }
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
 export type Read = { read: 'settings' }

@@ -405,7 +405,7 @@ mod tests {
             asks: crate::Asks::default(),
         };
         let answer =
-            crate::api::call(&ctx, r#"{"id":"r","command":{"name":"mark-restored"}}"#, AT).await;
+            crate::api::call(&ctx, r#"{"id":"r","command":{"verb":"mark-restored"}}"#, AT).await;
         assert!(!answer.contains("error"), "{answer}");
     }
 

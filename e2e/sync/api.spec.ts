@@ -50,7 +50,7 @@ test('settings read not loaded until a command marks the doc restored', async ({
     )
 
   expect((await read()).error.kind).toBe('not-loaded')
-  expect(await call({ name: 'mark-restored' })).toEqual({ ok: null })
+  expect(await call({ verb: 'mark-restored' })).toEqual({ ok: null })
   expect((await read()).ok).toEqual({
     ownChannels: [],
     watches: [],
@@ -60,5 +60,5 @@ test('settings read not loaded until a command marks the doc restored', async ({
     preferences: {},
     dismissedInvitations: [],
   })
-  expect((await call({ name: 'no-such' })).error.kind).toBe('invalid')
+  expect((await call({ verb: 'no-such' })).error.kind).toBe('invalid')
 })
