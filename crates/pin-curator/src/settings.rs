@@ -167,9 +167,7 @@ pub struct FollowedPerson {
     pub at: String,
 }
 
-/// This identity's settings, assembled from their records. Each list is in key order, so
-/// two reads of one doc give one answer: the doc yields entries sorted by author and then
-/// key, and every instance of an identity writes under the one author its AppKey derives.
+/// This identity's settings, assembled from their records. Each list is in key order.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -182,33 +180,25 @@ pub struct Settings {
     pub dismissed_invitations: Vec<String>,
 }
 
-/// Open one sealed settings record's bytes.
+/// Open one sealed settings record.
 fn open<T: DeserializeOwned>(
     app_key: &[u8; 32],
     collection: &str,
     rkey: &str,
-    bytes: &[u8],
+    sealed: &str,
 ) -> Result<T, String> {
-    let blob = std::str::from_utf8(bytes).map_err(|_| format!("{collection}/{rkey}: not UTF-8"))?;
-    let json = pin_crypto::decrypt(&pin_derive::settings_key(app_key), blob)
+    let json = pin_crypto::decrypt(&pin_derive::settings_key(app_key), sealed)
         .map_err(|e| format!("{collection}/{rkey}: {e}"))?;
     serde_json::from_slice(&json).map_err(|e| format!("{collection}/{rkey}: {e}"))
 }
 
-/// Mark this doc as holding this identity's state. Written by whatever put it back from
-/// the snapshot, or found there was nothing to put back. Writing it again changes nothing
-/// a reader asks.
-pub async fn mark_restored(doc: &Doc, author_id: AuthorId, at: &str) -> Result<(), String> {
-    let value = serde_json::to_vec(&AtRecord { at: at.to_string() })
-        .map_err(|e| format!("restored: {e}"))?;
-    write_record(
-        doc,
-        author_id,
-        pin_derive::RESTORED_COLLECTION,
-        pin_derive::SELF_RKEY,
-        value,
-    )
-    .await
+/// One settings record as the doc holds it: where, and its sealed bytes.
+#[derive(Deserialize, Debug, Clone)]
+pub struct Entry {
+    pub collection: String,
+    pub rkey: String,
+    /// The sealed value, as written.
+    pub value: String,
 }
 
 /// This identity's settings, or `None` while the doc does not yet hold its state.
@@ -218,10 +208,7 @@ pub async fn mark_restored(doc: &Doc, author_id: AuthorId, at: &str) -> Result<(
 /// treats it as unknown.
 ///
 /// One scan of the doc for every collection, rather than one per collection: this is read
-/// by most loops on most passes. And an entry that will not read FAILS THE READ rather than
-/// being skipped, because a reader that acts on what is absent — the follow reconciler
-/// withdraws a follow it does not find — would turn one unreadable record into a
-/// withdrawal.
+/// by most loops on most passes.
 pub async fn read(
     doc: &Doc,
     blobs: &Store,
@@ -264,48 +251,89 @@ pub async fn read(
         return Ok(None);
     }
 
-    let mut settings = Settings::default();
+    let mut entries = Vec::with_capacity(held.len());
     for (collection, rkey, hash) in held {
         let bytes = blobs
             .get_bytes(hash)
             .await
             .map_err(|e| format!("{collection}/{rkey}: {e}"))?;
-        match collection {
+        let value = String::from_utf8(bytes.to_vec())
+            .map_err(|_| format!("{collection}/{rkey}: not UTF-8"))?;
+        entries.push(Entry {
+            collection: collection.to_string(),
+            rkey,
+            value,
+        });
+    }
+    assemble(app_key, entries).map(Some)
+}
+
+/// Settings from their records, in whatever order the records come.
+///
+/// Pure, so the integration tier's fake doc assembles settings by this same rule. Each list
+/// comes out in key order whatever order the records went in, so two readers of one set of
+/// records give one answer. An entry that will not open FAILS rather than being skipped,
+/// because a reader that acts on what is absent — the follow reconciler withdraws a follow
+/// it does not find — would turn one unreadable record into a withdrawal. An entry in a
+/// collection that is not settings is ignored.
+pub fn assemble(app_key: &[u8; 32], entries: Vec<Entry>) -> Result<Settings, String> {
+    let mut settings = Settings::default();
+    for Entry {
+        collection,
+        rkey,
+        value,
+    } in entries
+    {
+        let c = collection.as_str();
+        match c {
             pin_derive::OWN_CHANNEL_COLLECTION => settings.own_channels.push(OwnChannel {
-                record: open(app_key, collection, &rkey, &bytes)?,
+                record: open(app_key, c, &rkey, &value)?,
                 channel_id: rkey,
             }),
             pin_derive::WATCH_COLLECTION => settings.watches.push(Watch {
-                record: open(app_key, collection, &rkey, &bytes)?,
+                record: open(app_key, c, &rkey, &value)?,
                 channel_id: rkey,
             }),
             pin_derive::FOLLOW_CHANNEL_COLLECTION => {
                 settings.followed_channels.push(FollowedChannel {
-                    record: open(app_key, collection, &rkey, &bytes)?,
+                    record: open(app_key, c, &rkey, &value)?,
                     channel_id: rkey,
                 })
             }
             pin_derive::FOLLOW_PERSON_COLLECTION => {
-                let made: AtRecord = open(app_key, collection, &rkey, &bytes)?;
+                let made: AtRecord = open(app_key, c, &rkey, &value)?;
                 settings.followed_people.push(FollowedPerson {
                     did: rkey,
                     at: made.at,
                 })
             }
             pin_derive::DISMISSED_INVITATION_COLLECTION => {
-                // Only its presence is read; the value says when, which nothing asks.
+                // Opened, so an unreadable one fails like any other; only its presence is
+                // read, since the value says when and nothing asks.
+                let _: AtRecord = open(app_key, c, &rkey, &value)?;
                 settings.dismissed_invitations.push(rkey)
             }
             pin_derive::PROFILE_COLLECTION => {
-                settings.profile = Some(open(app_key, collection, &rkey, &bytes)?)
+                settings.profile = Some(open(app_key, c, &rkey, &value)?)
             }
             pin_derive::PREFERENCES_COLLECTION => {
-                settings.preferences = open(app_key, collection, &rkey, &bytes)?
+                settings.preferences = open(app_key, c, &rkey, &value)?
             }
             _ => {}
         }
     }
-    Ok(Some(settings))
+    settings
+        .own_channels
+        .sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+    settings
+        .watches
+        .sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+    settings
+        .followed_channels
+        .sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+    settings.followed_people.sort_by(|a, b| a.did.cmp(&b.did));
+    settings.dismissed_invitations.sort();
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -365,6 +393,20 @@ mod tests {
         let json = serde_json::to_vec(value).map_err(|e| format!("{collection}: {e}"))?;
         let sealed = pin_crypto::encrypt(&pin_derive::settings_key(app_key), &json)?;
         write_record(doc, author_id, collection, rkey, sealed.into_bytes()).await
+    }
+
+    /// Mark the doc restored, as the restore will: through the API.
+    async fn restore(me: &Identity) {
+        let ctx = GestureContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            app_key: me.app_key,
+            asks: crate::Asks::default(),
+        };
+        let answer =
+            crate::api::call(&ctx, r#"{"id":"r","command":{"name":"mark-restored"}}"#, AT).await;
+        assert!(!answer.contains("error"), "{answer}");
     }
 
     const AT: &str = "2026-11-17T00:00:00.000Z";
@@ -451,9 +493,7 @@ mod tests {
             None,
             "entries are not settings until the doc says it holds this identity's state"
         );
-        mark_restored(&me.doc, me.author_id, AT)
-            .await
-            .expect("mark");
+        restore(&me).await;
         assert!(entries(&me).await.expect("read").is_some());
     }
 
@@ -462,9 +502,7 @@ mod tests {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         seed(&me).await;
-        mark_restored(&me.doc, me.author_id, AT)
-            .await
-            .expect("mark");
+        restore(&me).await;
 
         crate::scans::reset();
         let got = entries(&me).await.expect("read").expect("loaded");
@@ -496,9 +534,7 @@ mod tests {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         seed(&me).await;
-        mark_restored(&me.doc, me.author_id, AT)
-            .await
-            .expect("mark");
+        restore(&me).await;
         crate::delete_record(&me.doc, me.author_id, pin_derive::WATCH_COLLECTION, CHAN_B)
             .await
             .expect("delete");
@@ -514,9 +550,7 @@ mod tests {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         seed(&me).await;
-        mark_restored(&me.doc, me.author_id, AT)
-            .await
-            .expect("mark");
+        restore(&me).await;
         write_record(
             &me.doc,
             me.author_id,
@@ -527,6 +561,70 @@ mod tests {
         .await
         .expect("write");
         assert!(entries(&me).await.is_err());
+    }
+
+    #[test]
+    fn assembly_puts_every_list_in_key_order_whatever_order_the_records_come_in() {
+        // The doc hands records over in key order; a fake, or any other caller, may not.
+        let app_key = [7u8; 32];
+        let seal = |v: serde_json::Value| {
+            pin_crypto::encrypt(
+                &pin_derive::settings_key(&app_key),
+                &serde_json::to_vec(&v).unwrap(),
+            )
+            .unwrap()
+        };
+        let entry = |c: &str, r: &str, v: serde_json::Value| Entry {
+            collection: c.into(),
+            rkey: r.into(),
+            value: seal(v),
+        };
+        let at = serde_json::json!({"at": AT});
+        let watch = serde_json::json!({"channelKey": "K", "author": PERSON, "at": AT});
+        let follow = serde_json::json!({"author": PERSON, "at": AT});
+        let own = serde_json::json!({
+            "channelKey": "K", "name": "n", "createdAt": AT,
+            "visibility": "public", "showOnProfile": true
+        });
+        let mut entries = Vec::new();
+        for r in [CHAN_B, CHAN_A] {
+            entries.push(entry(pin_derive::OWN_CHANNEL_COLLECTION, r, own.clone()));
+            entries.push(entry(pin_derive::WATCH_COLLECTION, r, watch.clone()));
+            entries.push(entry(
+                pin_derive::FOLLOW_CHANNEL_COLLECTION,
+                r,
+                follow.clone(),
+            ));
+            entries.push(entry(
+                pin_derive::DISMISSED_INVITATION_COLLECTION,
+                r,
+                at.clone(),
+            ));
+        }
+        for d in ["did:dht:z", "did:dht:a"] {
+            entries.push(entry(pin_derive::FOLLOW_PERSON_COLLECTION, d, at.clone()));
+        }
+        let got = assemble(&app_key, entries).expect("assemble");
+        let ab = vec![CHAN_A.to_string(), CHAN_B.to_string()];
+        let ids = |v: Vec<&String>| v.into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            ids(got.own_channels.iter().map(|c| &c.channel_id).collect()),
+            ab
+        );
+        assert_eq!(ids(got.watches.iter().map(|c| &c.channel_id).collect()), ab);
+        assert_eq!(
+            ids(got
+                .followed_channels
+                .iter()
+                .map(|c| &c.channel_id)
+                .collect()),
+            ab
+        );
+        assert_eq!(got.dismissed_invitations, ab);
+        assert_eq!(
+            ids(got.followed_people.iter().map(|p| &p.did).collect()),
+            vec!["did:dht:a".to_string(), "did:dht:z".to_string()]
+        );
     }
 
     #[test]

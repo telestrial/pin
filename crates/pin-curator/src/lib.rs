@@ -70,6 +70,7 @@ use pin_engagement::Aggregate;
 
 pub mod access;
 pub mod activity;
+pub mod api;
 mod channeldoc;
 mod channelsync;
 mod comments;
