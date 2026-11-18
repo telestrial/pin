@@ -101,7 +101,7 @@ mod rendezvous;
 mod repack;
 pub mod seen;
 mod serve;
-mod settings;
+pub mod settings;
 pub mod sightings;
 mod snapshot;
 mod testnet;

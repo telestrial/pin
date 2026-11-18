@@ -10,6 +10,9 @@
 //! directory from whatever `settings/self` holds and publishes it if its fingerprint moved,
 //! and the engagement loop's first pass crawls.
 
+use iroh_blobs::api::Store;
+use iroh_docs::{api::Doc, AuthorId};
+
 use crate::{write_record, GestureContext, SettingsView, SETTINGS_COLLECTION, SETTINGS_RKEY};
 
 /// What `settings/self` holds for `json`: the record sealed under this identity's settings
@@ -41,6 +44,268 @@ pub async fn write_settings(ctx: &GestureContext, json: &str) -> Result<(), Stri
     ctx.asks.publish_directory();
     ctx.asks.engage();
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Settings as one record per entry.
+//
+// What replaces `settings/self`: each owned channel, watch, follow and dismissed
+// invitation is its own record, and the profile and preferences one each, all sealed under
+// the settings key. The Curator is the only writer (its commands are the next commit), and
+// `read` is the only way to read them, assembling the whole in ONE scan of the doc.
+//
+// Not yet what the loops read: they move over from `settings/self` together with the
+// frontend, since the two have to switch at once or a loop would read settings nobody
+// writes yet.
+// ---------------------------------------------------------------------------------------
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+/// One channel this identity authors, as its record holds it. The channelID is the rkey.
+///
+/// The name is kept here, unlike a watch's: it is not a copy of somebody else's data but
+/// the owner's own, written by the same command that writes it into the manifest.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnChannelRecord {
+    pub channel_key: String,
+    pub name: String,
+    pub created_at: String,
+    /// `public`, `private` or `secret`, set at creation and never changed.
+    pub visibility: String,
+    /// Whether its posts belong on this identity's profile feed.
+    pub show_on_profile: bool,
+}
+
+/// One channel this identity watches. The channelID is the rkey.
+///
+/// No name: a name is whatever the channel says now, so it is read from what the Curator
+/// holds, never stored here to go stale.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WatchRecord {
+    /// The channel's K, from the link the watch was made from.
+    #[serde(rename = "channelKey")]
+    pub channel_key: String,
+    /// Who publishes it: every object read from it must be signed by this did.
+    pub author: String,
+    pub at: String,
+}
+
+/// One channel this identity follows in public. The channelID is the rkey. No key: a
+/// public channel's key is found through its author's directory.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct FollowChannelRecord {
+    pub author: String,
+    pub at: String,
+}
+
+/// When something was done: the whole value of a person-follow and a dismissed invitation.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AtRecord {
+    pub at: String,
+}
+
+/// This identity's profile.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProfileRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(
+        default,
+        rename = "displayName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(default, rename = "avatarURL", skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, rename = "coverURL", skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+/// This identity's preferences that travel between its devices.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreferencesRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+}
+
+/// An owned channel in the assembled settings: its record, with its id.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct OwnChannel {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(flatten)]
+    pub record: OwnChannelRecord,
+}
+
+/// A watch in the assembled settings.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(flatten)]
+    pub record: WatchRecord,
+}
+
+/// A followed channel in the assembled settings.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FollowedChannel {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(flatten)]
+    pub record: FollowChannelRecord,
+}
+
+/// A followed person in the assembled settings.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FollowedPerson {
+    pub did: String,
+    pub at: String,
+}
+
+/// This identity's settings, assembled from their records. Each list is in key order, so
+/// two reads of one doc give one answer: the doc yields entries sorted by author and then
+/// key, and every instance of an identity writes under the one author its AppKey derives.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub own_channels: Vec<OwnChannel>,
+    pub watches: Vec<Watch>,
+    pub followed_channels: Vec<FollowedChannel>,
+    pub followed_people: Vec<FollowedPerson>,
+    pub profile: Option<ProfileRecord>,
+    pub preferences: PreferencesRecord,
+    pub dismissed_invitations: Vec<String>,
+}
+
+/// Open one sealed settings record's bytes.
+fn open<T: DeserializeOwned>(
+    app_key: &[u8; 32],
+    collection: &str,
+    rkey: &str,
+    bytes: &[u8],
+) -> Result<T, String> {
+    let blob = std::str::from_utf8(bytes).map_err(|_| format!("{collection}/{rkey}: not UTF-8"))?;
+    let json = pin_crypto::decrypt(&pin_derive::settings_key(app_key), blob)
+        .map_err(|e| format!("{collection}/{rkey}: {e}"))?;
+    serde_json::from_slice(&json).map_err(|e| format!("{collection}/{rkey}: {e}"))
+}
+
+/// Mark this doc as holding this identity's state. Written by whatever put it back from
+/// the snapshot, or found there was nothing to put back. Writing it again changes nothing
+/// a reader asks.
+pub async fn mark_restored(doc: &Doc, author_id: AuthorId, at: &str) -> Result<(), String> {
+    let value = serde_json::to_vec(&AtRecord { at: at.to_string() })
+        .map_err(|e| format!("restored: {e}"))?;
+    write_record(
+        doc,
+        author_id,
+        pin_derive::RESTORED_COLLECTION,
+        pin_derive::SELF_RKEY,
+        value,
+    )
+    .await
+}
+
+/// This identity's settings, or `None` while the doc does not yet hold its state.
+///
+/// NOT LOADED IS NOT EMPTY. Until the restore has marked the doc, an empty read says
+/// nothing about what this identity follows, so it is reported as `None` and every caller
+/// treats it as unknown.
+///
+/// One scan of the doc for every collection, rather than one per collection: this is read
+/// by most loops on most passes. And an entry that will not read FAILS THE READ rather than
+/// being skipped, because a reader that acts on what is absent — the follow reconciler
+/// withdraws a follow it does not find — would turn one unreadable record into a
+/// withdrawal.
+pub async fn read(
+    doc: &Doc,
+    blobs: &Store,
+    _author_id: AuthorId,
+    app_key: &[u8; 32],
+) -> Result<Option<Settings>, String> {
+    use n0_future::StreamExt as _;
+
+    #[cfg(test)]
+    crate::scans::count();
+
+    let restored = pin_derive::collection_prefix(pin_derive::RESTORED_COLLECTION);
+    let prefixes: Vec<(&str, String)> = pin_derive::SETTINGS_COLLECTIONS
+        .iter()
+        .map(|c| (*c, pin_derive::collection_prefix(c)))
+        .collect();
+
+    let stream = doc
+        .get_many(iroh_docs::store::Query::all().build())
+        .await
+        .map_err(|e| format!("settings: {e}"))?;
+    let mut stream = Box::pin(stream);
+    let mut marked = false;
+    let mut held: Vec<(&str, String, iroh_blobs::Hash)> = Vec::new();
+    while let Some(entry) = stream.next().await {
+        let entry = entry.map_err(|e| format!("settings: {e}"))?;
+        let key = String::from_utf8_lossy(entry.key()).to_string();
+        if key.starts_with(&restored) {
+            marked = true;
+            continue;
+        }
+        if let Some((collection, rkey)) = prefixes
+            .iter()
+            .find_map(|(c, p)| key.strip_prefix(p.as_str()).map(|r| (*c, r.to_string())))
+        {
+            held.push((collection, rkey, entry.content_hash()));
+        }
+    }
+    if !marked {
+        return Ok(None);
+    }
+
+    let mut settings = Settings::default();
+    for (collection, rkey, hash) in held {
+        let bytes = blobs
+            .get_bytes(hash)
+            .await
+            .map_err(|e| format!("{collection}/{rkey}: {e}"))?;
+        match collection {
+            pin_derive::OWN_CHANNEL_COLLECTION => settings.own_channels.push(OwnChannel {
+                record: open(app_key, collection, &rkey, &bytes)?,
+                channel_id: rkey,
+            }),
+            pin_derive::WATCH_COLLECTION => settings.watches.push(Watch {
+                record: open(app_key, collection, &rkey, &bytes)?,
+                channel_id: rkey,
+            }),
+            pin_derive::FOLLOW_CHANNEL_COLLECTION => {
+                settings.followed_channels.push(FollowedChannel {
+                    record: open(app_key, collection, &rkey, &bytes)?,
+                    channel_id: rkey,
+                })
+            }
+            pin_derive::FOLLOW_PERSON_COLLECTION => {
+                let made: AtRecord = open(app_key, collection, &rkey, &bytes)?;
+                settings.followed_people.push(FollowedPerson {
+                    did: rkey,
+                    at: made.at,
+                })
+            }
+            pin_derive::DISMISSED_INVITATION_COLLECTION => {
+                // Only its presence is read; the value says when, which nothing asks.
+                settings.dismissed_invitations.push(rkey)
+            }
+            pin_derive::PROFILE_COLLECTION => {
+                settings.profile = Some(open(app_key, collection, &rkey, &bytes)?)
+            }
+            pin_derive::PREFERENCES_COLLECTION => {
+                settings.preferences = open(app_key, collection, &rkey, &bytes)?
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(settings))
 }
 
 #[cfg(test)]
@@ -86,6 +351,280 @@ mod tests {
             !asked(asks.deliver_asked()).await,
             "delivery has nothing to do with settings"
         );
+    }
+
+    /// Seal `value` and write it as `collection/rkey`, as the commands will.
+    async fn put<T: Serialize>(
+        doc: &Doc,
+        author_id: AuthorId,
+        app_key: &[u8; 32],
+        collection: &str,
+        rkey: &str,
+        value: &T,
+    ) -> Result<(), String> {
+        let json = serde_json::to_vec(value).map_err(|e| format!("{collection}: {e}"))?;
+        let sealed = pin_crypto::encrypt(&pin_derive::settings_key(app_key), &json)?;
+        write_record(doc, author_id, collection, rkey, sealed.into_bytes()).await
+    }
+
+    const AT: &str = "2026-11-17T00:00:00.000Z";
+    const CHAN_A: &str = "aaaaaaaaaaaaaaaa";
+    const CHAN_B: &str = "bbbbbbbbbbbbbbbb";
+    const PERSON: &str = "did:dht:person";
+
+    async fn entries(me: &Identity) -> Result<Option<Settings>, String> {
+        read(&me.doc, &me.blobs, me.author_id, &me.app_key).await
+    }
+
+    /// One of everything, written as the commands will write them.
+    async fn seed(me: &Identity) {
+        let put_at = |c: &'static str, r: &'static str, v: serde_json::Value| async move {
+            put(&me.doc, me.author_id, &me.app_key, c, r, &v)
+                .await
+                .expect("put")
+        };
+        put(
+            &me.doc,
+            me.author_id,
+            &me.app_key,
+            pin_derive::OWN_CHANNEL_COLLECTION,
+            CHAN_A,
+            &OwnChannelRecord {
+                channel_key: "KA".into(),
+                name: "Mine".into(),
+                created_at: AT.into(),
+                visibility: "public".into(),
+                show_on_profile: false,
+            },
+        )
+        .await
+        .expect("own");
+        // Written in reverse key order, to see the read put them in order.
+        for ch in [CHAN_B, CHAN_A] {
+            put_at(
+                pin_derive::WATCH_COLLECTION,
+                ch,
+                serde_json::json!({"channelKey": format!("K{ch}"), "author": PERSON, "at": AT}),
+            )
+            .await;
+        }
+        put_at(
+            pin_derive::FOLLOW_CHANNEL_COLLECTION,
+            CHAN_B,
+            serde_json::json!({"author": PERSON, "at": AT}),
+        )
+        .await;
+        put_at(
+            pin_derive::FOLLOW_PERSON_COLLECTION,
+            PERSON,
+            serde_json::json!({"at": AT}),
+        )
+        .await;
+        put_at(
+            pin_derive::DISMISSED_INVITATION_COLLECTION,
+            CHAN_B,
+            serde_json::json!({"at": AT}),
+        )
+        .await;
+        put_at(
+            pin_derive::PROFILE_COLLECTION,
+            pin_derive::SELF_RKEY,
+            serde_json::json!({"username": "me", "avatarURL": "sia://a", "updatedAt": AT}),
+        )
+        .await;
+        put_at(
+            pin_derive::PREFERENCES_COLLECTION,
+            pin_derive::SELF_RKEY,
+            serde_json::json!({"theme": "corners"}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn settings_read_as_not_loaded_until_the_doc_is_marked_restored() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        assert_eq!(entries(&me).await.expect("read"), None, "an empty doc");
+        seed(&me).await;
+        assert_eq!(
+            entries(&me).await.expect("read"),
+            None,
+            "entries are not settings until the doc says it holds this identity's state"
+        );
+        mark_restored(&me.doc, me.author_id, AT)
+            .await
+            .expect("mark");
+        assert!(entries(&me).await.expect("read").is_some());
+    }
+
+    #[tokio::test]
+    async fn settings_assemble_from_their_entries_in_one_scan() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        seed(&me).await;
+        mark_restored(&me.doc, me.author_id, AT)
+            .await
+            .expect("mark");
+
+        crate::scans::reset();
+        let got = entries(&me).await.expect("read").expect("loaded");
+        assert_eq!(crate::scans::taken(), 1, "one scan for every collection");
+
+        assert_eq!(got.own_channels.len(), 1);
+        assert_eq!(got.own_channels[0].channel_id, CHAN_A);
+        assert!(!got.own_channels[0].record.show_on_profile);
+        assert_eq!(
+            got.watches
+                .iter()
+                .map(|w| (w.channel_id.as_str(), w.record.channel_key.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(CHAN_A, "Kaaaaaaaaaaaaaaaa"), (CHAN_B, "Kbbbbbbbbbbbbbbbb")],
+            "in key order whatever order they were written in"
+        );
+        assert_eq!(got.followed_channels[0].channel_id, CHAN_B);
+        assert_eq!(got.followed_channels[0].record.author, PERSON);
+        assert_eq!(got.followed_people[0].did, PERSON);
+        assert_eq!(got.dismissed_invitations, vec![CHAN_B.to_string()]);
+        let profile = got.profile.as_ref().expect("profile");
+        assert_eq!(profile.username.as_deref(), Some("me"));
+        assert_eq!(profile.avatar_url.as_deref(), Some("sia://a"));
+        assert_eq!(got.preferences.theme.as_deref(), Some("corners"));
+    }
+
+    #[tokio::test]
+    async fn a_removed_entry_is_gone_from_the_read() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        seed(&me).await;
+        mark_restored(&me.doc, me.author_id, AT)
+            .await
+            .expect("mark");
+        crate::delete_record(&me.doc, me.author_id, pin_derive::WATCH_COLLECTION, CHAN_B)
+            .await
+            .expect("delete");
+        let got = entries(&me).await.expect("read").expect("loaded");
+        assert_eq!(got.watches.len(), 1);
+        assert_eq!(got.watches[0].channel_id, CHAN_A);
+    }
+
+    #[tokio::test]
+    async fn an_entry_that_will_not_open_fails_the_read() {
+        // Skipping it would read as the entry being absent, and the follow reconciler
+        // withdraws a follow it does not find.
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        seed(&me).await;
+        mark_restored(&me.doc, me.author_id, AT)
+            .await
+            .expect("mark");
+        write_record(
+            &me.doc,
+            me.author_id,
+            pin_derive::FOLLOW_CHANNEL_COLLECTION,
+            CHAN_A,
+            b"not sealed".to_vec(),
+        )
+        .await
+        .expect("write");
+        assert!(entries(&me).await.is_err());
+    }
+
+    #[test]
+    fn assembled_settings_carry_exactly_these_keys() {
+        // What crosses to the frontend: a field name is as load-bearing as its value.
+        let settings = Settings {
+            own_channels: vec![OwnChannel {
+                channel_id: CHAN_A.into(),
+                record: OwnChannelRecord {
+                    channel_key: "K".into(),
+                    name: "n".into(),
+                    created_at: AT.into(),
+                    visibility: "public".into(),
+                    show_on_profile: true,
+                },
+            }],
+            watches: vec![Watch {
+                channel_id: CHAN_A.into(),
+                record: WatchRecord {
+                    channel_key: "K".into(),
+                    author: PERSON.into(),
+                    at: AT.into(),
+                },
+            }],
+            followed_channels: vec![FollowedChannel {
+                channel_id: CHAN_A.into(),
+                record: FollowChannelRecord {
+                    author: PERSON.into(),
+                    at: AT.into(),
+                },
+            }],
+            followed_people: vec![FollowedPerson {
+                did: PERSON.into(),
+                at: AT.into(),
+            }],
+            profile: Some(ProfileRecord {
+                username: Some("u".into()),
+                display_name: Some("d".into()),
+                bio: Some("b".into()),
+                avatar_url: Some("a".into()),
+                cover_url: Some("c".into()),
+                updated_at: AT.into(),
+            }),
+            preferences: PreferencesRecord {
+                theme: Some("rounded".into()),
+            },
+            dismissed_invitations: vec![CHAN_A.into()],
+        };
+        let json = serde_json::to_value(&settings).expect("serialize");
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            let mut k: Vec<String> = v.as_object().expect("object").keys().cloned().collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            keys(&json),
+            [
+                "dismissedInvitations",
+                "followedChannels",
+                "followedPeople",
+                "ownChannels",
+                "preferences",
+                "profile",
+                "watches"
+            ]
+        );
+        assert_eq!(
+            keys(&json["ownChannels"][0]),
+            [
+                "channelID",
+                "channelKey",
+                "createdAt",
+                "name",
+                "showOnProfile",
+                "visibility"
+            ]
+        );
+        assert_eq!(
+            keys(&json["watches"][0]),
+            ["at", "author", "channelID", "channelKey"]
+        );
+        assert_eq!(
+            keys(&json["followedChannels"][0]),
+            ["at", "author", "channelID"]
+        );
+        assert_eq!(keys(&json["followedPeople"][0]), ["at", "did"]);
+        assert_eq!(
+            keys(&json["profile"]),
+            [
+                "avatarURL",
+                "bio",
+                "coverURL",
+                "displayName",
+                "updatedAt",
+                "username"
+            ]
+        );
+        assert_eq!(keys(&json["preferences"]), ["theme"]);
     }
 
     #[test]
