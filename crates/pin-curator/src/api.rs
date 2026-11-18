@@ -40,6 +40,53 @@ pub enum Command {
     /// held, or found there was nothing to put back. Settings read as not loaded, and no
     /// settings command writes, until this has been said.
     MarkRestored {},
+    /// Read a channel privately, by the key a link gave. Nobody is told.
+    Watch { author: String, channel_key: String },
+    /// Stop reading a channel privately. A follow of it, if any, stands.
+    Unwatch {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Follow a public channel: say so in public, and read it by the key its author's
+    /// directory advertises. Never a watch, so an unfollow cannot take away one made on
+    /// its own.
+    FollowChannel {
+        author: String,
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Stop following a channel. A watch of it, if any, stands.
+    UnfollowChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Follow a person: their profile feed.
+    FollowPerson { did: String },
+    /// Stop following a person.
+    UnfollowPerson { did: String },
+    /// Change this identity's profile text. A field left out keeps its value; a field
+    /// given as empty clears it.
+    EditProfile {
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        display_name: Option<String>,
+        #[serde(default)]
+        bio: Option<String>,
+    },
+    /// Choose how the app looks, on every device of this identity.
+    SetTheme { theme: String },
+    /// Whether an owned channel's posts belong on this identity's profile feed.
+    SetShowOnProfile {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        on: bool,
+    },
+    /// Stop offering an invitation to a members-only channel. The membership stays.
+    DismissInvitation {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
 }
 
 /// A command and the id the client chose for it.
@@ -67,6 +114,8 @@ pub enum ErrorKind {
     /// The doc does not hold this identity's state yet. Retry once it does; never treat
     /// it as empty.
     NotLoaded,
+    /// What the command names is not there to act on.
+    NotFound,
     /// Anything else, with what went wrong in the message.
     Failed,
 }
@@ -108,15 +157,98 @@ pub enum Write {
 pub struct Planned {
     pub ok: serde_json::Value,
     pub writes: Vec<Write>,
+    /// The loops to ask once the writes have landed, so none waits to notice them.
+    pub asks: Vec<Ask>,
+}
+
+/// A loop a command asks to run now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// The identity publisher: the directory carries the profile, the owned channels and
+    /// the follows.
+    Directory,
+    /// The engagement pass, which reads anybody newly in the graph.
+    Engage,
+    /// The pull loop, which reads what this identity reads.
+    Pull,
+    /// Read this person into the crawl's index ahead of everything else: something is
+    /// waiting on their directory.
+    Resolve(String),
+}
+
+/// What a command answers when it changed nothing.
+fn unchanged() -> Planned {
+    Planned {
+        ok: serde_json::Value::Null,
+        writes: Vec::new(),
+        asks: Vec::new(),
+    }
+}
+
+/// What a command answers when it wrote.
+fn changed(writes: Vec<Write>, asks: Vec<Ask>) -> Planned {
+    Planned {
+        ok: serde_json::Value::Null,
+        writes,
+        asks,
+    }
+}
+
+/// A settings record, sealed, to be written at `collection/rkey`.
+fn put_sealed<T: Serialize>(
+    app_key: &[u8; 32],
+    collection: &str,
+    rkey: &str,
+    value: &T,
+) -> Result<Write, ApiError> {
+    let json =
+        serde_json::to_vec(value).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))?;
+    let value = pin_crypto::encrypt(&pin_derive::settings_key(app_key), &json)
+        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+    Ok(Write::Put {
+        collection: collection.into(),
+        rkey: rkey.into(),
+        value,
+    })
+}
+
+fn delete(collection: &str, rkey: &str) -> Write {
+    Write::Delete {
+        collection: collection.into(),
+        rkey: rkey.into(),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorKind::Invalid, message)
+}
+
+/// The @-word a person picks, as the server keeps it: one connected token with a leading
+/// `@` dropped, at most 30 characters. Unique nowhere and enforced nowhere, by design —
+/// identity is the did.
+pub fn normalize_username(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('@')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(30)
+        .collect()
+}
+
+/// A profile field as given: absent keeps what is held, empty clears it.
+fn field(given: &Option<String>, held: Option<&String>) -> Option<String> {
+    match given {
+        None => held.cloned(),
+        Some(v) if v.is_empty() => None,
+        Some(v) => Some(v.clone()),
+    }
 }
 
 /// Whether a command needs this identity's settings to plan. One that does is refused as
 /// not loaded until the doc holds them: a change planned against settings not yet put
 /// back would be written over them.
 pub fn needs_settings(command: &Command) -> bool {
-    match command {
-        Command::MarkRestored {} => false,
-    }
+    !matches!(command, Command::MarkRestored {})
 }
 
 /// What a command does, given this identity's settings when it needs them.
@@ -124,21 +256,201 @@ pub fn needs_settings(command: &Command) -> bool {
 /// PURE, so a command's rules are written once: the Curator applies the plan to its doc,
 /// and the integration tier's fake applies the same plan to its own.
 pub fn plan(
-    _app_key: &[u8; 32],
+    app_key: &[u8; 32],
     command: &Command,
-    _settings: Option<&crate::settings::Settings>,
+    settings: Option<&crate::settings::Settings>,
     now: &str,
 ) -> Result<Planned, ApiError> {
+    use crate::settings::{
+        AtRecord, FollowChannelRecord, PreferencesRecord, ProfileRecord, WatchRecord,
+    };
+    use pin_derive::{
+        DISMISSED_INVITATION_COLLECTION as DISMISSED, FOLLOW_CHANNEL_COLLECTION as FOLLOW_CHANNEL,
+        FOLLOW_PERSON_COLLECTION as FOLLOW_PERSON, OWN_CHANNEL_COLLECTION as OWN_CHANNEL,
+        PREFERENCES_COLLECTION as PREFERENCES, PROFILE_COLLECTION as PROFILE, SELF_RKEY,
+        WATCH_COLLECTION as WATCH,
+    };
+
+    let empty = crate::settings::Settings::default();
+    let held = settings.unwrap_or(&empty);
+    let at = || AtRecord { at: now.into() };
+
     match command {
-        Command::MarkRestored {} => Ok(Planned {
-            ok: serde_json::Value::Null,
-            writes: vec![Write::Put {
+        Command::MarkRestored {} => Ok(changed(
+            vec![Write::Put {
                 collection: pin_derive::RESTORED_COLLECTION.into(),
-                rkey: pin_derive::SELF_RKEY.into(),
-                value: serde_json::to_string(&crate::settings::AtRecord { at: now.into() })
-                    .expect("a timestamp serializes"),
+                rkey: SELF_RKEY.into(),
+                value: serde_json::to_string(&at()).expect("a timestamp serializes"),
             }],
-        }),
+            Vec::new(),
+        )),
+
+        Command::Watch {
+            author,
+            channel_key,
+        } => {
+            let k = pin_crypto::channel_key_from_base64(channel_key)
+                .ok_or_else(|| invalid("channelKey is not a channel key"))?;
+            let channel_id = pin_crypto::channel_id(&k);
+            let ok = serde_json::json!({ "channelID": channel_id });
+            if held.watches.iter().any(|w| w.channel_id == channel_id) {
+                return Ok(Planned { ok, ..unchanged() });
+            }
+            let record = WatchRecord {
+                channel_key: channel_key.clone(),
+                author: author.clone(),
+                at: now.into(),
+            };
+            Ok(Planned {
+                ok,
+                writes: vec![put_sealed(app_key, WATCH, &channel_id, &record)?],
+                asks: vec![Ask::Pull, Ask::Engage],
+            })
+        }
+
+        Command::Unwatch { channel_id } => {
+            if !held.watches.iter().any(|w| &w.channel_id == channel_id) {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![delete(WATCH, channel_id)],
+                vec![Ask::Pull, Ask::Engage],
+            ))
+        }
+
+        Command::FollowChannel { author, channel_id } => {
+            if held
+                .followed_channels
+                .iter()
+                .any(|f| &f.channel_id == channel_id)
+            {
+                return Ok(unchanged());
+            }
+            let record = FollowChannelRecord {
+                author: author.clone(),
+                at: now.into(),
+            };
+            Ok(changed(
+                vec![put_sealed(app_key, FOLLOW_CHANNEL, channel_id, &record)?],
+                vec![
+                    Ask::Directory,
+                    Ask::Engage,
+                    Ask::Pull,
+                    Ask::Resolve(author.clone()),
+                ],
+            ))
+        }
+
+        Command::UnfollowChannel { channel_id } => {
+            if !held
+                .followed_channels
+                .iter()
+                .any(|f| &f.channel_id == channel_id)
+            {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![delete(FOLLOW_CHANNEL, channel_id)],
+                vec![Ask::Directory, Ask::Engage, Ask::Pull],
+            ))
+        }
+
+        Command::FollowPerson { did } => {
+            if held.followed_people.iter().any(|p| &p.did == did) {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![put_sealed(app_key, FOLLOW_PERSON, did, &at())?],
+                vec![
+                    Ask::Directory,
+                    Ask::Engage,
+                    Ask::Pull,
+                    Ask::Resolve(did.clone()),
+                ],
+            ))
+        }
+
+        Command::UnfollowPerson { did } => {
+            if !held.followed_people.iter().any(|p| &p.did == did) {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![delete(FOLLOW_PERSON, did)],
+                vec![Ask::Directory, Ask::Engage, Ask::Pull],
+            ))
+        }
+
+        Command::EditProfile {
+            username,
+            display_name,
+            bio,
+        } => {
+            let current = held.profile.clone().unwrap_or_default();
+            let username = username.as_deref().map(normalize_username);
+            let next = ProfileRecord {
+                username: field(&username, current.username.as_ref()),
+                display_name: field(display_name, current.display_name.as_ref()),
+                bio: field(bio, current.bio.as_ref()),
+                updated_at: now.into(),
+                ..current.clone()
+            };
+            let same = held.profile.is_some()
+                && next.username == current.username
+                && next.display_name == current.display_name
+                && next.bio == current.bio;
+            if same {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![put_sealed(app_key, PROFILE, SELF_RKEY, &next)?],
+                vec![Ask::Directory],
+            ))
+        }
+
+        Command::SetTheme { theme } => {
+            if held.preferences.theme.as_deref() == Some(theme.as_str()) {
+                return Ok(unchanged());
+            }
+            let next = PreferencesRecord {
+                theme: Some(theme.clone()),
+            };
+            Ok(changed(
+                vec![put_sealed(app_key, PREFERENCES, SELF_RKEY, &next)?],
+                Vec::new(),
+            ))
+        }
+
+        Command::SetShowOnProfile { channel_id, on } => {
+            let Some(owned) = held
+                .own_channels
+                .iter()
+                .find(|c| &c.channel_id == channel_id)
+            else {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{channel_id} is not a channel this identity owns"),
+                ));
+            };
+            if owned.record.show_on_profile == *on {
+                return Ok(unchanged());
+            }
+            let mut record = owned.record.clone();
+            record.show_on_profile = *on;
+            Ok(changed(
+                vec![put_sealed(app_key, OWN_CHANNEL, channel_id, &record)?],
+                vec![Ask::Directory],
+            ))
+        }
+
+        Command::DismissInvitation { channel_id } => {
+            if held.dismissed_invitations.contains(channel_id) {
+                return Ok(unchanged());
+            }
+            Ok(changed(
+                vec![put_sealed(app_key, DISMISSED, channel_id, &at())?],
+                Vec::new(),
+            ))
+        }
     }
 }
 
@@ -204,6 +516,14 @@ async fn run(
             }
         }
         .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+    }
+    for ask in planned.asks {
+        match ask {
+            Ask::Directory => ctx.asks.publish_directory(),
+            Ask::Engage => ctx.asks.engage(),
+            Ask::Pull => ctx.asks.climb(),
+            Ask::Resolve(did) => ctx.asks.resolve(&did, crate::Priority::First),
+        }
     }
     Ok(planned.ok)
 }
@@ -465,6 +785,354 @@ mod tests {
         assert_eq!(after["ok"]["watches"][0]["channelID"], "aaaaaaaaaaaaaaaa");
         let bad = json(&read_over(&key, r#"{"read":"nothing"}"#, Vec::new(), true));
         assert_eq!(bad["error"]["kind"], "invalid");
+    }
+
+    /// A restored identity, its context, and a way to send it commands and read it back.
+    struct Session {
+        _world: std::sync::Arc<World>,
+        me: Identity,
+        ctx: GestureContext,
+    }
+
+    impl Session {
+        async fn new() -> Self {
+            let world = World::new();
+            let me = Identity::new(&world, 1).await;
+            let ctx = ctx(&me);
+            let s = Session {
+                _world: world,
+                me,
+                ctx,
+            };
+            assert!(s.send(r#"{"name":"mark-restored"}"#).await["ok"].is_null());
+            s
+        }
+
+        async fn send(&self, command: &str) -> serde_json::Value {
+            self.send_at(command, NOW).await
+        }
+
+        async fn send_at(&self, command: &str, now: &str) -> serde_json::Value {
+            json(
+                &call(
+                    &self.ctx,
+                    &format!(r#"{{"id":"t","command":{command}}}"#),
+                    now,
+                )
+                .await,
+            )
+        }
+
+        async fn settings(&self) -> serde_json::Value {
+            json(&read(&self.ctx, r#"{"read":"settings"}"#).await)["ok"].clone()
+        }
+
+        /// The content hash a record is held under, to tell a rewrite from no write.
+        async fn held(&self, collection: &str, rkey: &str) -> Option<String> {
+            crate::record_content_hash(&self.me.doc, self.me.author_id, collection, rkey).await
+        }
+    }
+
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const LATER: &str = "2026-11-18T00:00:00.000Z";
+
+    fn channel_of(key: &str) -> String {
+        pin_crypto::channel_id(&pin_crypto::channel_key_from_base64(key).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_settings_command_is_refused_until_the_doc_is_restored() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let c = ctx(&me);
+        let answer = json(
+            &call(
+                &c,
+                r#"{"id":"t","command":{"name":"follow-person","did":"did:dht:x"}}"#,
+                NOW,
+            )
+            .await,
+        );
+        assert_eq!(answer["error"]["kind"], "not-loaded");
+        assert_eq!(
+            crate::list_rkeys(&me.doc, me.author_id, pin_derive::FOLLOW_PERSON_COLLECTION)
+                .await
+                .unwrap(),
+            Vec::<String>::new(),
+            "nothing written over settings not yet put back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_watch_is_made_once_by_its_key_and_asks_the_pull_loop() {
+        let s = Session::new().await;
+        let _ = s.ctx.asks.taken();
+        let _ = s.ctx.asks.climb_taken();
+        let ch = channel_of(KEY);
+
+        let answer = s
+            .send(&format!(
+                r#"{{"name":"watch","author":"did:dht:a","channelKey":"{KEY}"}}"#
+            ))
+            .await;
+        assert_eq!(answer["ok"]["channelID"], ch.as_str());
+        assert!(s.ctx.asks.climb_taken(), "the pull loop reads it now");
+        let watches = &s.settings().await["watches"];
+        assert_eq!(watches[0]["channelID"], ch.as_str());
+        assert_eq!(watches[0]["author"], "did:dht:a");
+        assert_eq!(watches[0]["at"], NOW);
+
+        // A resend is the same act: nothing written, the first moment kept.
+        let before = s.held(pin_derive::WATCH_COLLECTION, &ch).await;
+        let again = s
+            .send_at(
+                &format!(r#"{{"name":"watch","author":"did:dht:a","channelKey":"{KEY}"}}"#),
+                LATER,
+            )
+            .await;
+        assert_eq!(again["ok"]["channelID"], ch.as_str());
+        assert_eq!(s.held(pin_derive::WATCH_COLLECTION, &ch).await, before);
+        assert!(!s.ctx.asks.climb_taken(), "nothing changed, nothing asked");
+
+        let bad = s
+            .send(r#"{"name":"watch","author":"did:dht:a","channelKey":"nope"}"#)
+            .await;
+        assert_eq!(bad["error"]["kind"], "invalid");
+    }
+
+    #[tokio::test]
+    async fn unfollowing_a_channel_leaves_a_watch_of_it_standing() {
+        let s = Session::new().await;
+        let ch = channel_of(KEY);
+        s.send(&format!(
+            r#"{{"name":"watch","author":"did:dht:a","channelKey":"{KEY}"}}"#
+        ))
+        .await;
+        s.send(&format!(
+            r#"{{"name":"follow-channel","author":"did:dht:a","channelID":"{ch}"}}"#
+        ))
+        .await;
+        let both = s.settings().await;
+        assert_eq!(both["followedChannels"][0]["channelID"], ch.as_str());
+        assert_eq!(both["followedChannels"][0]["author"], "did:dht:a");
+
+        let _ = s.ctx.asks.taken();
+        s.send(&format!(
+            r#"{{"name":"unfollow-channel","channelID":"{ch}"}}"#
+        ))
+        .await;
+        let after = s.settings().await;
+        assert_eq!(after["followedChannels"], serde_json::json!([]));
+        assert_eq!(
+            after["watches"][0]["channelID"],
+            ch.as_str(),
+            "the watch stands"
+        );
+        let (directory, _, _) = s.ctx.asks.taken();
+        assert!(directory, "the directory no longer names the follow");
+
+        // And the other way about.
+        s.send(&format!(
+            r#"{{"name":"follow-channel","author":"did:dht:a","channelID":"{ch}"}}"#
+        ))
+        .await;
+        s.send(&format!(r#"{{"name":"unwatch","channelID":"{ch}"}}"#))
+            .await;
+        let last = s.settings().await;
+        assert_eq!(last["watches"], serde_json::json!([]));
+        assert_eq!(last["followedChannels"][0]["channelID"], ch.as_str());
+    }
+
+    #[tokio::test]
+    async fn following_a_person_asks_the_directory_and_says_so_once() {
+        let s = Session::new().await;
+        let _ = s.ctx.asks.taken();
+        s.send(r#"{"name":"follow-person","did":"did:dht:p"}"#)
+            .await;
+        assert_eq!(s.settings().await["followedPeople"][0]["did"], "did:dht:p");
+        let (directory, _, engage) = s.ctx.asks.taken();
+        assert!(directory && engage);
+
+        let before = s
+            .held(pin_derive::FOLLOW_PERSON_COLLECTION, "did:dht:p")
+            .await;
+        s.send_at(r#"{"name":"follow-person","did":"did:dht:p"}"#, LATER)
+            .await;
+        assert_eq!(
+            s.held(pin_derive::FOLLOW_PERSON_COLLECTION, "did:dht:p")
+                .await,
+            before
+        );
+
+        s.send(r#"{"name":"unfollow-person","did":"did:dht:p"}"#)
+            .await;
+        assert_eq!(s.settings().await["followedPeople"], serde_json::json!([]));
+        // Unfollowing somebody not followed is nothing to do, and not an error.
+        assert!(s
+            .send(r#"{"name":"unfollow-person","did":"did:dht:p"}"#)
+            .await["ok"]
+            .is_null());
+    }
+
+    #[tokio::test]
+    async fn a_profile_edit_keeps_what_it_leaves_out_and_clears_what_it_empties() {
+        let s = Session::new().await;
+        s.send(r#"{"name":"edit-profile","username":" @john w ","displayName":"John","bio":"hi"}"#)
+            .await;
+        let p = &s.settings().await["profile"];
+        assert_eq!(p["username"], "johnw", "normalized by the server");
+        assert_eq!(p["displayName"], "John");
+        assert_eq!(p["updatedAt"], NOW);
+
+        s.send_at(r#"{"name":"edit-profile","bio":""}"#, LATER)
+            .await;
+        let p = &s.settings().await["profile"];
+        assert_eq!(p["username"], "johnw");
+        assert_eq!(p["displayName"], "John");
+        assert!(p.get("bio").is_none(), "emptied, so cleared");
+        assert_eq!(p["updatedAt"], LATER);
+
+        // The same text again moves nothing, not even the stamp.
+        s.send_at(
+            r#"{"name":"edit-profile","displayName":"John"}"#,
+            "2026-12-01T00:00:00.000Z",
+        )
+        .await;
+        assert_eq!(s.settings().await["profile"]["updatedAt"], LATER);
+    }
+
+    #[tokio::test]
+    async fn theme_and_dismissals_write_once() {
+        let s = Session::new().await;
+        s.send(r#"{"name":"set-theme","theme":"corners"}"#).await;
+        assert_eq!(s.settings().await["preferences"]["theme"], "corners");
+        let before = s
+            .held(pin_derive::PREFERENCES_COLLECTION, pin_derive::SELF_RKEY)
+            .await;
+        s.send(r#"{"name":"set-theme","theme":"corners"}"#).await;
+        assert_eq!(
+            s.held(pin_derive::PREFERENCES_COLLECTION, pin_derive::SELF_RKEY)
+                .await,
+            before
+        );
+
+        s.send(r#"{"name":"dismiss-invitation","channelID":"cccccccccccccccc"}"#)
+            .await;
+        let before = s
+            .held(
+                pin_derive::DISMISSED_INVITATION_COLLECTION,
+                "cccccccccccccccc",
+            )
+            .await;
+        s.send_at(
+            r#"{"name":"dismiss-invitation","channelID":"cccccccccccccccc"}"#,
+            LATER,
+        )
+        .await;
+        assert_eq!(
+            s.held(
+                pin_derive::DISMISSED_INVITATION_COLLECTION,
+                "cccccccccccccccc"
+            )
+            .await,
+            before
+        );
+        assert_eq!(
+            s.settings().await["dismissedInvitations"],
+            serde_json::json!(["cccccccccccccccc"])
+        );
+    }
+
+    #[tokio::test]
+    async fn show_on_profile_changes_only_a_channel_this_identity_owns() {
+        let s = Session::new().await;
+        let refused = s
+            .send(r#"{"name":"set-show-on-profile","channelID":"oooooooooooooooo","on":false}"#)
+            .await;
+        assert_eq!(refused["error"]["kind"], "not-found");
+
+        let own = crate::settings::OwnChannelRecord {
+            channel_key: KEY.into(),
+            name: "Mine".into(),
+            created_at: NOW.into(),
+            visibility: "public".into(),
+            show_on_profile: true,
+        };
+        let Write::Put { value, .. } = put_sealed(
+            &s.me.app_key,
+            pin_derive::OWN_CHANNEL_COLLECTION,
+            "oooooooooooooooo",
+            &own,
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        crate::write_record(
+            &s.me.doc,
+            s.me.author_id,
+            pin_derive::OWN_CHANNEL_COLLECTION,
+            "oooooooooooooooo",
+            value.into_bytes(),
+        )
+        .await
+        .unwrap();
+
+        s.send(r#"{"name":"set-show-on-profile","channelID":"oooooooooooooooo","on":false}"#)
+            .await;
+        let c = &s.settings().await["ownChannels"][0];
+        assert_eq!(c["showOnProfile"], false);
+        assert_eq!(c["name"], "Mine", "the rest of the record kept");
+    }
+
+    #[tokio::test]
+    async fn a_plan_over_handed_records_agrees_with_the_curator() {
+        // The fake's route: the records the Curator holds, handed over, planned the same.
+        let s = Session::new().await;
+        s.send(r#"{"name":"follow-person","did":"did:dht:p"}"#)
+            .await;
+        let held = crate::settings::Entry {
+            collection: pin_derive::FOLLOW_PERSON_COLLECTION.into(),
+            rkey: "did:dht:p".into(),
+            value: String::from_utf8(
+                crate::read_record(
+                    &s.me.doc,
+                    &s.me.blobs,
+                    s.me.author_id,
+                    pin_derive::FOLLOW_PERSON_COLLECTION,
+                    "did:dht:p",
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+            )
+            .unwrap(),
+        };
+        let again = r#"{"id":"t","command":{"name":"follow-person","did":"did:dht:p"}}"#;
+        let planned = json(&plan_over(
+            &s.me.app_key,
+            again,
+            vec![held.clone()],
+            true,
+            LATER,
+        ));
+        assert_eq!(planned["writes"], serde_json::json!([]), "already followed");
+
+        let other = r#"{"id":"t","command":{"name":"follow-person","did":"did:dht:q"}}"#;
+        let planned = json(&plan_over(&s.me.app_key, other, vec![held], true, LATER));
+        assert_eq!(
+            planned["writes"][0]["collection"],
+            pin_derive::FOLLOW_PERSON_COLLECTION
+        );
+        assert_eq!(planned["writes"][0]["rkey"], "did:dht:q");
+        let opened: crate::settings::AtRecord = serde_json::from_slice(
+            &pin_crypto::decrypt(
+                &pin_derive::settings_key(&s.me.app_key),
+                planned["writes"][0]["value"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(opened.at, LATER);
     }
 
     #[test]

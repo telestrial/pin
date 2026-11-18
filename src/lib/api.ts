@@ -20,13 +20,29 @@ import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
 
 /** What the person did. Mirrors `pin_curator::api::Command`. */
-export type Command = { name: 'mark-restored' }
+export type Command =
+  | { name: 'mark-restored' }
+  | { name: 'watch'; author: string; channelKey: string }
+  | { name: 'unwatch'; channelID: string }
+  | { name: 'follow-channel'; author: string; channelID: string }
+  | { name: 'unfollow-channel'; channelID: string }
+  | { name: 'follow-person'; did: string }
+  | { name: 'unfollow-person'; did: string }
+  | {
+      name: 'edit-profile'
+      username?: string
+      displayName?: string
+      bio?: string
+    }
+  | { name: 'set-theme'; theme: string }
+  | { name: 'set-show-on-profile'; channelID: string; on: boolean }
+  | { name: 'dismiss-invitation'; channelID: string }
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
 export type Read = { read: 'settings' }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
-export type ErrorKind = 'invalid' | 'not-loaded' | 'failed'
+export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
 
 export type ApiError = { kind: ErrorKind; message: string }
 

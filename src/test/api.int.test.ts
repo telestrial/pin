@@ -41,6 +41,26 @@ describe('integration: the Curator API over the fake doc', () => {
     })
   })
 
+  it("runs a settings command by the Curator's rules, once", async () => {
+    expect(
+      (await call({ name: 'follow-person', did: 'did:dht:p' })).error?.kind,
+    ).toBe('not-loaded')
+    await call({ name: 'mark-restored' })
+
+    await call({ name: 'follow-person', did: 'did:dht:p' })
+    const held = fakeDocStore.get('follow-person/did:dht:p')
+    expect(held).toBeDefined()
+    // Sent again, the same act: the record is not rewritten.
+    await call({ name: 'follow-person', did: 'did:dht:p' })
+    expect(fakeDocStore.get('follow-person/did:dht:p')).toBe(held)
+
+    const settings = (await read({ read: 'settings' })).ok
+    expect(settings?.followedPeople.map((p) => p.did)).toEqual(['did:dht:p'])
+
+    await call({ name: 'unfollow-person', did: 'did:dht:p' })
+    expect(fakeDocStore.has('follow-person/did:dht:p')).toBe(false)
+  })
+
   it('answers a command it does not know as invalid, writing nothing', async () => {
     const answer = await call({ name: 'no-such' } as never)
     expect(answer.error?.kind).toBe('invalid')
