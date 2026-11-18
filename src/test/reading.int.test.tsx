@@ -154,7 +154,7 @@ describe('computeReading', () => {
       ]),
     )
 
-    const r = await computeReading(FAKE_APP_KEY_HEX, [WATCH], [ALICE])
+    const r = await computeReading(FAKE_APP_KEY_HEX, [WATCH], [ALICE], [], [])
 
     expect(r.channels.map((c) => c.channelID)).toEqual(['watched', 'a1'])
     expect(r.channels[0]).toBe(WATCH)
@@ -166,8 +166,42 @@ describe('computeReading', () => {
     expect(r.unsettled).toEqual([])
   })
 
+  it('reads a followed channel by the key its author advertises, and only that one', async () => {
+    await hold(
+      ALICE,
+      directory([
+        { channelID: 'a1', key: 'K1', name: 'One', showOnProfile: false },
+        { channelID: 'a2', key: 'K2', name: 'Two' },
+      ]),
+    )
+
+    const r = await computeReading(
+      FAKE_APP_KEY_HEX,
+      [],
+      [],
+      [{ didDht: ALICE, channelID: 'a1' }],
+      [],
+    )
+
+    expect(r.channels.map((c) => c.channelID)).toEqual(['a1'])
+    expect(r.channels[0]).toMatchObject({ didDht: ALICE, channelKey: 'K1' })
+    expect(r.unsettled).toEqual([])
+  })
+
+  it('reports the unread author of a followed channel as unsettled', async () => {
+    const r = await computeReading(
+      FAKE_APP_KEY_HEX,
+      [],
+      [],
+      [{ didDht: ALICE, channelID: 'a1' }],
+      [],
+    )
+    expect(r.channels).toEqual([])
+    expect(r.unsettled).toEqual([ALICE])
+  })
+
   it('reports a followed person the crawl has not read as unsettled', async () => {
-    const r = await computeReading(FAKE_APP_KEY_HEX, [], [ALICE])
+    const r = await computeReading(FAKE_APP_KEY_HEX, [], [ALICE], [], [])
     expect(r.channels).toEqual([])
     expect(r.unsettled).toEqual([ALICE])
   })

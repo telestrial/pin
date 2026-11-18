@@ -7,9 +7,18 @@
 // from the same answer the pull loop caches by.
 
 import { reading_channels } from '../../crates/pin-core/pkg/pin_core.js'
-import type { SubscriptionRef } from '../core/types'
+import type { FollowEdge, SubscriptionRef } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { type DirectoryRecord, readDirectory } from './directories'
+
+/** Every author whose record the set needs: people followed, and the authors of channels
+ *  followed. */
+export function followedAuthors(
+  handleFollows: readonly string[],
+  follows: readonly FollowEdge[],
+): string[] {
+  return [...new Set([...handleFollows, ...follows.map((f) => f.didDht)])]
+}
 
 /** What the set came to: the channels, and the followed people it could not answer for. */
 export type Reading = {
@@ -26,16 +35,19 @@ type ReadChannel = {
   followedName?: string
 }
 
-/** The set, computed over the watches given and the crawl's record of each person
- *  followed. A watch comes back as the very object passed in. */
+/** The set, computed over the watches given and the crawl's record of each author
+ *  followed — a person, or the author of a channel. A watch comes back as the very object
+ *  passed in. */
 export async function computeReading(
   appKeyHex: string,
   subscriptions: readonly SubscriptionRef[],
   handleFollows: readonly string[],
+  follows: readonly FollowEdge[],
+  myChannels: readonly { channelID: string }[],
 ): Promise<Reading> {
   const held: Record<string, DirectoryRecord> = {}
   await Promise.all(
-    handleFollows.map(async (did) => {
+    followedAuthors(handleFollows, follows).map(async (did) => {
       const record = await readDirectory(appKeyHex, did)
       if (record) held[did] = record
     }),
@@ -43,7 +55,7 @@ export async function computeReading(
   await ensureWasm()
   const out = JSON.parse(
     reading_channels(
-      JSON.stringify({ subscriptions, handleFollows }),
+      JSON.stringify({ subscriptions, handleFollows, follows, myChannels }),
       JSON.stringify(held),
     ),
   ) as { channels: ReadChannel[]; unsettled: string[] }

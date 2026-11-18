@@ -5,12 +5,12 @@ import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
 import { readChannels, useReadingStore } from '../../stores/reading'
 import { openDocs, subscribeDocChanges } from '../docs'
-import { computeReading } from '../reading'
+import { computeReading, followedAuthors } from '../reading'
 
 // Keeps the read set current, and the feed in step with it.
 //
-// Recomputed when the watches or the people followed change, and when the crawl writes a
-// record for somebody followed — which is how a channel a followed author adds, or takes
+// Recomputed when the watches or what is followed change, and when the crawl writes a
+// record for an author followed — which is how a channel a followed author adds, or takes
 // off their profile, reaches the feed without anybody here doing anything.
 //
 // A channel that joins the set is read into the feed and one that leaves is taken out,
@@ -23,6 +23,8 @@ export function useReading() {
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
   const subscriptions = useAuthStore((s) => s.subscriptions)
   const handleFollows = useAuthStore((s) => s.handleFollows)
+  const follows = useAuthStore((s) => s.follows)
+  const myChannels = useAuthStore((s) => s.myChannels)
 
   useEffect(() => {
     if (!appKeyHex) return
@@ -43,6 +45,8 @@ export function useReading() {
             appKeyHex,
             subscriptions,
             handleFollows,
+            follows,
+            myChannels,
           )
           if (cancelled) return
           // Diffed against what every reader was just given, which before the first
@@ -84,7 +88,7 @@ export function useReading() {
       await ensureWasm()
       if (cancelled) return
       const directories = directory_collection()
-      const followed = new Set(handleFollows)
+      const followed = new Set(followedAuthors(handleFollows, follows))
       unsub = subscribeDocChanges(({ collection, rkey }) => {
         if (collection === directories && followed.has(rkey)) void recompute()
       })
@@ -95,5 +99,5 @@ export function useReading() {
       cancelled = true
       unsub?.()
     }
-  }, [appKeyHex, subscriptions, handleFollows])
+  }, [appKeyHex, subscriptions, handleFollows, follows, myChannels])
 }

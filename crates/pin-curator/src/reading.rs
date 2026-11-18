@@ -1,19 +1,21 @@
 //! Which channels this identity reads.
 //!
-//! Two relations put a channel in front of somebody, and each is one to one with the thing
-//! it names. A WATCH is one channel, by K, however it was obtained — a link, or a follow of
-//! that channel. A FOLLOW OF A PERSON is their profile feed: the channels they advertise and
-//! have not taken off their profile, which is the author deciding what the people following
-//! them receive. Nothing is copied into the subscription list for the second, so a channel
-//! the author adds reaches their followers on the crawl's next reading of them, and
-//! unfollowing leaves nothing behind to sweep.
+//! Three relations put a channel in front of somebody, and each is one to one with the
+//! thing it names. A WATCH is one channel, by the K a link gave. A FOLLOW OF A CHANNEL is one
+//! public channel, by the K its author's directory advertises for it. A FOLLOW OF A PERSON
+//! is their profile feed: the channels they advertise and have not taken off their profile,
+//! which is the author deciding what the people following them receive. Nothing is copied
+//! into the watches for either follow, so what an author changes reaches their followers on
+//! the crawl's next reading of them, an unfollow leaves nothing behind to sweep, and it
+//! never takes away a watch somebody made on its own.
 //!
 //! One function, compiled for both targets and exported to the frontend, because the pull
 //! loop, the channel-doc sync and the feed all have to agree on this set, and a second
 //! spelling of it is how they would come to disagree.
 //!
-//! A followed person this device cannot answer for — never read — is UNSETTLED rather than
-//! empty. They contribute nothing, and a caller that
+//! An author this device cannot answer for — a person followed, or the author of a channel
+//! followed, never read — is UNSETTLED rather than empty. They contribute nothing, and a
+//! caller that
 //! deletes by absence must not act on a set that has them in it: their channels are missing
 //! because nobody has looked, not because they are gone.
 
@@ -55,13 +57,19 @@ impl Reading {
     }
 }
 
-/// Watches first, then each followed person's profile feed, one entry per channel.
+/// Watches first, then followed channels, then each followed person's profile feed, one
+/// entry per channel.
 ///
-/// A channel both watched and shown by a followed author appears once, as the watch: the
-/// watch holds the key this identity was actually given, and a later unfollow should not
-/// take away a channel somebody chose on its own.
+/// A channel both watched and followed appears once, as the watch: the watch holds the key
+/// this identity was actually given, and a later unfollow should not take away a channel
+/// somebody chose on its own.
 ///
-/// `held` is the crawl's record for each followed person, where one is held.
+/// A followed channel its author's record does not list is not read: un-advertising it is
+/// how its author takes it back from the people who found it through them. This
+/// identity's own channels are left to the watch their creation made, since nothing
+/// crawls this identity's own directory.
+///
+/// `held` is the crawl's record for each author followed, where one is held.
 pub(crate) fn reading(
     settings: &SettingsView,
     held: &BTreeMap<String, DirectoryRecord>,
@@ -80,9 +88,38 @@ pub(crate) fn reading(
         }
     }
 
+    let own: HashSet<&str> = settings
+        .my_channels
+        .iter()
+        .map(|c| c.channel_id.as_str())
+        .collect();
+    for (author, channel_id) in followed_channels(settings) {
+        if own.contains(channel_id.as_str()) || seen.contains(&channel_id) {
+            continue;
+        }
+        let Some(record) = held.get(&author) else {
+            if !out.unsettled.contains(&author) {
+                out.unsettled.push(author);
+            }
+            continue;
+        };
+        let Some(c) = record.channels.iter().find(|c| c.channel_id == channel_id) else {
+            continue;
+        };
+        seen.insert(channel_id);
+        out.channels.push(ReadChannel {
+            channel_id: c.channel_id.clone(),
+            channel_key: c.key.clone(),
+            did_dht: Some(author),
+            followed_name: Some(c.name.clone()),
+        });
+    }
+
     for did in &settings.handle_follows {
         let Some(record) = held.get(did) else {
-            out.unsettled.push(did.clone());
+            if !out.unsettled.contains(did) {
+                out.unsettled.push(did.clone());
+            }
             continue;
         };
         for c in &record.channels {
@@ -105,6 +142,32 @@ pub(crate) fn reading(
     out
 }
 
+/// The public channel-follows in settings, as (author, channelID). An edge missing either is
+/// skipped: it names nothing that could be read.
+fn followed_channels(settings: &SettingsView) -> Vec<(String, String)> {
+    settings
+        .follows
+        .iter()
+        .filter_map(|edge| {
+            let author = edge.get("didDht")?.as_str()?;
+            let channel = edge.get("channelID")?.as_str()?;
+            Some((author.to_string(), channel.to_string()))
+        })
+        .collect()
+}
+
+/// Every author whose record the reading set needs: people followed, and the authors of
+/// channels followed.
+fn authors(settings: &SettingsView) -> Vec<String> {
+    let mut out: Vec<String> = settings.handle_follows.clone();
+    for (author, _) in followed_channels(settings) {
+        if !out.contains(&author) {
+            out.push(author);
+        }
+    }
+    out
+}
+
 /// [`reading`] over the crawl's held records, read out of the doc.
 ///
 /// A record that will not read counts as not held, which lands its person in `unsettled`
@@ -116,9 +179,9 @@ pub(crate) async fn read_now(
     settings: &SettingsView,
 ) -> Reading {
     let mut held = BTreeMap::new();
-    for did in &settings.handle_follows {
-        if let Some(r) = crate::discover::read_directory(doc, blobs, author_id, did).await {
-            held.insert(did.clone(), r);
+    for did in authors(settings) {
+        if let Some(r) = crate::discover::read_directory(doc, blobs, author_id, &did).await {
+            held.insert(did, r);
         }
     }
     reading(settings, &held)
@@ -126,8 +189,9 @@ pub(crate) async fn read_now(
 
 /// [`reading`] across a JSON boundary: the frontend's settings shape in, the set out.
 ///
-/// `held_json` is `{did: DirectoryRecord}` for whichever followed people the caller holds a
-/// record for; anyone missing from it is unsettled.
+/// `held_json` is `{did: DirectoryRecord}` for whichever followed authors the caller holds a
+/// record for — people followed, and the authors of channels followed; anyone missing from
+/// it is unsettled.
 pub fn reading_json(settings_json: &str, held_json: &str) -> Result<String, String> {
     let settings: SettingsView =
         serde_json::from_str(settings_json).map_err(|e| format!("settings: {e}"))?;
@@ -192,6 +256,64 @@ mod tests {
         assert_eq!(ids(&r), vec!["a1"]);
         assert_eq!(r.channels[0].channel_key, "mine");
         assert_eq!(r.channels[0].followed_name, None);
+    }
+
+    const BOB: &str = "did:dht:bob";
+
+    #[test]
+    fn a_followed_channel_is_read_by_the_key_its_authors_record_advertises() {
+        let s = settings(&format!(
+            r#"{{"follows":[{{"didDht":"{BOB}","channelID":"b1"}},{{"didDht":"{BOB}","channelID":"b9"}}]}}"#
+        ));
+        let held = BTreeMap::from([(
+            BOB.to_string(),
+            record(
+                r#"[{"channelID":"b1","key":"kb1","name":"One","showOnProfile":false},
+                    {"channelID":"b2","key":"kb2","name":"Two"}]"#,
+            ),
+        )]);
+        let r = reading(&s, &held);
+        // b2 is not followed; b9 is followed and no longer advertised, so its author has
+        // taken it back. Taken off the profile does not stop a follow of the channel itself.
+        assert_eq!(ids(&r), vec!["b1"]);
+        assert_eq!(r.channels[0].channel_key, "kb1");
+        assert_eq!(r.channels[0].did_dht.as_deref(), Some(BOB));
+        assert!(r.settled());
+    }
+
+    #[test]
+    fn a_followed_channel_whose_author_was_never_read_is_unsettled() {
+        let s = settings(&format!(
+            r#"{{"follows":[{{"didDht":"{BOB}","channelID":"b1"}},{{"didDht":"{BOB}","channelID":"b2"}}]}}"#
+        ));
+        let r = reading(&s, &BTreeMap::new());
+        assert!(r.channels.is_empty());
+        assert_eq!(r.unsettled, vec![BOB.to_string()], "once, however many");
+    }
+
+    #[test]
+    fn a_followed_channel_also_watched_is_the_watch() {
+        let s = settings(&format!(
+            r#"{{"subscriptions":[{{"channelID":"b1","channelKey":"mine"}}],"follows":[{{"didDht":"{BOB}","channelID":"b1"}}]}}"#
+        ));
+        let r = reading(&s, &BTreeMap::new());
+        // Read by the watch, so its author's record is not needed and nothing is unsettled.
+        assert_eq!(ids(&r), vec!["b1"]);
+        assert_eq!(r.channels[0].channel_key, "mine");
+        assert!(r.settled());
+    }
+
+    #[test]
+    fn a_follow_of_ones_own_channel_needs_no_record() {
+        // Nothing crawls this identity's own directory, so reading an own channel through it
+        // would leave the set unsettled forever.
+        let me = "did:dht:me";
+        let s = settings(&format!(
+            r#"{{"myChannels":[{{"channelID":"m1"}}],"follows":[{{"didDht":"{me}","channelID":"m1"}}]}}"#
+        ));
+        let r = reading(&s, &BTreeMap::new());
+        assert!(r.channels.is_empty());
+        assert!(r.settled());
     }
 
     #[test]
