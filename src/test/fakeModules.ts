@@ -18,6 +18,8 @@
 // `SiaClient` seam instead, which is where the app's dependency always was.
 
 import {
+  api_plan_over,
+  api_read_over,
   channel_check_followers,
   channel_deleted_pointer,
   channel_id,
@@ -33,6 +35,7 @@ import {
   comment_collection,
   comment_plan,
   comment_withdrawal_plan,
+  curator_read_collections,
   decrypt_for_channel,
   derive_did_dht_seed,
   derive_published_key,
@@ -1025,6 +1028,10 @@ export const fakeDocStore = new Map<string, Uint8Array>()
 type DocChange = { collection: string; rkey: string; kind: string }
 const docWatchers = new Set<(change: DocChange) => void>()
 
+/** The AppKey the fake engine was opened with — the real engines keep theirs, so the
+ *  Curator's API acts as the identity it was opened for, never one a caller names. */
+let fakeEngineAppKey: string | null = null
+
 export function fakeDocsModule() {
   // A write ANNOUNCES itself, as it does in both real engines. The fake used to return
   // an unsubscribe and never call anything, which made every consumer of the change feed
@@ -1035,7 +1042,10 @@ export function fakeDocsModule() {
   }
 
   return {
-    openDocs: async () => 'fake-namespace',
+    openDocs: async (appKeyHex: string) => {
+      fakeEngineAppKey = appKeyHex
+      return 'fake-namespace'
+    },
     putRecord: async (collection: string, rkey: string, value: Uint8Array) => {
       fakeDocStore.set(`${collection}/${rkey}`, value)
       announce(collection, rkey, 'insert-local')
@@ -1068,6 +1078,90 @@ export function fakeDocsModule() {
       return () => docWatchers.delete(onChange)
     },
     startPullLoop: async () => {},
+  }
+}
+
+// ---------------------------------------------------------------------------
+// lib/api replacement
+// ---------------------------------------------------------------------------
+
+// The Curator's API played against the map, through the Curator's own rules: a command is
+// planned by `pin_curator::api::plan_over` and its writes applied here, and a read is
+// answered by `read_over`, over the records the map holds. The fake decides nothing.
+
+/** The settings records the map holds, and whether it is marked restored. */
+async function heldSettings() {
+  await ensureWasm()
+  const collections = new Set(curator_read_collections('{"read":"settings"}'))
+  const entries: { collection: string; rkey: string; value: string }[] = []
+  let restored = false
+  for (const [key, value] of fakeDocStore) {
+    const i = key.indexOf('/')
+    const collection = key.slice(0, i)
+    if (collection === 'restored') restored = true
+    else if (collections.has(collection))
+      entries.push({
+        collection,
+        rkey: key.slice(i + 1),
+        value: new TextDecoder().decode(value),
+      })
+  }
+  return { entries: JSON.stringify(entries), restored }
+}
+
+function fakeAppKey(): string {
+  if (!fakeEngineAppKey)
+    throw new Error('pin-core not initialized (call open first)')
+  return fakeEngineAppKey
+}
+
+export function fakeApiModule() {
+  const docs = fakeDocsModule()
+  return {
+    call: async (command: unknown, id: string = crypto.randomUUID()) => {
+      const held = await heldSettings()
+      const planned = JSON.parse(
+        api_plan_over(
+          fakeAppKey(),
+          JSON.stringify({ id, command }),
+          held.entries,
+          held.restored,
+          new Date().toISOString(),
+        ),
+      ) as {
+        answer: { ok?: unknown; error?: unknown }
+        writes: (
+          | { op: 'put'; collection: string; rkey: string; value: string }
+          | { op: 'delete'; collection: string; rkey: string }
+        )[]
+      }
+      for (const w of planned.writes) {
+        if (w.op === 'put')
+          await docs.putRecord(
+            w.collection,
+            w.rkey,
+            new TextEncoder().encode(w.value),
+          )
+        else await docs.deleteRecord(w.collection, w.rkey)
+      }
+      const { ok, error } = planned.answer
+      return error ? { error } : { ok }
+    },
+    read: async (request: unknown) => {
+      const held = await heldSettings()
+      return JSON.parse(
+        api_read_over(
+          fakeAppKey(),
+          JSON.stringify(request),
+          held.entries,
+          held.restored,
+        ),
+      )
+    },
+    readCollections: async (request: unknown) => {
+      await ensureWasm()
+      return curator_read_collections(JSON.stringify(request))
+    },
   }
 }
 

@@ -7,6 +7,8 @@ export const access_request: (a: number, b: number, c: number, d: number, e: num
 export const activity_collections: () => [number, number];
 export const activity_mark_shown: (a: number, b: number) => any;
 export const activity_page: (a: number, b: number, c: number, d: number) => any;
+export const api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+export const api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const ask_after_own_act: () => [number, number];
 export const channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -44,6 +46,9 @@ export const comment_withdrawal_plan: (a: number, b: number, c: number, d: numbe
 export const configure_relays: (a: number, b: number, c: number, d: number) => [number, number];
 export const content_hash: (a: number, b: number) => [number, number];
 export const content_key_collection: () => [number, number];
+export const curator_call: (a: number, b: number) => any;
+export const curator_read: (a: number, b: number) => any;
+export const curator_read_collections: (a: number, b: number) => [number, number, number, number];
 export const decrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const decrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const delete_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;

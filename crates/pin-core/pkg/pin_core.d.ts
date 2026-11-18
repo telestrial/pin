@@ -74,6 +74,17 @@ export function activity_mark_shown(items_json: string): Promise<number>;
 export function activity_page(app_key_hex: string, offset: number, limit: number): Promise<string>;
 
 /**
+ * A command planned over records handed in — `pin_curator::api::plan_over`, for the
+ * integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`.
+ */
+export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, now: string): string;
+
+/**
+ * A read answered over records handed in — `pin_curator::api::read_over`.
+ */
+export function api_read_over(app_key_hex: string, request: string, entries_json: string, restored: boolean): string;
+
+/**
  * Ask the deliver, identity and engagement loops to run now — after an own act's record was
  * deleted some way other than through its command, as the web's withdrawal ledger retries
  * one.
@@ -327,6 +338,22 @@ export function content_hash(bytes: Uint8Array): string;
  * epoch. A write here is a members-only channel becoming readable.
  */
 export function content_key_collection(): string;
+
+/**
+ * Run a command from the Curator's API (`pin_curator::api`). The answer is the API's JSON,
+ * errors included; this rejects only when there is no engine to ask.
+ */
+export function curator_call(request: string): Promise<string>;
+
+/**
+ * Answer a read from the Curator's API.
+ */
+export function curator_read(request: string): Promise<string>;
+
+/**
+ * The collections a read depends on, so the client can read again when one changes.
+ */
+export function curator_read_collections(request: string): string[];
 
 /**
  * Open a base64 blob sealed under a channel key. The plaintext is UTF-8 (a manifest's
@@ -1279,6 +1306,8 @@ export interface InitOutput {
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;
+    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -1316,6 +1345,9 @@ export interface InitOutput {
     readonly configure_relays: (a: number, b: number, c: number, d: number) => [number, number];
     readonly content_hash: (a: number, b: number) => [number, number];
     readonly content_key_collection: () => [number, number];
+    readonly curator_call: (a: number, b: number) => any;
+    readonly curator_read: (a: number, b: number) => any;
+    readonly curator_read_collections: (a: number, b: number) => [number, number, number, number];
     readonly decrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly decrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly delete_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;

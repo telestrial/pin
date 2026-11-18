@@ -757,6 +757,50 @@ fn gesture_ctx(
     })
 }
 
+/// The running engine's context, acting as the identity it was opened with.
+fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
+    let engine = current_engine(state)?;
+    Ok(pin_curator::GestureContext {
+        doc: engine.doc.clone(),
+        blobs: (*engine.blobs).clone(),
+        author_id: engine.author_id,
+        app_key: engine.app_key,
+        asks: engine.asks.clone(),
+    })
+}
+
+/// Run a command from the Curator's API (`pin_curator::api`). The answer is the API's JSON,
+/// errors included; this fails only when there is no Curator to ask.
+#[tauri::command]
+pub async fn curator_call(
+    state: tauri::State<'_, CuratorState>,
+    request: String,
+) -> Result<String, String> {
+    let ctx = engine_ctx(&state)?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok(pin_curator::api::call(&ctx, &request, &now).await)
+}
+
+/// Answer a read from the Curator's API.
+#[tauri::command]
+pub async fn curator_read(
+    state: tauri::State<'_, CuratorState>,
+    request: String,
+) -> Result<String, String> {
+    let ctx = engine_ctx(&state)?;
+    Ok(pin_curator::api::read(&ctx, &request).await)
+}
+
+/// The collections a read depends on, so the client can read again when one changes.
+#[tauri::command]
+pub fn curator_read_collections(request: String) -> Result<Vec<String>, String> {
+    let read: pin_curator::api::Read = serde_json::from_str(&request).map_err(|e| e.to_string())?;
+    Ok(pin_curator::api::read_collections(&read)
+        .into_iter()
+        .map(String::from)
+        .collect())
+}
+
 /// Make a gesture — like, pin, repost — on the item the frontend names, and ask delivery
 /// and the directory to run now. Answers whether a record was written.
 #[tauri::command]

@@ -49,6 +49,9 @@ struct Engine {
     /// How a gesture asks the identity and deliver loops to run now; the loops started on
     /// this engine wait on the same.
     asks: pin_curator::Asks,
+    /// The AppKey this engine was opened with. The Curator acts AS this identity, so it
+    /// holds the credential rather than being handed it by each client call.
+    app_key: [u8; 32],
     /// Channel docs, keyed by namespace id — one replica per channel this instance
     /// serves (as author) or follows (as subscriber). Separate docs rather than
     /// entries in `doc` because iroh-docs' read capability is whole-namespace: a
@@ -261,6 +264,7 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         discover_running: Cell::new(false),
         deliver_running: Cell::new(false),
         asks: pin_curator::Asks::default(),
+        app_key,
         _gossip: gossip,
         docs,
         _router: router,
@@ -371,6 +375,81 @@ pub async fn withdraw_comment_command(
             log::warn!("curator comment: withdraw: {e}");
             je(e)
         })
+}
+
+/// The open engine's context, acting as the identity it was opened with.
+fn engine_ctx() -> Result<pin_curator::GestureContext, JsValue> {
+    let eng = engine()?;
+    Ok(pin_curator::GestureContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key: eng.app_key,
+        asks: eng.asks.clone(),
+    })
+}
+
+fn now_iso() -> String {
+    js_sys::Date::new_0().to_iso_string().into()
+}
+
+/// Run a command from the Curator's API (`pin_curator::api`). The answer is the API's JSON,
+/// errors included; this rejects only when there is no engine to ask.
+#[wasm_bindgen]
+pub async fn curator_call(request: String) -> Result<String, JsValue> {
+    let ctx = engine_ctx()?;
+    Ok(pin_curator::api::call(&ctx, &request, &now_iso()).await)
+}
+
+/// Answer a read from the Curator's API.
+#[wasm_bindgen]
+pub async fn curator_read(request: String) -> Result<String, JsValue> {
+    let ctx = engine_ctx()?;
+    Ok(pin_curator::api::read(&ctx, &request).await)
+}
+
+/// The collections a read depends on, so the client can read again when one changes.
+#[wasm_bindgen]
+pub fn curator_read_collections(request: String) -> Result<Vec<String>, JsValue> {
+    let read: pin_curator::api::Read = serde_json::from_str(&request).map_err(je)?;
+    Ok(pin_curator::api::read_collections(&read)
+        .into_iter()
+        .map(String::from)
+        .collect())
+}
+
+/// A command planned over records handed in — `pin_curator::api::plan_over`, for the
+/// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`.
+#[wasm_bindgen]
+pub fn api_plan_over(
+    app_key_hex: String,
+    request: String,
+    entries_json: String,
+    restored: bool,
+    now: String,
+) -> Result<String, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let entries = serde_json::from_str(&entries_json).map_err(je)?;
+    Ok(pin_curator::api::plan_over(
+        &app_key, &request, entries, restored, &now,
+    ))
+}
+
+/// A read answered over records handed in — `pin_curator::api::read_over`.
+#[wasm_bindgen]
+pub fn api_read_over(
+    app_key_hex: String,
+    request: String,
+    entries_json: String,
+    restored: bool,
+) -> Result<String, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let entries = serde_json::from_str(&entries_json).map_err(je)?;
+    Ok(pin_curator::api::read_over(
+        &app_key, &request, entries, restored,
+    ))
 }
 
 /// Write this identity's settings, sealed under its settings key, and ask the directory and

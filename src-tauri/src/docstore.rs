@@ -76,6 +76,9 @@ pub struct DocEngine {
     /// How a gesture command asks the identity and deliver loops to run now; the loops
     /// started on this engine wait on the same.
     pub asks: pin_curator::Asks,
+    /// The AppKey this engine was opened with. The Curator acts AS this identity, so it
+    /// holds the credential rather than being handed it by each client call.
+    pub app_key: [u8; 32],
     /// True if the marker was already present on load — i.e. the doc persisted from
     /// a prior run. False on first-ever creation. This is the persistence proof.
     pub reopened: bool,
@@ -191,6 +194,7 @@ pub async fn open_or_create(
         namespace_id,
         node_id: endpoint.id().to_string(),
         asks: pin_curator::Asks::default(),
+        app_key,
         reopened,
         channels: Mutex::new(HashMap::new()),
         changes_subscribed: AtomicBool::new(false),

@@ -73,6 +73,8 @@ if (import.meta.env.DEV || inTauri()) {
         author: string,
       ) => Promise<string>
       freshDid: () => Promise<string>
+      apiCall: (commandJson: string) => Promise<string>
+      apiRead: (requestJson: string) => Promise<string>
       moderation: (hex: string) => Promise<string>
       moderate: (
         hex: string,
@@ -973,6 +975,14 @@ if (import.meta.env.DEV || inTauri()) {
         return `did:dht:${publicKey}`
       },
       // Mutes and blocks, through the seam the app uses.
+      apiCall: async (commandJson) =>
+        JSON.stringify(
+          await (await import('./lib/api')).call(JSON.parse(commandJson)),
+        ),
+      apiRead: async (requestJson) =>
+        JSON.stringify(
+          await (await import('./lib/api')).read(JSON.parse(requestJson)),
+        ),
       moderation: async (hex) =>
         JSON.stringify(
           await (await import('./lib/moderation')).readModeration(hex),

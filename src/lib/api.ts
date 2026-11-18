@@ -1,0 +1,115 @@
+// The Curator's API, from the client side.
+//
+// The Curator is the server and this app one of its clients. What the server accepts is
+// defined once, in Rust (`pin_curator::api`); this module carries requests to it and
+// answers back — over IPC to the native Curator on desktop, into the tab's own engine on
+// the web — without knowing what any command does. The types below MIRROR the Rust ones
+// field for field; a name is as load-bearing as its value.
+//
+// A command is what the person did: a verb, the ids of what it is about, and bytes only
+// when the person supplied them. A read returns an assembled shape. Every answer is a value:
+// an error comes back with a kind to act on, and only a transport that could not deliver
+// the request rejects.
+
+import {
+  curator_call,
+  curator_read,
+  curator_read_collections,
+} from '../../crates/pin-core/pkg/pin_core.js'
+import { ensureWasm } from '../core/wasm'
+import { inTauri } from './openExternal'
+
+/** What the person did. Mirrors `pin_curator::api::Command`. */
+export type Command = { name: 'mark-restored' }
+
+/** What the client wants to know. Mirrors `pin_curator::api::Read`. */
+export type Read = { read: 'settings' }
+
+/** Mirrors `pin_curator::api::ErrorKind`. */
+export type ErrorKind = 'invalid' | 'not-loaded' | 'failed'
+
+export type ApiError = { kind: ErrorKind; message: string }
+
+/** An answer: what the request produced, or why not. */
+export type Answer<T> =
+  | { ok: T; error?: undefined }
+  | { ok?: undefined; error: ApiError }
+
+/** This identity's settings, assembled. Mirrors `pin_curator::settings::Settings`. */
+export type Settings = {
+  ownChannels: {
+    channelID: string
+    channelKey: string
+    name: string
+    createdAt: string
+    visibility: string
+    showOnProfile: boolean
+  }[]
+  watches: {
+    channelID: string
+    channelKey: string
+    author: string
+    at: string
+  }[]
+  followedChannels: { channelID: string; author: string; at: string }[]
+  followedPeople: { did: string; at: string }[]
+  profile: {
+    username?: string
+    displayName?: string
+    bio?: string
+    avatarURL?: string
+    coverURL?: string
+    updatedAt: string
+  } | null
+  preferences: { theme?: string }
+  dismissedInvitations: string[]
+}
+
+/** What each read answers with. */
+type ReadAnswers = { settings: Settings }
+
+async function transport(
+  command: 'curator_call' | 'curator_read' | 'curator_read_collections',
+  request: string,
+): Promise<string | string[]> {
+  if (inTauri()) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return invoke(command, { request })
+  }
+  await ensureWasm()
+  if (command === 'curator_call') return curator_call(request)
+  if (command === 'curator_read') return curator_read(request)
+  return curator_read_collections(request)
+}
+
+/** Run a command. The id is minted here, so a resend of one request is one act. */
+export async function call(
+  command: Command,
+  id: string = crypto.randomUUID(),
+): Promise<Answer<unknown>> {
+  const raw = (await transport(
+    'curator_call',
+    JSON.stringify({ id, command }),
+  )) as string
+  const { ok, error } = JSON.parse(raw) as { ok?: unknown; error?: ApiError }
+  return error ? { error } : { ok }
+}
+
+/** Answer a read. */
+export async function read<R extends Read>(
+  request: R,
+): Promise<Answer<ReadAnswers[R['read']]>> {
+  const raw = (await transport(
+    'curator_read',
+    JSON.stringify(request),
+  )) as string
+  return JSON.parse(raw) as Answer<ReadAnswers[R['read']]>
+}
+
+/** The collections a read depends on: read again when one of them changes. */
+export async function readCollections(request: Read): Promise<string[]> {
+  return (await transport(
+    'curator_read_collections',
+    JSON.stringify(request),
+  )) as string[]
+}
