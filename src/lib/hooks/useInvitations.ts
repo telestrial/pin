@@ -3,9 +3,10 @@
 // The Curator writes a membership when an invitation addressed to this identity opens —
 // from a knock or from a directory the crawl read — and climbs to the channel's key on its
 // next pull. What makes one PENDING is decided here, from local state: not a channel
-// already watched, not one this identity owns, not one turned down. Accepting is a watch
-// and dismissing is a settings entry, so both leave the membership standing, which is the
-// Curator's record and not the screen's to delete.
+// already watched, not one this identity owns, not this seating turned down. Accepting is a
+// watch and dismissing is a settings entry, so both leave the membership standing, which is
+// the Curator's record and not the screen's to delete. Removed and invited back is a new
+// seating, so a dismissal of the old one does not hide it.
 
 import { useEffect, useState } from 'react'
 import { membership_collection } from '../../../crates/pin-core/pkg/pin_core.js'
@@ -53,7 +54,11 @@ export function useInvitations(): Invitation[] {
   const answered = new Set([
     ...subscriptions.map((s) => s.channelID),
     ...myChannels.map((c) => c.channelID),
-    ...dismissed,
   ])
-  return held.filter((i) => !answered.has(i.channelID))
+  const turnedDown = new Set(dismissed.map((d) => `${d.channelID}:${d.seatID}`))
+  return held.filter(
+    (i) =>
+      !answered.has(i.channelID) &&
+      !turnedDown.has(`${i.channelID}:${i.membership.seatId}`),
+  )
 }

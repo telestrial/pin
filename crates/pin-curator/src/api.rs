@@ -87,6 +87,12 @@ pub enum Command {
     DismissInvitation {
         #[serde(rename = "channelID")]
         channel_id: String,
+        /// The seating the invitation was for, as the screen showed it. Removed and invited
+        /// back is a new seating, which is offered again; naming the one seen rather than
+        /// looking up the current one keeps a seating that arrived meanwhile from being
+        /// dismissed unseen.
+        #[serde(rename = "seatID")]
+        seat_id: String,
     },
 
     // INTERIM, until creating, editing and deleting a channel and setting profile images
@@ -301,7 +307,8 @@ pub fn plan(
     now: &str,
 ) -> Result<Planned, ApiError> {
     use crate::settings::{
-        AtRecord, FollowChannelRecord, PreferencesRecord, ProfileRecord, WatchRecord,
+        AtRecord, DismissedRecord, FollowChannelRecord, PreferencesRecord, ProfileRecord,
+        WatchRecord,
     };
     use pin_derive::{
         DISMISSED_INVITATION_COLLECTION as DISMISSED, FOLLOW_CHANNEL_COLLECTION as FOLLOW_CHANNEL,
@@ -620,12 +627,23 @@ pub fn plan(
             ))
         }
 
-        Command::DismissInvitation { channel_id } => {
-            if held.dismissed_invitations.contains(channel_id) {
+        Command::DismissInvitation {
+            channel_id,
+            seat_id,
+        } => {
+            if held
+                .dismissed_invitations
+                .iter()
+                .any(|d| &d.channel_id == channel_id && &d.record.seat_id == seat_id)
+            {
                 return Ok(unchanged());
             }
+            let record = DismissedRecord {
+                seat_id: seat_id.clone(),
+                at: now.into(),
+            };
             Ok(changed(
-                vec![put_sealed(app_key, DISMISSED, channel_id, &at())?],
+                vec![put_sealed(app_key, DISMISSED, channel_id, &record)?],
                 Vec::new(),
             ))
         }
@@ -1194,7 +1212,7 @@ mod tests {
             before
         );
 
-        s.send(r#"{"verb":"dismiss-invitation","channelID":"cccccccccccccccc"}"#)
+        s.send(r#"{"verb":"dismiss-invitation","channelID":"cccccccccccccccc","seatID":"seat-1"}"#)
             .await;
         let before = s
             .held(
@@ -1203,7 +1221,7 @@ mod tests {
             )
             .await;
         s.send_at(
-            r#"{"verb":"dismiss-invitation","channelID":"cccccccccccccccc"}"#,
+            r#"{"verb":"dismiss-invitation","channelID":"cccccccccccccccc","seatID":"seat-1"}"#,
             LATER,
         )
         .await;
@@ -1217,7 +1235,18 @@ mod tests {
         );
         assert_eq!(
             s.settings().await["dismissedInvitations"],
-            serde_json::json!(["cccccccccccccccc"])
+            serde_json::json!([{"channelID": "cccccccccccccccc", "seatID": "seat-1", "at": NOW}])
+        );
+
+        // Removed and invited back is a new seating: dismissing it replaces the record.
+        s.send_at(
+            r#"{"verb":"dismiss-invitation","channelID":"cccccccccccccccc","seatID":"seat-2"}"#,
+            LATER,
+        )
+        .await;
+        assert_eq!(
+            s.settings().await["dismissedInvitations"],
+            serde_json::json!([{"channelID": "cccccccccccccccc", "seatID": "seat-2", "at": LATER}])
         );
     }
 

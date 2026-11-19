@@ -54,9 +54,10 @@ type AuthState = {
   follows: FollowEdge[]
   handleFollows: string[]
   profile: ProfileRecord | null
-  // Invitations to members-only channels turned down, by channelID. The membership is the
-  // Curator's record and stays; this is only whether the sidebar still offers it.
-  dismissedInvitations: string[]
+  // Invitations to members-only channels turned down: the channel, and the seating it was
+  // for. The membership is the Curator's record and stays; this is only whether the sidebar
+  // still offers it, and an invitation back is a new seating, offered again.
+  dismissedInvitations: { channelID: string; seatID: string }[]
   // This identity's own did:dht, derived from the Sia AppKey (HKDF, same as the
   // Curator / identity-doc). The self-sovereign "who am I" — used for isSelf and
   // profile navigation. Persisted for instant availability on boot; re-derived
@@ -126,7 +127,10 @@ function fromSettings(s: Settings) {
     profile: s.profile
       ? ({ $type: PROFILE_LEXICON, ...s.profile } satisfies ProfileRecord)
       : null,
-    dismissedInvitations: s.dismissedInvitations,
+    dismissedInvitations: s.dismissedInvitations.map((d) => ({
+      channelID: d.channelID,
+      seatID: d.seatID,
+    })),
     theme: (s.preferences.theme as ThemeMode | undefined) ?? 'rounded',
   }
 }

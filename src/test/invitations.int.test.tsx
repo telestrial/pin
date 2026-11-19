@@ -75,17 +75,18 @@ beforeAll(async () => {
 const encode = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value))
 
+function membership(seatId: string) {
+  return encode({
+    channelKey: KEY,
+    author: ALICE,
+    authorEncKey: 'ZW5j',
+    leaf: 3,
+    seatId,
+  })
+}
+
 function invited(channelID = CHANNEL) {
-  docStore.set(
-    `${membership_collection()}/${channelID}`,
-    encode({
-      channelKey: KEY,
-      author: ALICE,
-      authorEncKey: 'ZW5j',
-      leaf: 3,
-      seatId: 'seat-1',
-    }),
-  )
+  docStore.set(`${membership_collection()}/${channelID}`, membership('seat-1'))
 }
 
 function holdAlice() {
@@ -222,12 +223,39 @@ describe('integration: invitations in the sidebar', () => {
     )
 
     await waitFor(() =>
-      expect(useAuthStore.getState().dismissedInvitations).toEqual([channel]),
+      expect(useAuthStore.getState().dismissedInvitations).toEqual([
+        { channelID: channel, seatID: 'seat-1' },
+      ]),
     )
     expect(
       screen.queryByRole('list', { name: 'Invitations to channels' }),
     ).toBeNull()
     expect(docStore.has(`${membership_collection()}/${channel}`)).toBe(true)
+  })
+
+  it('offers an invitation back after one dismissed for the same channel', async () => {
+    const channel = 'secretchannel004'
+    invited(channel)
+    sidebar()
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: 'Dismiss the invitation to A secret channel',
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('list', { name: 'Invitations to channels' }),
+      ).toBeNull(),
+    )
+
+    // Removed and invited again: the Curator replaces the membership with the new seating.
+    await putRecord(membership_collection(), channel, membership('seat-2'))
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Dismiss the invitation to A secret channel',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('does not offer a channel already watched', async () => {

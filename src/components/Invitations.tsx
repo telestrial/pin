@@ -87,10 +87,13 @@ function InvitationRow({ invitation }: { invitation: Invitation }) {
   const { channelID, membership } = invitation
   const manifest = useInvitedChannel(invitation)
   const authorName = useIdentityName(membership.author)
-  const dismiss = (channelID: string) =>
-    void command({ verb: 'dismiss-invitation', channelID }).catch((e) =>
-      console.warn('could not dismiss the invitation:', e),
-    )
+  // The seating shown is the one dismissed, so one that arrives later is still offered.
+  const dismiss = () =>
+    void command({
+      verb: 'dismiss-invitation',
+      channelID,
+      seatID: membership.seatId,
+    }).catch((e) => console.warn('could not dismiss the invitation:', e))
   const addToast = useToastStore((s) => s.addToast)
   const [accepting, setAccepting] = useState(false)
   const name = manifest?.name ?? 'A secret channel'
@@ -141,7 +144,7 @@ function InvitationRow({ invitation }: { invitation: Invitation }) {
       </button>
       <button
         type="button"
-        onClick={() => dismiss(channelID)}
+        onClick={dismiss}
         title="Dismiss"
         aria-label={`Dismiss the invitation to ${name}`}
         className="p-1 text-neutral-400 hover:text-neutral-900 transition-colors cursor-pointer"

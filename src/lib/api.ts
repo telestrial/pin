@@ -36,7 +36,7 @@ export type Command =
     }
   | { verb: 'set-theme'; theme: string }
   | { verb: 'set-show-on-profile'; channelID: string; on: boolean }
-  | { verb: 'dismiss-invitation'; channelID: string }
+  | { verb: 'dismiss-invitation'; channelID: string; seatID: string }
   // INTERIM, until creating, editing and deleting a channel and setting profile images are
   // whole Curator commands: the frontend still does those flows and reports what it made.
   | {
@@ -96,7 +96,8 @@ export type Settings = {
     updatedAt: string
   } | null
   preferences: { theme?: string }
-  dismissedInvitations: string[]
+  /** Each keyed by its channel, naming the seating it turned down. */
+  dismissedInvitations: { channelID: string; seatID: string; at: string }[]
 }
 
 /** What each read answers with. */

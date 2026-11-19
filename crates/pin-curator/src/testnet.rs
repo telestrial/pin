@@ -428,11 +428,11 @@ impl Identity {
             )
             .await;
         }
-        for ch in list("dismissedInvitations") {
+        for d in list("dismissedInvitations") {
             put(
                 DISMISSED_INVITATION_COLLECTION,
-                ch.as_str().unwrap().to_string(),
-                serde_json::json!({ "at": at }),
+                d["channelID"].as_str().unwrap().to_string(),
+                serde_json::json!({ "seatID": d["seatID"], "at": at }),
             )
             .await;
         }

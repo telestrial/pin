@@ -59,9 +59,19 @@ pub struct FollowChannelRecord {
     pub at: String,
 }
 
-/// When something was done: the whole value of a person-follow and a dismissed invitation.
+/// When something was done: the whole value of a person-follow.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct AtRecord {
+    pub at: String,
+}
+
+/// An invitation turned down, keyed by its channel: which seating it was for, and when.
+/// A member removed and invited back holds a new seating, and that invitation is offered
+/// again — so a dismissal names the one it answered, not the channel alone.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct DismissedRecord {
+    #[serde(rename = "seatID")]
+    pub seat_id: String,
     pub at: String,
 }
 
@@ -137,7 +147,16 @@ pub struct Settings {
     pub followed_people: Vec<FollowedPerson>,
     pub profile: Option<ProfileRecord>,
     pub preferences: PreferencesRecord,
-    pub dismissed_invitations: Vec<String>,
+    pub dismissed_invitations: Vec<DismissedInvitation>,
+}
+
+/// A dismissed invitation in the assembled settings.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct DismissedInvitation {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(flatten)]
+    pub record: DismissedRecord,
 }
 
 /// Open one sealed settings record.
@@ -315,10 +334,10 @@ pub fn assemble(app_key: &[u8; 32], entries: Vec<Entry>) -> Result<Settings, Str
                 })
             }
             pin_derive::DISMISSED_INVITATION_COLLECTION => {
-                // Opened, so an unreadable one fails like any other; only its presence is
-                // read, since the value says when and nothing asks.
-                let _: AtRecord = open(app_key, c, &rkey, &value)?;
-                settings.dismissed_invitations.push(rkey)
+                settings.dismissed_invitations.push(DismissedInvitation {
+                    record: open(app_key, c, &rkey, &value)?,
+                    channel_id: rkey,
+                })
             }
             pin_derive::PROFILE_COLLECTION => {
                 settings.profile = Some(open(app_key, c, &rkey, &value)?)
@@ -339,7 +358,9 @@ pub fn assemble(app_key: &[u8; 32], entries: Vec<Entry>) -> Result<Settings, Str
         .followed_channels
         .sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
     settings.followed_people.sort_by(|a, b| a.did.cmp(&b.did));
-    settings.dismissed_invitations.sort();
+    settings
+        .dismissed_invitations
+        .sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
     Ok(settings)
 }
 
@@ -433,7 +454,7 @@ mod tests {
         put_at(
             pin_derive::DISMISSED_INVITATION_COLLECTION,
             CHAN_B,
-            serde_json::json!({"at": AT}),
+            serde_json::json!({"seatID": "seat-1", "at": AT}),
         )
         .await;
         put_at(
@@ -490,7 +511,8 @@ mod tests {
         assert_eq!(got.followed_channels[0].channel_id, CHAN_B);
         assert_eq!(got.followed_channels[0].record.author, PERSON);
         assert_eq!(got.followed_people[0].did, PERSON);
-        assert_eq!(got.dismissed_invitations, vec![CHAN_B.to_string()]);
+        assert_eq!(got.dismissed_invitations[0].channel_id, CHAN_B);
+        assert_eq!(got.dismissed_invitations[0].record.seat_id, "seat-1");
         let profile = got.profile.as_ref().expect("profile");
         assert_eq!(profile.username.as_deref(), Some("me"));
         assert_eq!(profile.avatar_url.as_deref(), Some("sia://a"));
@@ -566,7 +588,7 @@ mod tests {
             entries.push(entry(
                 pin_derive::DISMISSED_INVITATION_COLLECTION,
                 r,
-                at.clone(),
+                serde_json::json!({"seatID": "s", "at": AT}),
             ));
         }
         for d in ["did:dht:z", "did:dht:a"] {
@@ -588,7 +610,14 @@ mod tests {
                 .collect()),
             ab
         );
-        assert_eq!(got.dismissed_invitations, ab);
+        assert_eq!(
+            ids(got
+                .dismissed_invitations
+                .iter()
+                .map(|d| &d.channel_id)
+                .collect()),
+            ab
+        );
         assert_eq!(
             ids(got.followed_people.iter().map(|p| &p.did).collect()),
             vec!["did:dht:a".to_string(), "did:dht:z".to_string()]
@@ -639,7 +668,13 @@ mod tests {
             preferences: PreferencesRecord {
                 theme: Some("rounded".into()),
             },
-            dismissed_invitations: vec![CHAN_A.into()],
+            dismissed_invitations: vec![DismissedInvitation {
+                channel_id: CHAN_A.into(),
+                record: DismissedRecord {
+                    seat_id: "s".into(),
+                    at: AT.into(),
+                },
+            }],
         };
         let json = serde_json::to_value(&settings).expect("serialize");
         let keys = |v: &serde_json::Value| -> Vec<String> {
@@ -679,6 +714,10 @@ mod tests {
             ["at", "author", "channelID"]
         );
         assert_eq!(keys(&json["followedPeople"][0]), ["at", "did"]);
+        assert_eq!(
+            keys(&json["dismissedInvitations"][0]),
+            ["at", "channelID", "seatID"]
+        );
         assert_eq!(
             keys(&json["profile"]),
             [
