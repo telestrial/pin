@@ -1,8 +1,10 @@
-// What you follow and watch, as the sidebar lists it.
+// What you follow and watch, as the sidebar lists it and as a channel page keeps showing it.
 //
-// A follow and a watch are separate settings entries, so the list holds both.
+// A follow and a watch are separate settings entries, and a channel page opened from the
+// sidebar is told only the channel's id — its key comes from whatever relation you hold.
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   afterEach,
   beforeAll,
@@ -32,11 +34,15 @@ vi.mock('../lib/visit', async () =>
   (await import('./fakeModules')).fakeVisitModule(),
 )
 
+import { directory_collection } from '../../crates/pin-core/pkg/pin_core.js'
+import { ChannelView } from '../components/channel/ChannelView'
 import { Sidebar } from '../components/Sidebar'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { command } from '../lib/api'
 import { makeLocatorReader } from '../lib/channelLocator'
+import { putRecord } from '../lib/docs'
+import { useReading } from '../lib/hooks/useReading'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import {
@@ -77,6 +83,24 @@ function publish() {
       comments: true,
       items: [],
     } as unknown as ChannelManifest),
+  )
+}
+
+/** As the sidebar opens a channel: its id, no key, no author — with the read set kept
+ *  current, which is what takes a channel out of the feed once nothing reads it. */
+function Page() {
+  useReading()
+  return (
+    <ChannelView
+      authorHandle=""
+      channelID={CHANNEL}
+      onItemClick={() => {}}
+      onChannelClick={() => {}}
+      onHandleClick={() => {}}
+      onBack={() => {}}
+      sidebar={null}
+      rightSidebar={null}
+    />
   )
 }
 
@@ -141,5 +165,60 @@ describe('integration: what you follow and watch', () => {
       name: 'Channels you follow or watch',
     })
     expect(list.textContent).toContain('Their channel')
+  })
+
+  it('keeps showing a channel opened from the sidebar once it is unwatched', async () => {
+    await command({ verb: 'watch', author: THEM, channelKey: KEY })
+    await waitFor(() =>
+      expect(useAuthStore.getState().subscriptions).toHaveLength(1),
+    )
+    render(<Page />)
+    await screen.findByRole('heading', { name: 'Their channel' })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Watching' }),
+    )
+    await waitFor(() =>
+      expect(useAuthStore.getState().subscriptions).toEqual([]),
+    )
+    await waitFor(() =>
+      expect(useFeedStore.getState().manifests[CHANNEL]).toBeUndefined(),
+    )
+
+    // Still the channel, read as one you are only looking at.
+    await screen.findByRole('heading', { name: 'Their channel' })
+    expect(screen.getByRole('button', { name: /Watch/ })).toBeTruthy()
+  })
+
+  it('keeps showing a channel opened from the sidebar once it is unfollowed', async () => {
+    // A followed channel is read with the key its author's directory lists, as the crawl
+    // recorded it.
+    await putRecord(
+      directory_collection(),
+      THEM,
+      new TextEncoder().encode(
+        JSON.stringify({
+          profile: null,
+          channels: [{ channelID: CHANNEL, key: KEY, name: 'Their channel' }],
+          reach: [],
+          follows: [],
+          handleFollows: [],
+        }),
+      ),
+    )
+    await command({ verb: 'follow-channel', author: THEM, channelID: CHANNEL })
+    await waitFor(() => expect(useAuthStore.getState().follows).toHaveLength(1))
+    render(<Page />)
+    await screen.findByRole('heading', { name: 'Their channel' })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Following' }),
+    )
+    await waitFor(() => expect(useAuthStore.getState().follows).toEqual([]))
+    await waitFor(() =>
+      expect(useFeedStore.getState().manifests[CHANNEL]).toBeUndefined(),
+    )
+
+    await screen.findByRole('heading', { name: 'Their channel' })
   })
 })

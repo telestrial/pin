@@ -266,11 +266,27 @@ export function ChannelView({
   // A watch can be one this identity cannot read yet — a private channel it asked to join
   // — so a watched channel with nothing held is read with the key too, to learn whether it
   // is locked.
-  const author = authorDid ?? sub?.didDht ?? ''
+  // The key and author of the relation this page last held, for as long as it shows this
+  // channel. A page opened from the sidebar is told only the channel's id, so unwatching or
+  // unfollowing from it would otherwise leave no key to read with — and the page would go
+  // blank where it should carry on as one you are only looking at.
+  const lastHeld = useRef<{ channelID: string; key: string; author: string }>(
+    undefined,
+  )
+  if (sub) {
+    lastHeld.current = {
+      channelID,
+      key: sub.channelKey,
+      author: sub.didDht ?? '',
+    }
+  }
+  const kept =
+    lastHeld.current?.channelID === channelID ? lastHeld.current : undefined
+  const author = authorDid ?? sub?.didDht ?? kept?.author ?? ''
   const browses = !held && !isOwned && (browsing || watching)
   const browsed = useBrowsedChannel(
     channelID,
-    channelKey ?? sub?.channelKey,
+    channelKey ?? sub?.channelKey ?? kept?.key,
     author,
     browses,
   )
@@ -282,7 +298,7 @@ export function ChannelView({
   const following = followEdge !== undefined
   // K, from whichever side has it: the subscription when you watch it, the navigation
   // when you are only looking. Without one there is nothing to start a watch from.
-  const watchKey = sub?.channelKey ?? channelKey
+  const watchKey = sub?.channelKey ?? channelKey ?? kept?.key
   const manifest = held ?? browsed.manifest
   const loading = feedLoading || browsed.loading
   // did:dht author → identity-doc name; legacy handle author → the raw handle. A page that
