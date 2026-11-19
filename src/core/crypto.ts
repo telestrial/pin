@@ -13,19 +13,15 @@
 import {
   channel_id,
   decrypt_for_channel,
-  decrypt_settings,
   derive_channel_doc_seed,
   derive_channel_doc_ticket_seed,
   derive_channel_locator_seed,
   derive_did_dht_seed,
   derive_pinned_key,
   derive_published_key,
-  derive_settings_key,
   derive_settings_locator_seed,
   derive_snapshot_key,
   encrypt_for_channel,
-  encrypt_settings,
-  settings_pad_size,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from './wasm'
 
@@ -75,35 +71,6 @@ export async function decryptForChannel(
 ): Promise<string> {
   await ensureWasm()
   return decrypt_for_channel(key, base64Ciphertext)
-}
-
-// --- Settings encryption -------------------------------------------------
-//
-// Settings carry their own encryption because — unlike a channel manifest, whose K is
-// shared deliberately — this key is never shared with anyone. It's derived from the
-// Sia AppKey, which is what makes the whole account recoverable from the recovery
-// phrase alone.
-//
-// The plaintext is padded to a FIXED size before sealing, because the ciphertext's
-// LENGTH is observable even where its content isn't: the record rides in the synced
-// doc replica and in the Sia snapshot, both of which are held as opaque bytes by
-// anything mirroring them, and an unpadded blob would leak how many channels and
-// subscriptions it holds. Fixed padding leaks nothing at any pad size, so 128 KiB is
-// chosen for headroom (~400+ entries against a friend-scale handful), not secrecy.
-//
-// The size, the layout and the loud overflow all live in pin-crypto; this reads the
-// constant from there rather than keeping a copy that could fall out of step with the
-// padding it describes.
-export async function settingsPadSize(): Promise<number> {
-  await ensureWasm()
-  return settings_pad_size()
-}
-
-export async function deriveSettingsKey(
-  appKeyBytes: Uint8Array,
-): Promise<Uint8Array> {
-  await ensureWasm()
-  return derive_settings_key(appKeyBytes)
 }
 
 // docsMirror snapshot key — the whole-doc Sia snapshot is encrypted under this
@@ -209,22 +176,6 @@ export async function deriveSettingsLocatorSeed(
 // The rendezvous keys (where an instance publishes its DocTicket for the identity's
 // other instances to find) have no binding here: the loop that uses them is Rust, and
 // it calls pin_derive directly. See crates/pin-curator/src/rendezvous.rs.
-
-export async function encryptSettings(
-  key: Uint8Array,
-  plaintext: string,
-): Promise<string> {
-  await ensureWasm()
-  return encrypt_settings(key, plaintext)
-}
-
-export async function decryptSettings(
-  key: Uint8Array,
-  base64Ciphertext: string,
-): Promise<string> {
-  await ensureWasm()
-  return decrypt_settings(key, base64Ciphertext)
-}
 
 function base64Encode(bytes: Uint8Array): string {
   let s = ''

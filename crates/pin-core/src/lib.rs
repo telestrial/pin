@@ -2589,33 +2589,6 @@ pub fn decrypt_for_channel(key: &[u8], blob_b64: &str) -> Result<String, JsValue
     String::from_utf8(bytes).map_err(|_| JsValue::from_str("decrypted blob is not valid UTF-8"))
 }
 
-/// Seal the settings payload, padded to a fixed size so its length carries nothing.
-#[wasm_bindgen]
-pub fn encrypt_settings(key: &[u8], plaintext: &str) -> Result<String, JsValue> {
-    pin_crypto::encrypt_settings(&key32(key)?, plaintext.as_bytes()).map_err(je)
-}
-
-/// Open a padded settings blob, returning the payload with the padding stripped.
-#[wasm_bindgen]
-pub fn decrypt_settings(key: &[u8], blob_b64: &str) -> Result<String, JsValue> {
-    let bytes = pin_crypto::decrypt_settings(&key32(key)?, blob_b64).map_err(je)?;
-    String::from_utf8(bytes)
-        .map_err(|_| JsValue::from_str("decrypted settings blob is not valid UTF-8"))
-}
-
-/// The settings pad size, exposed so the app has one definition of it rather than a
-/// copy that could drift out of step with what the padding actually does.
-#[wasm_bindgen]
-pub fn settings_pad_size() -> usize {
-    pin_crypto::SETTINGS_PAD_SIZE
-}
-
-/// Settings-record encryption key.
-#[wasm_bindgen]
-pub fn derive_settings_key(app_key: &[u8]) -> Vec<u8> {
-    pin_derive::settings_key(app_key).to_vec()
-}
-
 /// Sia whole-doc snapshot encryption key.
 #[wasm_bindgen]
 pub fn derive_snapshot_key(app_key: &[u8]) -> Vec<u8> {

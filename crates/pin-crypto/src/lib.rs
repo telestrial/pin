@@ -324,48 +324,6 @@ pub fn open_raw(key: &[u8; KEY_BYTES], sealed: &[u8]) -> Result<Vec<u8>, String>
         .map_err(|_| "decrypt failed (wrong key or corrupt blob)".to_string())
 }
 
-// --- settings: a fixed-size padded blob ---------------------------------------
-//
-// The settings record is world-readable wherever it sits, so its ciphertext is padded
-// to a constant size before sealing: length alone would otherwise leak how many
-// channels and subscriptions it holds. Fixed padding leaks nothing at any pad size, so
-// this one is chosen for headroom (~400+ entries against a friend-scale handful)
-// rather than for secrecy.
-//
-// Padded plaintext: 4-byte big-endian payload length | payload | zero fill.
-
-pub const SETTINGS_PAD_SIZE: usize = 128 * 1024;
-const SETTINGS_LENGTH_HEADER_BYTES: usize = 4;
-
-pub fn encrypt_settings(key: &[u8; KEY_BYTES], plaintext: &[u8]) -> Result<String, String> {
-    if SETTINGS_LENGTH_HEADER_BYTES + plaintext.len() > SETTINGS_PAD_SIZE {
-        // Loud on purpose. Silently truncating would corrupt someone's channel keys,
-        // and silently growing the pad would leak the size it exists to hide.
-        return Err(format!(
-            "settings payload ({} B) exceeds the {SETTINGS_PAD_SIZE} B fixed pad",
-            plaintext.len()
-        ));
-    }
-    let mut padded = vec![0u8; SETTINGS_PAD_SIZE];
-    padded[..SETTINGS_LENGTH_HEADER_BYTES].copy_from_slice(&(plaintext.len() as u32).to_be_bytes());
-    padded[SETTINGS_LENGTH_HEADER_BYTES..SETTINGS_LENGTH_HEADER_BYTES + plaintext.len()]
-        .copy_from_slice(plaintext);
-    encrypt(key, &padded)
-}
-
-pub fn decrypt_settings(key: &[u8; KEY_BYTES], blob_b64: &str) -> Result<Vec<u8>, String> {
-    let padded = decrypt(key, blob_b64)?;
-    if padded.len() < SETTINGS_LENGTH_HEADER_BYTES {
-        return Err("decrypted settings blob too short for its length header".into());
-    }
-    let len = u32::from_be_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
-    let end = SETTINGS_LENGTH_HEADER_BYTES + len;
-    if end > padded.len() {
-        return Err("settings length header exceeds blob size".into());
-    }
-    Ok(padded[SETTINGS_LENGTH_HEADER_BYTES..end].to_vec())
-}
-
 // --- sealed boxes: sealing to an identity's encryption key ----------------------
 //
 // An identity's encryption key is X25519, derived from its AppKey under its own domain and
@@ -765,32 +723,6 @@ mod tests {
         wrong_version[0] = 2;
         let err = decrypt(&key, &B64.encode(&wrong_version)).unwrap_err();
         assert!(err.contains("version"), "{err}");
-    }
-
-    // The pad is what makes the settings blob's LENGTH carry no information, so the
-    // constant and the resulting size are both part of the format. 174804 is the
-    // base64 length the Web Crypto implementation produced for any payload at all.
-    #[test]
-    fn settings_pad_hides_the_payload_size() {
-        let key = vector_key();
-        let small = encrypt_settings(&key, br#"{"version":1}"#).unwrap();
-        let larger = encrypt_settings(&key, &vec![b'x'; 50_000]).unwrap();
-
-        assert_eq!(SETTINGS_PAD_SIZE, 131_072);
-        assert_eq!(small.len(), 174_804);
-        assert_eq!(small.len(), larger.len());
-
-        assert_eq!(
-            decrypt_settings(&key, &small).unwrap(),
-            br#"{"version":1}"#.to_vec()
-        );
-        assert_eq!(decrypt_settings(&key, &larger).unwrap().len(), 50_000);
-    }
-
-    #[test]
-    fn settings_overflow_is_an_error_rather_than_a_truncation() {
-        let err = encrypt_settings(&vector_key(), &vec![b'x'; SETTINGS_PAD_SIZE]).unwrap_err();
-        assert!(err.contains("exceeds"), "{err}");
     }
 }
 

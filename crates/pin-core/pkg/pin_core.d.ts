@@ -362,11 +362,6 @@ export function curator_read_collections(request: string): string[];
 export function decrypt_for_channel(key: Uint8Array, blob_b64: string): string;
 
 /**
- * Open a padded settings blob, returning the payload with the padding stripped.
- */
-export function decrypt_settings(key: Uint8Array, blob_b64: string): string;
-
-/**
  * Delete a record from a channel doc (author side).
  */
 export function delete_channel_record(ns_id: string, collection: string, rkey: string): Promise<void>;
@@ -418,11 +413,6 @@ export function derive_rendezvous_instance_seed(rendezvous_seed: Uint8Array, ins
 export function derive_rendezvous_seed(app_key: Uint8Array): Uint8Array;
 
 /**
- * Settings-record encryption key.
- */
-export function derive_settings_key(app_key: Uint8Array): Uint8Array;
-
-/**
  * The pkarr seed for your settings-snapshot pointer.
  */
 export function derive_settings_locator_seed(app_key: Uint8Array): Uint8Array;
@@ -470,11 +460,6 @@ export function discovery_frontier(r0_json: string, held_json: string, first_jso
  * Seal a UTF-8 string under a channel key, returning the base64 blob.
  */
 export function encrypt_for_channel(key: Uint8Array, plaintext: string): string;
-
-/**
- * Seal the settings payload, padded to a fixed size so its length carries nothing.
- */
-export function encrypt_settings(key: Uint8Array, plaintext: string): string;
 
 /**
  * The collection this identity's own endorsements live in.
@@ -911,12 +896,6 @@ export function put_record(collection: string, rkey: string, value: Uint8Array):
 export function reading_channels(settings_json: string, held_json: string): string;
 
 /**
- * The settings pad size, exposed so the app has one definition of it rather than a
- * copy that could drift out of step with what the padding actually does.
- */
-export function settings_pad_size(): number;
-
-/**
  * The TXT prefix the settings locator's pointer is chunked under. Read from here
  * rather than spelled again in TypeScript, because the frontend publishes this record
  * and the Curator republishes it — and a mismatch writes the pointer somewhere no
@@ -1343,7 +1322,6 @@ export interface InitOutput {
     readonly curator_read: (a: number, b: number) => any;
     readonly curator_read_collections: (a: number, b: number) => [number, number, number, number];
     readonly decrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly decrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly delete_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly delete_record: (a: number, b: number, c: number, d: number) => any;
     readonly derive_channel_doc_seed: (a: number, b: number, c: number, d: number) => [number, number];
@@ -1354,14 +1332,12 @@ export interface InitOutput {
     readonly derive_published_key: (a: number, b: number) => [number, number];
     readonly derive_rendezvous_instance_seed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly derive_rendezvous_seed: (a: number, b: number) => [number, number];
-    readonly derive_settings_key: (a: number, b: number) => [number, number];
     readonly derive_settings_locator_seed: (a: number, b: number) => [number, number];
     readonly derive_snapshot_key: (a: number, b: number) => [number, number];
     readonly directory_collection: () => [number, number];
     readonly directory_record_from: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly discovery_frontier: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly encrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly encrypt_settings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly endorse_collection: () => [number, number];
     readonly endorse_comment_rkey: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly endorse_gesture: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => any;
@@ -1427,7 +1403,6 @@ export interface InitOutput {
     readonly put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly settings_pad_size: () => number;
     readonly settings_pointer_prefix: () => [number, number];
     readonly share: () => any;
     readonly share_channel_doc: (a: number, b: number) => any;
