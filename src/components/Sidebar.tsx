@@ -1,6 +1,7 @@
 import { Plus, RotateCw, X } from 'lucide-react'
 import { isMembersOnly } from '../core/channels'
 import { useActivity } from '../lib/hooks/useActivity'
+import { useFollowing } from '../lib/hooks/useFollowing'
 import { usePendingRequests } from '../lib/hooks/usePendingRequests'
 import {
   type Action,
@@ -144,8 +145,6 @@ export function Sidebar({
   activeChannelID?: string
 }) {
   const myChannels = useAuthStore((s) => s.myChannels)
-  const subscriptions = useAuthStore((s) => s.subscriptions)
-  const follows = useAuthStore((s) => s.follows)
   const manifests = useFeedStore((s) => s.manifests)
   const gone = useFeedStore((s) => s.gone)
 
@@ -174,15 +173,8 @@ export function Sidebar({
   const channelsToShow = [...myChannels]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, CAP)
-  // A channel you own auto-subscribes you to itself (public ones also write a
-  // self-follow claim), so it'd otherwise show under both Channels and this
-  // list. It already lives under Channels — keep it out.
-  const visibleSubs = subscriptions.filter(
-    (s) => !ownedChannelIDs.has(s.channelID),
-  )
-  const subsToShow = [...visibleSubs]
-    .sort((a, b) => b.addedAt.localeCompare(a.addedAt))
-    .slice(0, CAP)
+  // Owned channels live under Channels, so `useFollowing` leaves them out of this list.
+  const subsToShow = useFollowing().slice(0, CAP)
 
   return (
     <aside className="w-full lg:w-60 shrink-0 border border-neutral-200 rounded-lg bg-white p-3 lg:max-h-full lg:overflow-y-auto">
@@ -360,9 +352,8 @@ export function Sidebar({
       <Invitations />
 
       <section className="space-y-2 mt-3">
-        {/* Everything that reaches you, which is follows AND watches: a subscription is
-            the mechanism under both, so a list of them is a list of what you follow at
-            either visibility. Titled for the superset, and the private ones say so on the
+        {/* Every channel you follow or watch, which is what you follow at either
+            visibility. Titled for the superset, and the private ones say so on the
             row — the profile's Following is the PUBLIC subset of this, which is a
             different claim for a different audience. */}
         <SectionHeader
@@ -382,25 +373,25 @@ export function Sidebar({
               // was let in, and a member who watches IS a follower. Its follow is never an
               // edge in the directory, since that would publish who belongs to it.
               const watchingOnly =
-                !follows.some((f) => f.channelID === s.channelID) &&
+                !s.followed &&
                 !isMembersOnly(manifests[s.channelID]?.visibility)
               return (
-                <li key={`${s.authorHandle}/${s.channelID}`}>
+                <li key={s.channelID}>
                   <button
                     type="button"
-                    onClick={() => onChannelClick(s.authorHandle, s.channelID)}
+                    // The channel view finds the key by channelID, from what you read,
+                    // so no author handle is needed — pass empty.
+                    onClick={() => onChannelClick('', s.channelID)}
                     className="w-full px-3 py-1.5 text-sm rounded transition-colors cursor-pointer text-neutral-700 hover:text-neutral-900 hover:bg-neutral-50 flex items-center gap-2 text-left"
                   >
                     <ChannelAvatar
                       channelID={s.channelID}
-                      channelName={s.cachedName ?? s.channelID}
-                      authorHandle={s.authorHandle}
+                      channelName={s.name}
+                      authorHandle=""
                       avatar={manifests[s.channelID]?.avatar}
                       size="xs"
                     />
-                    <span className="truncate flex-1">
-                      {s.cachedName ?? s.channelID}
-                    </span>
+                    <span className="truncate flex-1">{s.name}</span>
                     {gone[s.channelID] ? (
                       <span
                         title={

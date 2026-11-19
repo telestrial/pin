@@ -1,9 +1,9 @@
 // What the sidebar's list is, now that following and watching are one relation.
 //
-// A subscription is the MECHANISM under both — it is what carries K and what the pull loop
-// reads — so a list of subscriptions is a list of what reaches you at either visibility.
-// That makes it the superset, and the profile's Following section the public subset of it:
-// two surfaces, one relation, different audiences.
+// A follow and a watch are separate settings entries, and the list holds both, so it is
+// what reaches you at either visibility. That makes it the superset, and the profile's
+// Following section the public subset of it: two surfaces, one relation, different
+// audiences. A row's name is the channel's own, from the manifest the feed holds.
 //
 // So the list is titled for the superset and the private entries are marked, which is the
 // direction that stays true as the set grows: public is what the heading says, so the
@@ -31,14 +31,33 @@ import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
 const THEM = 'did:dht:them'
 
-function sub(channelID: string, cachedName: string): SubscriptionRef {
+function manifest(
+  name: string,
+  visibility: 'public' | 'private' | 'secret' = 'public',
+): ChannelManifest {
+  return {
+    version: 1,
+    name,
+    description: '',
+    authorPubkey: 'ed25519:aa',
+    authorDidDht: THEM,
+    publishedAt: '2026-10-07T00:00:00.000Z',
+    visibility,
+    items: [],
+  } as ChannelManifest
+}
+
+// Watched, with its manifest held as the feed holds one for anything read.
+function sub(channelID: string, name: string): SubscriptionRef {
+  useFeedStore.setState((s) => ({
+    manifests: { ...s.manifests, [channelID]: manifest(name) },
+  }))
   return {
     authorHandle: '',
     authorDID: '',
     didDht: THEM,
     channelID,
     channelKey: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
-    cachedName,
     addedAt: '2026-09-01T00:00:00.000Z',
   }
 }
@@ -91,7 +110,7 @@ describe('integration: the sidebar lists what reaches you', () => {
     // ask a reader to hold a distinction that does not change what reaches them.
     signedInWith(
       [sub('c-followed', 'Followed'), sub('c-watched', 'Watched')],
-      [{ didDht: THEM, channelID: 'c-followed', name: 'Followed' }],
+      [{ didDht: THEM, channelID: 'c-followed' }],
     )
 
     sidebar()
@@ -106,7 +125,7 @@ describe('integration: the sidebar lists what reaches you', () => {
     // public. Reversing it would tag most of the list to say what the heading said.
     signedInWith(
       [sub('c-followed', 'Followed'), sub('c-watched', 'Watched')],
-      [{ didDht: THEM, channelID: 'c-followed', name: 'Followed' }],
+      [{ didDht: THEM, channelID: 'c-followed' }],
     )
 
     sidebar()
@@ -126,23 +145,13 @@ describe('integration: the sidebar lists what reaches you', () => {
       sub('c-secret', 'Cellar'),
       sub('c-watched', 'Watched'),
     ])
-    const members = (name: string, visibility: 'private' | 'secret') =>
-      ({
-        version: 1,
-        name,
-        description: '',
-        authorPubkey: 'ed25519:aa',
-        authorDidDht: THEM,
-        publishedAt: '2026-10-07T00:00:00.000Z',
-        visibility,
-        items: [],
-      }) as ChannelManifest
-    useFeedStore.setState({
+    useFeedStore.setState((s) => ({
       manifests: {
-        'c-private': members('Back room', 'private'),
-        'c-secret': members('Cellar', 'secret'),
+        ...s.manifests,
+        'c-private': manifest('Back room', 'private'),
+        'c-secret': manifest('Cellar', 'secret'),
       },
-    })
+    }))
 
     sidebar()
 
@@ -154,7 +163,7 @@ describe('integration: the sidebar lists what reaches you', () => {
   it('marks nothing when every entry is public', async () => {
     signedInWith(
       [sub('c-followed', 'Followed')],
-      [{ didDht: THEM, channelID: 'c-followed', name: 'Followed' }],
+      [{ didDht: THEM, channelID: 'c-followed' }],
     )
 
     sidebar()

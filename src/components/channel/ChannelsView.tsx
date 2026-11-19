@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { buildSubscribeURL } from '../../core/channels'
+import { useFollowing } from '../../lib/hooks/useFollowing'
 import { deriveDidDht } from '../../lib/pkarr'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
@@ -22,7 +23,7 @@ export function ChannelsView({
   rightSidebar?: React.ReactNode
 }) {
   const myChannels = useAuthStore((s) => s.myChannels)
-  const subscriptions = useAuthStore((s) => s.subscriptions)
+  const following = useFollowing()
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const errors = useFeedStore((s) => s.errors)
 
@@ -93,36 +94,27 @@ export function ChannelsView({
 
       <section className="space-y-3">
         <h2 className="text-xs font-medium text-neutral-500 uppercase tracking-wider">
-          Subscribed ({subscriptions.length})
+          Following ({following.length})
         </h2>
-        {subscriptions.length === 0 ? (
+        {following.length === 0 ? (
           <p className="text-sm text-neutral-500">
-            You aren't watching anything yet.
+            You aren't following or watching anything yet.
           </p>
         ) : (
           <ul className="divide-y divide-neutral-200/80">
-            {subscriptions.map((s) => {
+            {following.map((s) => {
               const error = errors.find((e) => e.channelID === s.channelID)
-              const name = s.cachedName ?? s.channelID
-              // did:dht is the author identity now; legacy subs may carry only a
-              // handle. Show/navigate by whichever exists (short-form the did).
-              const author = s.didDht ?? s.authorHandle
-              const authorLabel = s.authorHandle
-                ? `@${s.authorHandle}`
-                : s.didDht
-                  ? `did:dht:…${s.didDht.replace(/^did:dht:/, '').slice(-6)}`
-                  : ''
+              const name = s.name
+              const author = s.author
+              const authorLabel = author
+                ? `did:dht:…${author.replace(/^did:dht:/, '').slice(-6)}`
+                : ''
               return (
-                <li
-                  key={`${author}/${s.channelID}`}
-                  className="py-3 flex items-center gap-3"
-                >
+                <li key={s.channelID} className="py-3 flex items-center gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onChannelClick(s.authorHandle, s.channelID)
-                      }
+                      onClick={() => onChannelClick('', s.channelID)}
                       className="block max-w-full text-left text-sm text-neutral-900 truncate hover:underline cursor-pointer"
                     >
                       {name}
@@ -142,7 +134,9 @@ export function ChannelsView({
                       </p>
                     )}
                   </div>
-                  {onUnsubscribe && (
+                  {/* Drops a watch. A channel only followed is unfollowed from its
+                      own page. */}
+                  {onUnsubscribe && s.watched && (
                     <button
                       type="button"
                       onClick={() => onUnsubscribe(s.channelID, name)}
