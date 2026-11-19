@@ -96,6 +96,9 @@ function useBrowsedChannel(
   // read last — its author is offline, or the network is.
   const [held, setHeld] = useState(false)
   const [gone, setGone] = useState<GoneWhy | null>(null)
+  // Whether this read has answered at all — any answer, `absent` included, which sets
+  // nothing else. Until it has, the page may go on showing what it held a moment ago.
+  const [answered, setAnswered] = useState(false)
   // Bumped when a key for this channel is climbed to, which is what reads it again.
   const [attempt, setAttempt] = useState(0)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -109,6 +112,7 @@ function useBrowsedChannel(
     setUnreachable(false)
     setHeld(false)
     setGone(null)
+    setAnswered(false)
     if (!enabled || !channelKey || !appKeyHex) return
     setLoading(true)
     // The Curator reads it and records the sighting; the page shows what it found. A read
@@ -148,7 +152,9 @@ function useBrowsedChannel(
         if (!cancelled) setUnreachable(true)
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (cancelled) return
+        setLoading(false)
+        setAnswered(true)
       })
     return () => {
       cancelled = true
@@ -191,6 +197,7 @@ function useBrowsedChannel(
     unreachable,
     held,
     gone,
+    answered,
     retry,
   }
 }
@@ -266,18 +273,28 @@ export function ChannelView({
   // A watch can be one this identity cannot read yet — a private channel it asked to join
   // — so a watched channel with nothing held is read with the key too, to learn whether it
   // is locked.
-  // The key and author of the relation this page last held, for as long as it shows this
-  // channel. A page opened from the sidebar is told only the channel's id, so unwatching or
-  // unfollowing from it would otherwise leave no key to read with — and the page would go
-  // blank where it should carry on as one you are only looking at.
-  const lastHeld = useRef<{ channelID: string; key: string; author: string }>(
-    undefined,
-  )
+  // The key, author and manifest of the relation this page last held, for as long as it
+  // shows this channel. A page opened from the sidebar is told only the channel's id, so
+  // unwatching or unfollowing from it would otherwise leave no key to read with — and the
+  // page would go blank where it should carry on as one you are only looking at. The
+  // manifest stands in while that read is out: the feed lets go of the channel before the
+  // read has answered.
+  const lastHeld = useRef<{
+    channelID: string
+    key: string
+    author: string
+    manifest?: ChannelManifest
+  }>(undefined)
   if (sub) {
     lastHeld.current = {
       channelID,
       key: sub.channelKey,
       author: sub.didDht ?? '',
+      manifest:
+        held ??
+        (lastHeld.current?.channelID === channelID
+          ? lastHeld.current.manifest
+          : undefined),
     }
   }
   const kept =
@@ -299,7 +316,8 @@ export function ChannelView({
   // K, from whichever side has it: the subscription when you watch it, the navigation
   // when you are only looking. Without one there is nothing to start a watch from.
   const watchKey = sub?.channelKey ?? channelKey ?? kept?.key
-  const manifest = held ?? browsed.manifest
+  const standIn = browses && !browsed.answered ? kept?.manifest : undefined
+  const manifest = held ?? browsed.manifest ?? standIn
   const loading = feedLoading || browsed.loading
   // did:dht author → identity-doc name; legacy handle author → the raw handle. A page that
   // cannot read the manifest — a private channel you are not in — still knows its author

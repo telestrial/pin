@@ -48,6 +48,7 @@ import { useFeedStore } from '../stores/feed'
 import {
   didOfSync,
   fakeDocStore as docStore,
+  fakeChannelLocatorNativeModule,
   publishInWorld,
 } from './fakeModules'
 import {
@@ -188,6 +189,63 @@ describe('integration: what you follow and watch', () => {
     // Still the channel, read as one you are only looking at.
     await screen.findByRole('heading', { name: 'Their channel' })
     expect(screen.getByRole('button', { name: /Watch/ })).toBeTruthy()
+  })
+
+  it('never stops showing the channel while the unwatch lands', async () => {
+    // Between the feed dropping the channel and the page's own read answering, the page
+    // has to go on showing what it held — or it blanks to an id for a moment.
+    await command({ verb: 'watch', author: THEM, channelKey: KEY })
+    await waitFor(() =>
+      expect(useAuthStore.getState().subscriptions).toHaveLength(1),
+    )
+    render(<Page />)
+    await screen.findByRole('heading', { name: 'Their channel' })
+
+    let blanked = false
+    const observer = new MutationObserver(() => {
+      if (!screen.queryByRole('heading', { name: 'Their channel' }))
+        blanked = true
+    })
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Watching' }),
+    )
+    await waitFor(() =>
+      expect(useFeedStore.getState().manifests[CHANNEL]).toBeUndefined(),
+    )
+    await screen.findByRole('button', { name: /Watch/ })
+    await new Promise((r) => setTimeout(r, 100))
+    observer.disconnect()
+
+    expect(blanked).toBe(false)
+  })
+
+  it('lets go of what it held once the read answers', async () => {
+    // The stand-in is for the moment the read is out, not a copy kept for good: a channel
+    // its author has deleted since must not go on showing.
+    await command({ verb: 'watch', author: THEM, channelKey: KEY })
+    await waitFor(() =>
+      expect(useAuthStore.getState().subscriptions).toHaveLength(1),
+    )
+    render(<Page />)
+    await screen.findByRole('heading', { name: 'Their channel' })
+    await fakeChannelLocatorNativeModule().markChannelDeleted(
+      channelKeyFromBase64(KEY),
+    )
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Watching' }),
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('heading', { name: 'Their channel' }),
+      ).toBeNull(),
+    )
   })
 
   it('keeps showing a channel opened from the sidebar once it is unfollowed', async () => {
