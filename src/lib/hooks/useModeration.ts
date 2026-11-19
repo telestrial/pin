@@ -1,11 +1,17 @@
 // Who this identity has muted and blocked.
 //
-// `useModerationSync` is mounted once, at the top of the app: it reads the lists on mount
-// and again whenever one of their collections changes, which includes a mute or block made
-// on another instance arriving by sync. Everything else reads the one copy it keeps.
+// `useModerationSync` is mounted once, at the top of the app: it reads the lists once the
+// doc is restored and again whenever one of their collections changes, which includes a
+// mute or block made on another instance arriving by sync. Everything else reads the one
+// copy it keeps.
+//
+// The restore is the gate, as it is for settings. On desktop the key is in hand the moment
+// the app mounts, before the Curator has started, and a read then fails with nothing to
+// make it read again; by the time the restore has answered, the Curator is up.
 
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { useCuratorStore } from '../../stores/curator'
 import { useModerationStore } from '../../stores/moderation'
 import { subscribeDocChanges } from '../docs'
 import {
@@ -21,6 +27,7 @@ export function useModeration(): Moderation | null {
 
 export function useModerationSync(): void {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
+  const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
 
   useEffect(() => {
     const { setModeration } = useModerationStore.getState()
@@ -28,6 +35,7 @@ export function useModerationSync(): void {
       setModeration(null)
       return
     }
+    if (!docRestored) return
     let cancelled = false
     let unsub: (() => void) | undefined
     const load = async () => {
@@ -50,5 +58,5 @@ export function useModerationSync(): void {
       cancelled = true
       unsub?.()
     }
-  }, [storedKeyHex])
+  }, [storedKeyHex, docRestored])
 }
