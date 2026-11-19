@@ -789,13 +789,15 @@ function ProfileHeader({
   // (`did:dht:…db4o`) as the fallback label when there's no chosen @name.
   const handleLabel = `did:dht:…${handle.replace(/^did:dht:/, '').slice(-6)}`
   // Twitter/Bluesky-shape layout: cover banner at the top of the card
-  // (full-bleed thanks to the card's overflow-hidden), avatar overlapping
+  // (full-bleed, clipped to the card's top corners), avatar overlapping
   // the cover's bottom edge with a white ring, then identity row + Edit
   // affordance, then bio. Back lives overlaid on the cover when present
   // (no Back when reached via primary nav from the sidebar).
   return (
-    <div className="bg-white border border-neutral-200 rounded-lg overflow-hidden">
-      <div className="relative">
+    // The clip is on the cover, not the card: the card holds the ⋯ menu, whose list opens
+    // below it and would be cut off at the card's edge.
+    <div className="bg-white border border-neutral-200 rounded-lg">
+      <div className="relative rounded-t-[7px] overflow-hidden">
         {profile?.coverURL ? (
           <CoverBanner coverURL={profile.coverURL} contentHash={undefined} />
         ) : (

@@ -554,10 +554,11 @@ export function ChannelView({
       <div className="flex flex-col gap-6 lg:h-full lg:min-h-0 lg:flex-row lg:items-start">
         {sidebar}
         <div className="flex-1 space-y-5 min-w-0 lg:max-h-full lg:overflow-y-auto">
-          <div className="border border-neutral-200 rounded-lg bg-white overflow-hidden">
+          <div className="border border-neutral-200 rounded-lg bg-white">
             {/* Cover banner full-bleed at the card top; Back overlaid
-                top-left. Mirrors the My Profile (HandleDirectory) header. */}
-            <div className="relative">
+                top-left. Mirrors the My Profile (HandleDirectory) header. The clip is on
+                the cover, not the card, so the ⋯ menu's list can open past the card. */}
+            <div className="relative rounded-t-[7px] overflow-hidden">
               {coverImage ? (
                 <ChannelCoverBanner cover={coverImage} />
               ) : (
