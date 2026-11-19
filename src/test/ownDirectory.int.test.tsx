@@ -44,6 +44,7 @@ import { HandleDirectory } from '../components/HandleDirectory'
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, ItemRef, OwnedChannel } from '../core/types'
 import { useAuthStore } from '../stores/auth'
+import { useModerationStore } from '../stores/moderation'
 import {
   didOfSync,
   fakeDocStore as docStore,
@@ -426,6 +427,31 @@ describe('integration: your own directory comes from local state', () => {
     const section = within(followersHeading.parentElement as HTMLElement)
     expect(section.getAllByRole('button')).toHaveLength(1)
     expect(stat('Followers')).toBe('1')
+  })
+
+  it('leaves somebody you blocked out of your followers, the list and the number', async () => {
+    // Their follow stays in their own directory, which the crawl still reads. A block
+    // takes them out of what you publish, so the count you see must not put them back.
+    signedInWith([owned()])
+    await inTheDoc('chan1', 'A channel')
+    holdFollowing('did:dht:fan', { handleFollows: [ME] })
+    holdFollowing('did:dht:blocked', { handleFollows: [ME] })
+    useModerationStore.setState({
+      moderation: {
+        blocked: { 'did:dht:blocked': { at: '2026-11-19T00:00:00.000Z' } },
+        mutedPeople: [],
+        mutedChannels: [],
+      } as never,
+    })
+
+    render(directory(ME))
+
+    const followersHeading = await screen.findByRole('heading', {
+      name: 'Followers',
+    })
+    const section = within(followersHeading.parentElement as HTMLElement)
+    await waitFor(() => expect(stat('Followers')).toBe('1'))
+    expect(section.getAllByRole('button')).toHaveLength(1)
   })
 
   it("shows a person's published follow tally, and says the list is what you know of", async () => {

@@ -28,6 +28,7 @@ import {
 import type { PersonTally } from '../../core/identityDoc'
 import { ensureWasm } from '../../core/wasm'
 import { useAuthStore } from '../../stores/auth'
+import { useModerationStore } from '../../stores/moderation'
 import { watchVisited } from '../../stores/visited'
 import {
   auditFollowers,
@@ -138,6 +139,11 @@ function useFollowerAnswer<T>(
   const myDidDht = useAuthStore((s) => s.myDidDht)
   const follows = useAuthStore((s) => s.follows)
   const handleFollows = useAuthStore((s) => s.handleFollows)
+  // Who this identity has blocked. Their follows stay in their own directories, which the
+  // crawl goes on reading; a block takes them out of every count this identity publishes,
+  // so the lists and the floor drawn from the scan leave them out too, or the number shown
+  // here would put them straight back.
+  const blocked = useModerationStore((s) => s.moderation?.blocked)
   const [counted, setCounted] = useState<{ subject: string; value: T } | null>(
     null,
   )
@@ -161,7 +167,9 @@ function useFollowerAnswer<T>(
       try {
         do {
           again = false
-          const held = await followerEdges(storedKeyHex)
+          const held = (await followerEdges(storedKeyHex)).filter(
+            (edges) => !blocked || !(edges.didDht in blocked),
+          )
           // Your own edges are never among the held records — see `ownFollowerEdges`.
           // Unioned here rather than inside `followerEdges`, which reads the doc and has
           // no business reaching into local state.
@@ -201,7 +209,7 @@ function useFollowerAnswer<T>(
       cancelled = true
       unsub()
     }
-  }, [storedKeyHex, subject, myDidDht, follows, handleFollows])
+  }, [storedKeyHex, subject, myDidDht, follows, handleFollows, blocked])
 
   return counted?.subject === subject ? counted.value : null
 }
