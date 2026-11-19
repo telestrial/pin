@@ -229,12 +229,11 @@ export type SubscriptionRef = {
 // a public discovery edge). A resolver takes didDht → the author's identity-doc
 // → looks up channelID in advertisedChannels → gets K there (public channels
 // advertise their K; obscure channels aren't advertised, so following one stays
-// an opaque, correctly-unreadable pointer). `name` is a display cache so a row
-// renders without a resolve.
+// an opaque, correctly-unreadable pointer). No name: a name is the channel's own,
+// read from what holds the channel.
 export type FollowEdge = {
   didDht: string
   channelID: string
-  name?: string
 }
 
 export type OwnedChannel = {

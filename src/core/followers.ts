@@ -54,9 +54,6 @@ export function ownFollowerEdges(
 ): FollowerEdges {
   return {
     didDht,
-    // Narrowed to the two fields a scan reads, the same as the held records are — a
-    // `FollowEdge` also carries a cached name, and carrying it here would make one
-    // corpus hold two shapes.
     follows: follows.map((f) => ({ didDht: f.didDht, channelID: f.channelID })),
     handleFollows: [...handleFollows],
   }

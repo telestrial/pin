@@ -317,19 +317,61 @@ describe('integration: your own directory comes from local state', () => {
     signedInWith([owned()])
     useAuthStore.setState({
       follows: [
-        { didDht: ME, channelID: 'chan1', name: 'My own voice' },
-        { didDht: THEM, channelID: 'ch-theirs', name: 'Their voice' },
+        { didDht: ME, channelID: 'chan1' },
+        { didDht: THEM, channelID: 'ch-theirs' },
       ],
     })
+    hold(THEM, 'them', [
+      { channelID: 'ch-theirs', key: KEY, name: 'Their voice' },
+    ])
     await inTheDoc('chan1', 'A channel')
+
+    render(directory(ME))
+
+    const followingHeading = await screen.findByRole('heading', {
+      name: 'Following',
+    })
+    const section = within(followingHeading.parentElement as HTMLElement)
+    await waitFor(() => {
+      expect(section.getByText('Their voice')).toBeInTheDocument()
+    })
+    expect(stat('Following')).toBe('1')
+    expect(section.getAllByRole('button')).toHaveLength(1)
+  })
+
+  it('names a channel you follow from its author’s directory', async () => {
+    // A follow carries no name: the name is the channel's own, and a public channel's
+    // author advertises it in their directory, which the crawl holds.
+    signedInWith([])
+    useAuthStore.setState({
+      follows: [{ didDht: THEM, channelID: 'ch-theirs' }],
+    })
+    hold(THEM, 'them', [
+      { channelID: 'ch-theirs', key: KEY, name: 'Their voice' },
+    ])
 
     render(directory(ME))
 
     await waitFor(() => {
       expect(screen.getByText('Their voice')).toBeInTheDocument()
     })
-    expect(stat('Following')).toBe('1')
-    expect(screen.queryByText('My own voice')).toBeNull()
+  })
+
+  it('names a channel somebody else follows from its author’s directory', async () => {
+    // Their published follow edge names no channel, so the name comes from what this
+    // device holds about the channel's author.
+    signedInWith([])
+    const AUTHOR = 'did:dht:author'
+    holdFollowing(THEM, {
+      follows: [{ didDht: AUTHOR, channelID: 'a-pub' }],
+    })
+    hold(AUTHOR, 'author', [{ channelID: 'a-pub', key: KEY, name: 'A-pub' }])
+
+    render(directory(THEM))
+
+    await waitFor(() => {
+      expect(screen.getByText('A-pub')).toBeInTheDocument()
+    })
   })
 
   it('counts YOUR OWN follow toward their followers, beside the held ones', async () => {
@@ -439,11 +481,15 @@ describe('integration: your own directory comes from local state', () => {
     signedInWith([owned()])
     useAuthStore.setState({
       follows: [
-        { didDht: THEM, channelID: 'ch-techno', name: 'Techno' },
-        { didDht: THEM, channelID: 'ch-cats', name: 'Cats' },
+        { didDht: THEM, channelID: 'ch-techno' },
+        { didDht: THEM, channelID: 'ch-cats' },
       ],
       handleFollows: [THEM],
     })
+    hold(THEM, 'them', [
+      { channelID: 'ch-techno', key: KEY, name: 'Techno' },
+      { channelID: 'ch-cats', key: KEY2, name: 'Cats' },
+    ])
     await inTheDoc('chan1', 'A channel')
 
     render(directory(ME))

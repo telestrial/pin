@@ -609,7 +609,7 @@ describe('integration: the relation you have with a channel', () => {
     // while not reading, which the mechanism cannot do.
     await published([post('a post of theirs', '2026-09-02T00:00:00.000Z')])
     useAuthStore.setState({
-      follows: [{ didDht: THEM, channelID: CHANNEL, name: 'Their channel' }],
+      follows: [{ didDht: THEM, channelID: CHANNEL }],
     })
 
     view(KEY)

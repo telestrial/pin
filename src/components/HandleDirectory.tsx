@@ -1011,10 +1011,10 @@ function channelContentBytes(manifest: ChannelManifest): number {
   }, 0)
 }
 
-// A channel-follow edge (did:dht + channelID + cached name, no K). Lightweight
-// row — clicking navigates to the author's directory (viewing the channel
-// directly needs K, which a follow edge doesn't carry), where the channel
-// resolves properly from the advertised list.
+// A channel-follow edge (did:dht + channelID, no K). Lightweight row — clicking
+// navigates to the author's directory (viewing the channel directly needs K, which a
+// follow edge doesn't carry), where the channel resolves properly from the advertised
+// list.
 function FollowRow({
   edge,
   onHandleClick,
@@ -1022,7 +1022,7 @@ function FollowRow({
   edge: FollowEdge
   onHandleClick: (handle: string) => void
 }) {
-  const name = edge.name || 'Channel'
+  const name = useFollowedChannelName(edge)
   return (
     <button
       type="button"
@@ -1042,4 +1042,35 @@ function FollowRow({
       </div>
     </button>
   )
+}
+
+/** What a followed channel is called, from what this device holds about it.
+ *
+ *  A follow names no channel: the name is the channel's own, so it is read where the
+ *  channel says it — the manifest the feed holds for anything read, a channel owned here,
+ *  or the author's directory as the crawl last read it, which advertises every public
+ *  channel by name. The id stands in until one of them answers. */
+function useFollowedChannelName(edge: FollowEdge): string {
+  const held = useFeedStore((s) => s.manifests[edge.channelID]?.name)
+  const owned = useAuthStore(
+    (s) => s.myChannels.find((c) => c.channelID === edge.channelID)?.name,
+  )
+  const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
+  const [advertised, setAdvertised] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (held || owned || !storedKeyHex) return
+    let cancelled = false
+    void readDirectory(storedKeyHex, edge.didDht).then((record) => {
+      if (cancelled) return
+      setAdvertised(
+        record?.channels.find((c) => c.channelID === edge.channelID)?.name,
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [held, owned, storedKeyHex, edge.didDht, edge.channelID])
+
+  return held || owned || advertised || edge.channelID
 }

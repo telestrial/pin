@@ -150,15 +150,6 @@ describe('ownFollowerEdges', () => {
     ]
     expect(followersOfChannel(withMe, 'ch1')).toEqual(['did:me'])
   })
-
-  it('drops the cached name, so one corpus holds one shape', () => {
-    const edges = ownFollowerEdges(
-      'did:me',
-      [{ didDht: 'did:them', channelID: 'ch1', name: 'Their channel' }],
-      [],
-    )
-    expect(edges.follows).toEqual([{ didDht: 'did:them', channelID: 'ch1' }])
-  })
 })
 
 describe('channelFollowerCount', () => {

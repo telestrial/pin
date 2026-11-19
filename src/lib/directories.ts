@@ -62,7 +62,7 @@ export type DirectoryRecord = {
   profile: DirectoryProfile | null
   channels: DirectoryChannel[]
   reach: DirectoryReach[]
-  follows: { didDht: string; channelID: string; name?: string }[]
+  follows: { didDht: string; channelID: string }[]
   handleFollows: string[]
   /** Everybody their endorsements name — leads for the crawl, never an edge of the
    *  graph. Absent when there are none. */
