@@ -53,4 +53,4 @@ http = "1"
 # A runtime with the IO and time drivers the SDK's own background work needs, for the
 # `wipe_account` example that resets the e2e accounts. Native only, like every
 # dev-dependency; already in the tree via src-tauri.
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util"] }

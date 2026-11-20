@@ -19,7 +19,48 @@ use sia_storage::{
     Object, ObjectEvent, ObjectsCursor, PackedUploadOptions, RequestingApprovalState, Sdk, Slab,
     UploadOptions, Utc,
 };
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::Mutex;
+
+/// A reader that counts and content-hashes what passes through it, so an upload fed
+/// from a stream still knows the size and plaintext fingerprint of what it sent.
+struct Hashing<R> {
+    inner: R,
+    hasher: pin_crypto::ContentHasher,
+    len: u64,
+}
+
+impl<R> Hashing<R> {
+    fn new(inner: R) -> Self {
+        Hashing {
+            inner,
+            hasher: pin_crypto::ContentHasher::default(),
+            len: 0,
+        }
+    }
+
+    fn finish(self) -> (u64, String) {
+        (self.len, self.hasher.finish())
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Hashing<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let this = &mut *self;
+        let polled = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = polled {
+            let read = &buf.filled()[before..];
+            this.hasher.update(read);
+            this.len += read.len() as u64;
+        }
+        polled
+    }
+}
 
 /// Recovery-phrase helpers, re-exported so callers need not depend on `sia_storage`
 /// directly. These are pure — no session, no network.
@@ -630,21 +671,33 @@ impl Session {
         items: Vec<Vec<u8>>,
         on_shard: Option<ShardCallback>,
     ) -> Result<Vec<Uploaded>, String> {
+        self.upload_readers_packed(items.into_iter().map(Cursor::new).collect(), on_shard)
+            .await
+    }
+
+    /// `upload_items_packed` over readers, so no input has to sit in memory whole: a
+    /// staged file is read from disk as the upload takes it. Each object's size and
+    /// content hash are taken from the bytes as they pass, so they describe exactly
+    /// what was uploaded.
+    pub async fn upload_readers_packed<R: AsyncRead + Unpin>(
+        &self,
+        readers: Vec<R>,
+        on_shard: Option<ShardCallback>,
+    ) -> Result<Vec<Uploaded>, String> {
         let sdk = self.sdk().await?;
         drive(async move {
-            // Both taken before the buffers are moved into the packed upload, and
-            // both indexed by input position — `finalize` preserves input order.
-            let sizes: Vec<u64> = items.iter().map(|b| b.len() as u64).collect();
-            let hashes: Vec<String> = items.iter().map(|b| pin_crypto::content_hash(b)).collect();
-
             let mut packed = sdk
                 .upload_packed(packed_upload_options(on_shard))
                 .map_err(|e| format!("packed upload: {e}"))?;
-            for bytes in items {
+            // Indexed by input position — `finalize` preserves input order.
+            let mut seen = Vec::with_capacity(readers.len());
+            for reader in readers {
+                let mut hashing = Hashing::new(reader);
                 packed
-                    .add(Cursor::new(bytes))
+                    .add(&mut hashing)
                     .await
                     .map_err(|e| format!("packed add: {e}"))?;
+                seen.push(hashing.finish());
             }
             let objects = packed
                 .finalize()
@@ -652,7 +705,7 @@ impl Session {
                 .map_err(|e| format!("packed finalize: {e}"))?;
 
             let mut out = Vec::with_capacity(objects.len());
-            for (i, obj) in objects.iter().enumerate() {
+            for (obj, (byte_size, content_hash)) in objects.iter().zip(seen) {
                 sdk.pin_object(obj).await.map_err(|e| format!("pin: {e}"))?;
                 out.push(Uploaded {
                     id: obj.id().to_string(),
@@ -660,8 +713,8 @@ impl Session {
                         .object_share_url(obj, far_future())
                         .map_err(|e| format!("share: {e}"))?
                         .to_string(),
-                    byte_size: sizes.get(i).copied().unwrap_or(0),
-                    content_hash: hashes.get(i).cloned().unwrap_or_default(),
+                    byte_size,
+                    content_hash,
                 });
             }
             Ok(out)
@@ -859,6 +912,17 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_hashing_reader_reports_the_size_and_hash_of_what_passed() {
+        use tokio::io::AsyncReadExt;
+        let bytes: Vec<u8> = (0..20_000u32).map(|i| (i % 253) as u8).collect();
+        let mut hashing = super::Hashing::new(std::io::Cursor::new(bytes.clone()));
+        let mut out = Vec::new();
+        futures_lite::future::block_on(hashing.read_to_end(&mut out)).unwrap();
+        assert_eq!(out, bytes);
+        assert_eq!(hashing.finish(), (20_000, pin_crypto::content_hash(&bytes)));
+    }
     use super::*;
     // A bare executor rather than a tokio runtime: none of these reach the network, and
     // `tokio::sync::Mutex` is runtime-agnostic, so there is nothing here that needs a

@@ -53,16 +53,32 @@ fn base32_encode(bytes: &[u8]) -> String {
 /// Layout: multibase 'b' + base32( 0x01 version | 0x55 raw | 0x12 sha2-256 | 0x20 len
 /// | digest ).
 pub fn content_hash(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+    let mut hasher = ContentHasher::default();
+    hasher.update(bytes);
+    hasher.finish()
+}
 
-    let mut cid = Vec::with_capacity(4 + SHA256_DIGEST_LEN as usize);
-    cid.push(CID_VERSION_1);
-    cid.push(CODEC_RAW);
-    cid.push(MULTIHASH_SHA2_256);
-    cid.push(SHA256_DIGEST_LEN);
-    cid.extend_from_slice(&digest);
+/// `content_hash` fed a piece at a time, for bytes that never sit in memory whole — a
+/// staged file read back in chunks on its way to Sia. The same CID for the same bytes
+/// however they are cut.
+#[derive(Default, Clone)]
+pub struct ContentHasher(Sha256);
 
-    format!("b{}", base32_encode(&cid))
+impl ContentHasher {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish(self) -> String {
+        let digest = self.0.finalize();
+        let mut cid = Vec::with_capacity(4 + SHA256_DIGEST_LEN as usize);
+        cid.push(CID_VERSION_1);
+        cid.push(CODEC_RAW);
+        cid.push(MULTIHASH_SHA2_256);
+        cid.push(SHA256_DIGEST_LEN);
+        cid.extend_from_slice(&digest);
+        format!("b{}", base32_encode(&cid))
+    }
 }
 
 // --- the channel key and the identifier it implies ------------------------------
@@ -464,6 +480,18 @@ mod tests {
     #[test]
     fn differs_by_input() {
         assert_ne!(content_hash(b"alpha"), content_hash(b"beta"));
+    }
+
+    #[test]
+    fn a_hash_fed_in_pieces_is_the_hash_of_the_whole() {
+        let bytes: Vec<u8> = (0..10_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        for cut in [1, 7, 4096, 9_999] {
+            let mut hasher = ContentHasher::default();
+            for piece in bytes.chunks(cut) {
+                hasher.update(piece);
+            }
+            assert_eq!(hasher.finish(), content_hash(&bytes), "cut at {cut}");
+        }
     }
 
     // --- the channel key -------------------------------------------------------
