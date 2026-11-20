@@ -1246,6 +1246,54 @@ pub async fn curator_start_repack(
     Ok(())
 }
 
+/// Start the Curator's pending-command loop, which finishes what a command accepted
+/// (`pin_curator::pending`): a delete taken down everywhere, its bytes freed.
+///
+/// Needs the Sia session, since finishing is commits and deletes. Idempotent.
+#[tauri::command]
+pub async fn curator_start_pending(
+    curator: tauri::State<'_, CuratorState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
+    app_key_hex: String,
+) -> Result<(), String> {
+    let engine = current_engine(&curator)?;
+    if engine.pending_started() {
+        return Ok(());
+    }
+    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
+    let ctx = pin_curator::PendingContext {
+        doc: engine.doc.clone(),
+        blobs: (*engine.blobs).clone(),
+        author_id: engine.author_id,
+        app_key,
+        asks: engine.asks.clone(),
+        publisher: pin_curator::SiaPublisher(pin_curator::OwnManifestContext {
+            doc: engine.doc.clone(),
+            blobs: (*engine.blobs).clone(),
+            author_id: engine.author_id,
+            app_key,
+            sia: sia.session(),
+            asks: engine.asks.clone(),
+        }),
+    };
+    let loop_handle = sia.detach(async move {
+        pin_curator::run_pending_loop(
+            ctx,
+            || chrono::Utc::now().timestamp(),
+            || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            |result| {
+                // Each command logs its own outcome; a pass says only that it failed whole.
+                if let Err(e) = result {
+                    log::warn!("curator pending: {e}");
+                }
+            },
+        )
+        .await
+    });
+    curator.0.lock().unwrap().loops.push(loop_handle);
+    Ok(())
+}
+
 const KEEP_ALIVE_CADENCE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Start the Curator's locator keep-alive loop.

@@ -37,6 +37,7 @@ import {
   start_identity_loop,
   start_instance_loop,
   start_keep_alive_loop,
+  start_pending_loop,
   start_pull_loop,
   start_rendezvous_loop,
   start_repack_loop,
@@ -70,6 +71,7 @@ import {
   startIdentityLoopNative,
   startInstanceLoopNative,
   startKeepAliveLoopNative,
+  startPendingLoopNative,
   startPullLoopNative,
   startRendezvousLoopNative,
   startRepackLoopNative,
@@ -483,6 +485,14 @@ export async function startRepackLoop(
   await start_repack_loop(appKeyHex, REPACK_CADENCE_SECS, (report: string) =>
     onPass?.(report),
   )
+}
+
+/** Start the pending-command loop, which finishes what a command accepted — a delete
+ *  taken down everywhere, its bytes freed. Needs a connected Sia session. Idempotent. */
+export async function startPendingLoop(appKeyHex: string): Promise<void> {
+  if (inTauri()) return startPendingLoopNative(appKeyHex)
+  await ensureWasm()
+  await start_pending_loop(appKeyHex)
 }
 
 /** How often this instance re-registers its dial coordinates, in seconds. Well under

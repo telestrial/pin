@@ -78,6 +78,8 @@ struct Engine {
     /// Same, for the locator keep-alive loop.
     keep_alive_running: Cell<bool>,
     repack_running: Cell<bool>,
+    /// Same, for the pending-command loop.
+    pending_running: Cell<bool>,
     /// Same, for the instance-registration loop.
     instance_running: Cell<bool>,
     /// Same, for the identity-publishing loop.
@@ -254,6 +256,7 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         pull_running: Cell::new(false),
         keep_alive_running: Cell::new(false),
         repack_running: Cell::new(false),
+        pending_running: Cell::new(false),
         instance_running: Cell::new(false),
         identity_running: Cell::new(false),
         channel_doc_running: Cell::new(false),
@@ -943,6 +946,48 @@ pub async fn start_repack_loop(
                     Err(e) => serde_json::json!({ "error": e }).to_string(),
                 };
                 let _ = on_pass.call1(&JsValue::NULL, &JsValue::from_str(&report));
+            },
+        )
+        .await
+    });
+    Ok(())
+}
+
+/// Start the pending-command loop in this tab: it finishes what a command accepted
+/// (`pin_curator::pending`). The loop the desktop runs; it needs a connected Sia session,
+/// since finishing is commits and deletes. Idempotent.
+#[wasm_bindgen]
+pub async fn start_pending_loop(app_key_hex: String) -> Result<(), JsValue> {
+    let eng = engine()?;
+    if eng.pending_running.replace(true) {
+        return Ok(());
+    }
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let ctx = pin_curator::PendingContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key,
+        asks: eng.asks.clone(),
+        publisher: pin_curator::SiaPublisher(pin_curator::OwnManifestContext {
+            doc: eng.doc.clone(),
+            blobs: (*eng.blobs).clone(),
+            author_id: eng.author_id,
+            app_key,
+            sia: sia(),
+            asks: eng.asks.clone(),
+        }),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        pin_curator::run_pending_loop(
+            ctx,
+            || (js_sys::Date::now() / 1000.0) as i64,
+            || js_sys::Date::new_0().to_iso_string().into(),
+            |result| {
+                if let Err(e) = result {
+                    log::warn!("curator pending: {e}");
+                }
             },
         )
         .await

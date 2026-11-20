@@ -11,6 +11,7 @@ import {
   startIdentityLoop,
   startInstanceLoop,
   startKeepAliveLoop,
+  startPendingLoop,
   startRepackLoop,
   startSnapshotLoop,
 } from '../docs'
@@ -122,6 +123,8 @@ export function useCuratorLoops() {
       await startAll([
         ['identity', startIdentityLoop(appKeyHex, namespaceId)],
         ['engagement', startEngagementLoop(appKeyHex)],
+        // Its records come back with the restore, and finishing one commits manifests.
+        ['pending', startPendingLoop(appKeyHex)],
       ])
     })()
 

@@ -36,6 +36,7 @@ vi.mock('../lib/docs', () => ({
   startSnapshotLoop: record('snapshot'),
   startIdentityLoop: record('identity'),
   startEngagementLoop: record('engagement'),
+  startPendingLoop: record('pending'),
 }))
 
 import { useCuratorLoops } from '../lib/hooks/useCuratorLoops'
@@ -43,7 +44,7 @@ import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
 
-const GATED = ['snapshot', 'identity', 'engagement']
+const GATED = ['snapshot', 'identity', 'engagement', 'pending']
 
 // One microtask turn past the awaits inside the effect.
 const settle = async () => {
@@ -104,7 +105,7 @@ describe('integration: curator loop gating on the doc restore', () => {
     // The seven live in their own effect, so the flip must not re-run them. A second
     // copy of a publishing loop is two instances of one cadence.
     expect(started.filter((n) => n === 'keep-alive').length).toBe(1)
-    expect(started.length).toBe(10)
+    expect(started.length).toBe(11)
     unmount()
   })
 
@@ -124,6 +125,7 @@ describe('integration: curator loop gating on the doc restore', () => {
 
     expect(started).toContain('identity')
     expect(started).toContain('engagement')
+    expect(started).toContain('pending')
     expect(started).not.toContain('snapshot')
 
     await act(async () => {

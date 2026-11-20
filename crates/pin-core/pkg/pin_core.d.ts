@@ -1110,6 +1110,13 @@ export function start_instance_loop(cadence_secs: number, retry_secs: number, on
 export function start_keep_alive_loop(app_key_hex: string, cadence_secs: number, on_pass: Function): Promise<void>;
 
 /**
+ * Start the pending-command loop in this tab: it finishes what a command accepted
+ * (`pin_curator::pending`). The loop the desktop runs; it needs a connected Sia session,
+ * since finishing is commits and deletes. Idempotent.
+ */
+export function start_pending_loop(app_key_hex: string): Promise<void>;
+
+/**
  * Start the Curator's subscription pull loop in this tab.
  *
  * The same loop the desktop Curator runs, from the same crate — a tab is a shorter-
@@ -1439,6 +1446,7 @@ export interface InitOutput {
     readonly start_identity_loop: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: any) => any;
     readonly start_instance_loop: (a: number, b: number, c: any) => any;
     readonly start_keep_alive_loop: (a: number, b: number, c: number, d: any) => any;
+    readonly start_pending_loop: (a: number, b: number) => any;
     readonly start_pull_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_rendezvous_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_repack_loop: (a: number, b: number, c: number, d: any) => any;

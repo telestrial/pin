@@ -157,6 +157,7 @@ pub fn run() {
             curator::curator_start_channel_sync,
             curator::curator_start_snapshot,
             curator::curator_start_repack,
+            curator::curator_start_pending,
             curator::curator_reset,
             curator::curator_start_instance,
             curator::curator_start_rendezvous,
