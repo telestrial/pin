@@ -569,6 +569,28 @@ pub const PREFERENCES_COLLECTION: &str = "preferences";
 /// an account's emptiness over it.
 pub const RESTORED_COLLECTION: &str = "restored";
 
+/// A command accepted and not yet finished, one record per command at `pending_rkey(id)`.
+/// The doc is what says the work is outstanding, so any instance of this identity can
+/// finish it — memory only decides when.
+pub const PENDING_COLLECTION: &str = "pending";
+
+/// Where a pending command lives. A command id is the client's choice and of any length, so
+/// it ends in a terminator: `c1` would otherwise be a prefix of `c10`, and iroh-docs prunes
+/// every older entry its key prefixes.
+pub fn pending_rkey(command_id: &str) -> String {
+    format!("{command_id};")
+}
+
+/// Whether a client's command id may name a pending record: 1–64 of `A–Z a–z 0–9 _ -`.
+/// Anything else is refused, `;` above all — `c1;` terminated is `c1;;`, which `c1;`
+/// prefixes.
+pub fn valid_command_id(command_id: &str) -> bool {
+    (1..=64).contains(&command_id.len())
+        && command_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// The rkey of a collection holding one record.
 pub const SELF_RKEY: &str = "self";
 
@@ -1368,6 +1390,11 @@ mod tests {
         add(PROFILE_COLLECTION, SELF_RKEY.into());
         add(PREFERENCES_COLLECTION, SELF_RKEY.into());
         add(RESTORED_COLLECTION, SELF_RKEY.into());
+        // Ids as the API admits them (`valid_command_id`): no `;`, which would let one
+        // terminated key prefix another.
+        for id in ["c1", "c10", "c1-0", "7f3a"] {
+            add(PENDING_COLLECTION, pending_rkey(id));
+        }
         for h in &hashes {
             add(DELETED_MARKER_COLLECTION, h.clone());
             add(HELD_PACKET_COLLECTION, h.clone());
