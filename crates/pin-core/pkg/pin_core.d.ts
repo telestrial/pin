@@ -1024,6 +1024,21 @@ export function sighting_collection(): string;
  */
 export function sighting_person_rkey(did: string): string;
 
+/**
+ * Add the next piece of a staged file. Answers how much has been written in all.
+ */
+export function stage_append(staged_id: string, bytes: Uint8Array): Promise<number>;
+
+/**
+ * Start a staged file. Answers `{stagedID, durable}` as JSON.
+ */
+export function stage_begin(): Promise<string>;
+
+/**
+ * Finish a staged file. Answers its size.
+ */
+export function stage_end(staged_id: string): Promise<number>;
+
 export function start(): void;
 
 /**
@@ -1438,6 +1453,9 @@ export interface InitOutput {
     readonly sighting_channel_rkey: (a: number, b: number) => [number, number];
     readonly sighting_collection: () => [number, number];
     readonly sighting_person_rkey: (a: number, b: number) => [number, number];
+    readonly stage_append: (a: number, b: number, c: number, d: number) => any;
+    readonly stage_begin: () => any;
+    readonly stage_end: (a: number, b: number) => any;
     readonly start_channel_doc_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_channel_sync_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_deliver_loop: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
@@ -1479,8 +1497,9 @@ export interface InitOutput {
     readonly ring_core_0_17_14__bn_mul_mont: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___JsValue__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true_: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true__5: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___js_sys_9af1644948416271___IteratorNext__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true__6: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined__core_ed718c3d60ebd546___result__Result_____wasm_bindgen_cbb4f0427aa5c0fa___JsError___true__7: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___js_sys_9af1644948416271___Function_fn_wasm_bindgen_cbb4f0427aa5c0fa___JsValue_____wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined___js_sys_9af1644948416271___Function_fn_wasm_bindgen_cbb4f0427aa5c0fa___JsValue_____wasm_bindgen_cbb4f0427aa5c0fa___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___wasm_bindgen_cbb4f0427aa5c0fa___JsValue______true_: (a: number, b: number, c: any) => void;
     readonly wasm_bindgen_cbb4f0427aa5c0fa___convert__closures_____invoke___web_sys_27959b146be98047___features__gen_CloseEvent__CloseEvent______true_: (a: number, b: number, c: any) => void;

@@ -4771,6 +4771,7 @@ dependencies = [
 name = "pin-core"
 version = "0.1.0"
 dependencies = [
+ "async-lock",
  "console_error_panic_hook",
  "futures-lite",
  "getrandom 0.2.17",

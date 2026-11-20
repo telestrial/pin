@@ -73,6 +73,7 @@ if (import.meta.env.DEV || inTauri()) {
       freshDid: () => Promise<string>
       apiCall: (commandJson: string) => Promise<string>
       apiRead: (requestJson: string) => Promise<string>
+      stage: (bytes: number) => Promise<string>
       moderation: (hex: string) => Promise<string>
       moderate: (
         hex: string,
@@ -915,6 +916,14 @@ if (import.meta.env.DEV || inTauri()) {
         JSON.stringify(
           await (await import('./lib/api')).read(JSON.parse(requestJson)),
         ),
+      // Stage a file of `bytes` made here, through the seam the app uses.
+      stage: async (bytes) => {
+        const data = new Uint8Array(bytes)
+        for (let i = 0; i < bytes; i++) data[i] = (i * 31) ^ (i >> 11)
+        return JSON.stringify(
+          await (await import('./lib/api')).stage(new Blob([data])),
+        )
+      },
       moderation: async (hex) =>
         JSON.stringify(
           await (await import('./lib/moderation')).readModeration(hex),

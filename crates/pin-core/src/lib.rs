@@ -404,6 +404,55 @@ pub async fn curator_call(request: String) -> Result<String, JsValue> {
     Ok(pin_curator::api::call(&ctx, &request, &now_iso()).await)
 }
 
+// -- staged files --------------------------------------------------------------
+//
+// Picked bytes the page hands the Curator in pieces, kept in the origin's private file
+// system — or in memory where that cannot be trusted, which `durable` says — until their
+// upload lands. The store and its rules are `pin_curator::staging`.
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static STAGING: Rc<async_lock::OnceCell<Arc<pin_curator::staging::Staging>>> =
+        Rc::new(async_lock::OnceCell::new());
+}
+
+/// This tab's store, opened on first use.
+#[cfg(target_arch = "wasm32")]
+async fn staging() -> Arc<pin_curator::staging::Staging> {
+    let cell = STAGING.with(Rc::clone);
+    cell.get_or_init(|| async { Arc::new(pin_curator::staging::Staging::web().await) })
+        .await
+        .clone()
+}
+
+/// Start a staged file. Answers `{stagedID, durable}` as JSON.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn stage_begin() -> Result<String, JsValue> {
+    let begun = staging().await.begin().await.map_err(je)?;
+    serde_json::to_string(&begun).map_err(je)
+}
+
+/// Add the next piece of a staged file. Answers how much has been written in all.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn stage_append(staged_id: String, bytes: Vec<u8>) -> Result<f64, JsValue> {
+    let written = staging()
+        .await
+        .append(&staged_id, &bytes)
+        .await
+        .map_err(je)?;
+    Ok(written as f64)
+}
+
+/// Finish a staged file. Answers its size.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn stage_end(staged_id: String) -> Result<f64, JsValue> {
+    let size = staging().await.end(&staged_id).await.map_err(je)?;
+    Ok(size as f64)
+}
+
 /// Answer a read from the Curator's API.
 #[wasm_bindgen]
 pub async fn curator_read(request: String) -> Result<String, JsValue> {

@@ -5,6 +5,7 @@ mod identity;
 mod pkarr;
 mod rpc;
 mod sia;
+mod staging;
 mod tray;
 
 /// A second (third, …) desktop instance on one machine, for testing anything that
@@ -125,6 +126,7 @@ pub fn run() {
         .manage(curator::CuratorState::default())
         .manage(sia::SiaState::default())
         .manage(pkarr::PkarrState::default())
+        .manage(staging::StagingState::default())
         .invoke_handler(tauri::generate_handler![
             curator::start_curator,
             curator::curator_status,
@@ -138,6 +140,9 @@ pub fn run() {
             curator::curator_comment,
             curator::curator_withdraw_comment,
             curator::curator_call,
+            staging::curator_stage_begin,
+            staging::curator_stage_append,
+            staging::curator_stage_end,
             curator::curator_read,
             curator::curator_read_collections,
             curator::curator_ask_after_own_act,

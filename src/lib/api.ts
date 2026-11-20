@@ -15,6 +15,9 @@ import {
   curator_call,
   curator_read,
   curator_read_collections,
+  stage_append,
+  stage_begin,
+  stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
@@ -180,4 +183,55 @@ export async function readCollections(request: Read): Promise<string[]> {
     'curator_read_collections',
     JSON.stringify(request),
   )) as string[]
+}
+
+/** A file the Curator holds on this device, for a command to name. */
+export type Staged = {
+  stagedID: string
+  /** Whether it outlives this process. False in a tab whose browser will not keep files
+   *  (a private window), where it lasts only as long as the tab. */
+  durable: boolean
+  size: number
+}
+
+/** How much of a file crosses to the Curator at once: little enough that neither side
+ *  holds much or freezes the page, much enough that the per-call cost vanishes. Measured
+ *  2026-11-20 (CLAUDE.md, "Crossing the boundary"): no freeze at 1–16 MB on either side. */
+export const STAGE_PIECE_BYTES = 4 * 1024 * 1024
+
+/** Hand a file to the Curator, a piece at a time, so it never sits in memory whole on
+ *  either side. Answers the staged file, or why it could not be staged. */
+export async function stage(
+  file: Blob,
+  onWritten?: (bytes: number) => void,
+): Promise<Answer<Staged>> {
+  try {
+    const native = inTauri()
+    const invoke = native
+      ? (await import('@tauri-apps/api/core')).invoke
+      : undefined
+    if (!native) await ensureWasm()
+    const { stagedID, durable } = JSON.parse(
+      invoke
+        ? await invoke<string>('curator_stage_begin')
+        : await stage_begin(),
+    ) as { stagedID: string; durable: boolean }
+    for (let at = 0; at < file.size; at += STAGE_PIECE_BYTES) {
+      const piece = new Uint8Array(
+        await file.slice(at, at + STAGE_PIECE_BYTES).arrayBuffer(),
+      )
+      const written = invoke
+        ? await invoke<number>('curator_stage_append', piece, {
+            headers: { 'pin-staged-id': stagedID },
+          })
+        : await stage_append(stagedID, piece)
+      onWritten?.(written)
+    }
+    const size = invoke
+      ? await invoke<number>('curator_stage_end', { stagedId: stagedID })
+      : await stage_end(stagedID)
+    return { ok: { stagedID, durable, size } }
+  } catch (e) {
+    return { error: { kind: 'failed', message: String(e) } }
+  }
 }

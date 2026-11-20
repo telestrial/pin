@@ -50,6 +50,9 @@ pin-channel = { path = "../pin-channel" }
 # editing and retracting mean the same thing wherever the user does them — and so the
 # reference-safe cleanup, which decides which bytes get deleted, has one definition.
 pin-manifest = { path = "../pin-manifest" }
+# The tab's staging store is opened once, asynchronously, however many first calls race
+# to open it. Already in the tree via pin-curator.
+async-lock = "3"
 # The Curator's loops. The browser runs the same ones the desktop does, for as long as
 # its tab is open — the difference is uptime, not capability.
 pin-curator = { path = "../pin-curator" }
