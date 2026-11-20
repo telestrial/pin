@@ -7,6 +7,7 @@ import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
 import { useFeedStore } from '../../stores/feed'
+import { usePendingStore } from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 import { useStorageActivityStore } from '../../stores/storageActivity'
 import { PinIcon } from './PinIcon'
@@ -66,6 +67,9 @@ export function PinSidebar({
   const isPinning = usePinStore((s) => s.isPinning)
   const channelPins = usePinStore((s) => s.channelPins)
   const tasks = useActionStore((s) => s.actions)
+  // Commands the Curator is finishing, from any device of this identity. It retries them
+  // itself, so a row has nothing to offer but what is happening and, while failing, why.
+  const pendingCommands = usePendingStore((s) => s.commands)
   const retryTask = useActionStore((s) => s.retry)
   const removeTask = useActionStore((s) => s.remove)
   const feedEntries = useFeedStore((s) => s.entries)
@@ -329,12 +333,29 @@ export function PinSidebar({
         </section>
       )}
 
-      {inFlight.length > 0 && (
+      {(inFlight.length > 0 || pendingCommands.length > 0) && (
         <section className="space-y-2">
           <h2 className="text-xs font-semibold tracking-wide uppercase text-neutral-500 px-1">
             In flight
           </h2>
           <ul aria-label="Upload queue">
+            {pendingCommands.map((c) => (
+              <li
+                key={c.id}
+                className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60"
+              >
+                <p className="text-xs font-medium text-neutral-900 truncate">
+                  Deleting a post
+                </p>
+                <p
+                  className={`text-[10px] truncate ${c.lastError ? 'text-red-600' : 'text-neutral-500'}`}
+                >
+                  {c.lastError
+                    ? `Retrying — ${c.lastError}`
+                    : 'Taking it down everywhere…'}
+                </p>
+              </li>
+            ))}
             {inFlight.map((task) => {
               const stateColor =
                 task.state === 'failed'

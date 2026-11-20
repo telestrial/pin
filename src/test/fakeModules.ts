@@ -1090,9 +1090,12 @@ export function fakeDocsModule() {
 // answered by `read_over`, over the records the map holds. The fake decides nothing.
 
 /** The settings records the map holds, and whether it is marked restored. */
-async function heldSettings() {
+async function heldSettings(also: readonly string[] = []) {
   await ensureWasm()
-  const collections = new Set(curator_read_collections('{"read":"settings"}'))
+  const collections = new Set([
+    ...curator_read_collections('{"read":"settings"}'),
+    ...also,
+  ])
   const entries: { collection: string; rkey: string; value: string }[] = []
   let restored = false
   for (const [key, value] of fakeDocStore) {
@@ -1141,17 +1144,23 @@ export function fakeApiModule() {
       answer: { ok?: unknown; error?: unknown }
       writes: (
         | { op: 'put'; collection: string; rkey: string; value: string }
+        | { op: 'create'; collection: string; rkey: string; value: string }
         | { op: 'delete'; collection: string; rkey: string }
       )[]
     }
     for (const w of planned.writes) {
-      if (w.op === 'put')
-        await docs.putRecord(
-          w.collection,
-          w.rkey,
-          new TextEncoder().encode(w.value),
-        )
-      else await docs.deleteRecord(w.collection, w.rkey)
+      if (w.op === 'delete') {
+        await docs.deleteRecord(w.collection, w.rkey)
+        continue
+      }
+      // `create` writes only where nothing is held, as `api::run` does.
+      if (w.op === 'create' && fakeDocStore.has(`${w.collection}/${w.rkey}`))
+        continue
+      await docs.putRecord(
+        w.collection,
+        w.rkey,
+        new TextEncoder().encode(w.value),
+      )
     }
     const { ok, error } = planned.answer
     return error ? { error } : { ok }
@@ -1169,7 +1178,9 @@ export function fakeApiModule() {
       return answer.ok
     },
     read: async (request: unknown) => {
-      const held = await heldSettings()
+      // The pending read is answered over its own records, which the settings assembly
+      // never sees.
+      const held = await heldSettings(['pending'])
       return JSON.parse(
         api_read_over(
           fakeAppKey(),

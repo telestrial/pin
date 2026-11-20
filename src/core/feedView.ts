@@ -33,6 +33,16 @@ export type FeedView = {
   /** How many to keep, newest-first by `order`'s clock before it is applied. Absent keeps
    *  everything. */
   limit?: number
+  /** Posts of this identity's being deleted, by `postKey`. Left out of EVERY surface from
+   *  the moment the delete is accepted — your own acts are instant for you — along with
+   *  anything circulating them, since a portal's entry names the post it shows. Required,
+   *  so no surface can forget it. */
+  deleting: ReadonlySet<string>
+}
+
+/** How a post is named in `FeedView.deleting`: the canonical post identity. */
+export function postKey(channelID: string, publishedAt: string): string {
+  return `${channelID}:${publishedAt}`
 }
 
 /** The entries a list renders, in the order it renders them.
@@ -47,9 +57,11 @@ export function viewFeed(
   moderation: Moderation | null,
   view: FeedView,
 ): FeedEntry[] {
-  const kept = view.hideMuted
-    ? entries.filter((e) => entryVerdict(e, moderation) !== 'hide')
-    : [...entries]
+  const kept = entries.filter(
+    (e) =>
+      !view.deleting.has(postKey(e.channel.channelID, e.item.publishedAt)) &&
+      (!view.hideMuted || entryVerdict(e, moderation) !== 'hide'),
+  )
   kept.sort((a, b) => feedTimeOf(b).localeCompare(feedTimeOf(a)))
   const capped = view.limit === undefined ? kept : kept.slice(0, view.limit)
   return view.order === 'oldest' ? capped.reverse() : capped

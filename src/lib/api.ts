@@ -55,9 +55,12 @@ export type Command =
       removeAvatar?: boolean
       removeCover?: boolean
     }
+  /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
+   *  it is going. */
+  | { verb: 'delete-post'; channelID: string; publishedAt: string }
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
-export type Read = { read: 'settings' }
+export type Read = { read: 'settings' } | { read: 'pending' }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
 export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
@@ -100,8 +103,20 @@ export type Settings = {
   dismissedInvitations: { channelID: string; seatID: string; at: string }[]
 }
 
+/** A command accepted and not yet finished, as the `pending` read answers it, oldest
+ *  first. Mirrors `pin_curator::api::pending_view`: the command's own fields, its id, when
+ *  it was accepted, and why its last attempt failed while it is failing. */
+export type PendingCommand = {
+  verb: 'delete-post'
+  id: string
+  channelID: string
+  publishedAt: string
+  at: string
+  lastError?: string
+}
+
 /** What each read answers with. */
-type ReadAnswers = { settings: Settings }
+type ReadAnswers = { settings: Settings; pending: PendingCommand[] }
 
 async function transport(
   command: 'curator_call' | 'curator_read' | 'curator_read_collections',

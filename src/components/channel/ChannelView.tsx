@@ -20,6 +20,7 @@ import {
 import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { useModeration } from '../../lib/hooks/useModeration'
+import { useDeletingPosts } from '../../lib/hooks/usePending'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
 import { useShownManifests } from '../../lib/hooks/useShownManifests'
 import { renderMarkdown } from '../../lib/markdown'
@@ -240,6 +241,7 @@ export function ChannelView({
   const sub = useReadChannels().find((x) => x.channelID === channelID)
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const moderation = useModeration()
+  const deleting = useDeletingPosts()
   // The owned channel itself, not just whether it is owned: removing a dead portal is a
   // write, and a write needs the channel's key. myChannels is the authority on that —
   // the owner's own subscription carries the same key, but only because owners
@@ -417,7 +419,7 @@ export function ChannelView({
   const channelEntries = useMemo(() => {
     // A channel page is a place you went to, so it shows a muted voice's posts — see
     // `hideMuted`.
-    const view = { order: sortOrder, hideMuted: false }
+    const view = { order: sortOrder, hideMuted: false, deleting }
     // A browsed channel contributes nothing to the feed store, so its rows come from the
     // manifest this page resolved — through the same collation a watched channel's rows
     // go through, so the two cannot drift into two ideas of what a channel published.
@@ -455,6 +457,7 @@ export function ChannelView({
     manifest,
     portals,
     moderation,
+    deleting,
   ])
 
   // Portals in THIS channel with nothing at the other end, for its owner only. They

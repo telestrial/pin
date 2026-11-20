@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type FeedEntry, feedTimeOf } from './feed'
-import { viewFeed } from './feedView'
+import { postKey, viewFeed } from './feedView'
 import type { Moderation } from './moderation'
 
 const ALICE = 'did:dht:alice'
@@ -51,7 +51,13 @@ describe('viewFeed', () => {
 
   it('orders newest first', () => {
     expect(
-      times(viewFeed(entries, NONE, { order: 'newest', hideMuted: false })),
+      times(
+        viewFeed(entries, NONE, {
+          order: 'newest',
+          hideMuted: false,
+          deleting: new Set(),
+        }),
+      ),
     ).toEqual([
       '2026-05-05T00:00:00.000Z',
       '2026-05-03T00:00:00.000Z',
@@ -61,7 +67,13 @@ describe('viewFeed', () => {
 
   it('orders oldest first', () => {
     expect(
-      times(viewFeed(entries, NONE, { order: 'oldest', hideMuted: false })),
+      times(
+        viewFeed(entries, NONE, {
+          order: 'oldest',
+          hideMuted: false,
+          deleting: new Set(),
+        }),
+      ),
     ).toEqual([
       '2026-05-01T00:00:00.000Z',
       '2026-05-03T00:00:00.000Z',
@@ -76,7 +88,7 @@ describe('viewFeed', () => {
         reposted('2025-01-01T00:00:00.000Z', '2026-05-04T00:00:00.000Z'),
       ],
       NONE,
-      { order: 'newest', hideMuted: false },
+      { order: 'newest', hideMuted: false, deleting: new Set() },
     )
     expect(times(view)).toEqual([
       '2026-05-05T00:00:00.000Z',
@@ -94,6 +106,7 @@ describe('viewFeed', () => {
         viewFeed(entries, NONE, {
           order: 'newest',
           hideMuted: false,
+          deleting: new Set(),
           limit: 2,
         }),
       ),
@@ -103,15 +116,38 @@ describe('viewFeed', () => {
         viewFeed(entries, NONE, {
           order: 'oldest',
           hideMuted: false,
+          deleting: new Set(),
           limit: 2,
         }),
       ),
     ).toEqual(['2026-05-03T00:00:00.000Z', '2026-05-05T00:00:00.000Z'])
   })
 
+  it('leaves out a post being deleted, and anything circulating it', () => {
+    const doomed = '2026-05-03T00:00:00.000Z'
+    expect(
+      times(
+        viewFeed(
+          [...entries, reposted(doomed, '2026-05-06T00:00:00.000Z')],
+          NONE,
+          {
+            order: 'newest',
+            hideMuted: false,
+            deleting: new Set([postKey('a', doomed)]),
+          },
+        ),
+      ),
+    ).toEqual(['2026-05-05T00:00:00.000Z', '2026-05-01T00:00:00.000Z'])
+  })
+
   it('does not reorder or drop what it was handed', () => {
     const handed = [...entries]
-    viewFeed(handed, NONE, { order: 'newest', hideMuted: true, limit: 1 })
+    viewFeed(handed, NONE, {
+      order: 'newest',
+      hideMuted: true,
+      deleting: new Set(),
+      limit: 1,
+    })
     expect(handed).toEqual(entries)
   })
 
@@ -126,26 +162,46 @@ describe('viewFeed', () => {
 
     it('leaves out a muted voice where it is set — Home', () => {
       expect(
-        times(viewFeed(mixed, muted, { order: 'newest', hideMuted: true })),
+        times(
+          viewFeed(mixed, muted, {
+            order: 'newest',
+            hideMuted: true,
+            deleting: new Set(),
+          }),
+        ),
       ).toEqual(['2026-05-04T00:00:00.000Z', '2026-05-02T00:00:00.000Z'])
     })
 
     it('leaves out a blocked voice the same way', () => {
       const blocked: Moderation = { ...NONE, blocked: { [ALICE]: null } }
       expect(
-        times(viewFeed(mixed, blocked, { order: 'newest', hideMuted: true })),
+        times(
+          viewFeed(mixed, blocked, {
+            order: 'newest',
+            hideMuted: true,
+            deleting: new Set(),
+          }),
+        ),
       ).toEqual(['2026-05-04T00:00:00.000Z', '2026-05-02T00:00:00.000Z'])
     })
 
     it('keeps a muted voice where it is not — a page you went to', () => {
       expect(
-        viewFeed(mixed, muted, { order: 'newest', hideMuted: false }),
+        viewFeed(mixed, muted, {
+          order: 'newest',
+          hideMuted: false,
+          deleting: new Set(),
+        }),
       ).toHaveLength(3)
     })
 
     it('keeps everything before the lists are read', () => {
       expect(
-        viewFeed(mixed, null, { order: 'newest', hideMuted: true }),
+        viewFeed(mixed, null, {
+          order: 'newest',
+          hideMuted: true,
+          deleting: new Set(),
+        }),
       ).toHaveLength(3)
     })
   })

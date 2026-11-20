@@ -31,6 +31,7 @@ import {
 } from '../lib/hooks/useFollowers'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import { useModeration } from '../lib/hooks/useModeration'
+import { useDeletingPosts } from '../lib/hooks/usePending'
 import { useShownManifests } from '../lib/hooks/useShownManifests'
 import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
@@ -598,6 +599,7 @@ function LoadedDirectory({
   // A profile is a place you went to, so it shows a muted person's posts — see `hideMuted`.
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const moderation = useModeration()
+  const deleting = useDeletingPosts()
   // These channels are not in the feed store, so tell portal resolution they are on screen,
   // and render their reposts from the cache it fills — the one every list reads.
   const shownManifests = useMemo(
@@ -620,9 +622,10 @@ function LoadedDirectory({
           order: sortOrder,
           hideMuted: false,
           limit: PROFILE_FEED_LIMIT,
+          deleting,
         },
       ),
-    [did, ownChannels, portals, moderation, sortOrder],
+    [did, ownChannels, portals, moderation, sortOrder, deleting],
   )
   // Through the same predicate the feed builds on, rather than a second spelling of it —
   // the two disagreeing would render a heading over a feed that excluded everything.
