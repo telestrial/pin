@@ -8,6 +8,7 @@ import {
   buildItemRef,
   type CreatedChannel,
   createChannel,
+  deletePublishedItem,
   editItem,
   newChannelKey,
 } from '../core/channels'
@@ -219,6 +220,20 @@ export async function editTextPost(
 }
 
 // Convenience: author creates a channel and commits its locator.
+// Convenience: author takes a post out of their channel and commits the manifest. The
+// author's side of a delete as a reader sees it — the post gone from the channel — with
+// none of the rest (endorsements, reposts, bytes), which is the Curator's pending loop and
+// tested there.
+export async function retractTextPost(
+  author: FakeAccount,
+  channel: { channelID: string; channelKey: string },
+  itemID: string,
+): Promise<void> {
+  const current = await loadChannelManifest(author, channel)
+  const { manifest } = await deletePublishedItem(current, itemID)
+  await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
+}
+
 export async function authorCreateChannel(
   author: FakeAccount,
   args: { name: string; description?: string } = { name: 'Channel' },

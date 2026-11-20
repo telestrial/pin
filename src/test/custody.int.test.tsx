@@ -20,7 +20,6 @@ vi.mock('../lib/channelLocatorNative', async () =>
 
 import { HomeFeed } from '../components/HomeFeed'
 import type { SubscriptionRef } from '../core/types'
-import { deleteItemFromChannel } from '../lib/channelWrites'
 import { useFeedStore } from '../stores/feed'
 import { usePinStore } from '../stores/pin'
 import {
@@ -31,6 +30,7 @@ import {
   mountAs,
   publishTextPost,
   resetAllStores,
+  retractTextPost,
 } from './setupFakeApp'
 
 // Setup helper used by every test in this file: alice publishes one
@@ -235,7 +235,7 @@ describe('integration: custody', () => {
   })
 
   it("Alice retracts; the post disappears from Bob's feed but his pinned snapshot persists", async () => {
-    const { channel, sub, postItemID } =
+    const { alice, channel, sub, postItemID } =
       await setupAlicePublishesBobSubscribes()
 
     render(
@@ -253,11 +253,10 @@ describe('integration: custody', () => {
     await userEvent.click(screen.getByTitle(/Pin to your storage/))
     await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(1))
 
-    // Alice retracts. deleteItemFromChannel drops the item from her manifest
-    // and commits the update to the channel's locator (Sia + pkarr). Bob's
-    // independent pin keeps the bytes alive because he's still a pinner; his
-    // snapshot is unaffected by alice's retract regardless.
-    await deleteItemFromChannel(channel, postItemID)
+    // Alice retracts: the post leaves her manifest, committed to the channel's locator
+    // (Sia + pkarr). Bob's independent pin keeps the bytes alive because he's still a
+    // pinner; his snapshot is unaffected by alice's retract regardless.
+    await retractTextPost(alice, channel, postItemID)
 
     // Read the updated manifest back off the locator into bob's feed.
     await act(async () => {

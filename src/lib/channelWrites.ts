@@ -12,7 +12,6 @@ import {
   appendItemToChannel,
   type CreatedChannel,
   createChannel,
-  deletePublishedItem,
   type EditChannelPatch,
   editChannel,
   editItem,
@@ -202,22 +201,6 @@ export async function editPublishedItem(
   // An edit keeps the item's `publishedAt`, so the endorsement's subject is unchanged and
   // the same record is rewritten with the version it now stands against.
   await endorseOwn(channel.channelID, result.manifest, result.item)
-  return result
-}
-
-export async function deleteItemFromChannel(
-  channel: Channel,
-  itemID: string,
-  protectedObjectIDs?: ReadonlySet<string>,
-): Promise<{ manifest: ChannelManifest; orphanedObjectIDs: string[] }> {
-  const current = await loadCurrentManifest(channel)
-  // Read before the transform: the subject is derived from `publishedAt`, which is only
-  // available while the item is still in the manifest.
-  const retracted = current.items.find((i) => i.id === itemID)?.publishedAt
-  const result = await deletePublishedItem(current, itemID, protectedObjectIDs)
-  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
-  reflectInFeed(channel.channelID, result.manifest)
-  await unendorseOwn(channel.channelID, retracted ? [retracted] : [])
   return result
 }
 

@@ -37,10 +37,7 @@ import {
   engagement_subject,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { buildItemRef } from '../core/channels'
-import {
-  deleteItemFromChannel,
-  publishItemToChannel,
-} from '../lib/channelWrites'
+import { publishItemToChannel } from '../lib/channelWrites'
 import { useFeedStore } from '../stores/feed'
 import { endorsedItemFor, usePinStore } from '../stores/pin'
 import { fakeDocStore as docStore } from './fakeModules'
@@ -139,18 +136,6 @@ describe('integration: a pin is recorded as an endorsement too', () => {
     const held = record(endorsements()[0])
     expect(held.ref).toBeUndefined()
     expect(JSON.stringify(held)).not.toContain(channel.channelID)
-  })
-
-  it('drops the author’s endorsement when the post is retracted', async () => {
-    // The count then falls to whoever still holds a copy — and the post survives because
-    // of them. This is the custody model as a number.
-    const { alice, channel } = await author()
-    const item = await post(alice, channel)
-    await settle(() => endorsements().length > 0)
-
-    await deleteItemFromChannel(channel, item.id)
-    await settle(() => endorsements().length === 0)
-    expect(endorsements()).toEqual([])
   })
 
   it('keeps one endorsement across an edit, moved to the new version', async () => {

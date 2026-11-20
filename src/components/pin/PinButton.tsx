@@ -1,17 +1,11 @@
 import { useState } from 'react'
-import { deleteItemFromChannel } from '../../lib/channelWrites'
+import { call } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { itemPinByteSize } from '../../lib/hooks/useChannelPinState'
 import { usePinState } from '../../lib/hooks/usePinState'
-import { objectIDsInManifests } from '../../lib/scopeRefs'
-import { useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
-import { useFeedStore } from '../../stores/feed'
-import {
-  objectIDsReferencedBy,
-  type PinInput,
-  usePinStore,
-} from '../../stores/pin'
+import { usePendingStore } from '../../stores/pending'
+import { type PinInput, usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
@@ -44,30 +38,26 @@ export function PinButton({ input }: { input: PinInput }) {
       if (confirmation !== 'DELETE') return
       setDeleting(true)
       try {
-        // Reference-safe eager cleanup: protect bytes still held by your other
-        // channels' manifests or any pin (e.g. an attachment kept as a library
-        // pin) so the retract doesn't yank them.
-        const protectedIDs = new Set([
-          ...objectIDsInManifests(
-            useFeedStore.getState().manifests,
-            ownedChannel.channelID,
-          ),
-          ...objectIDsReferencedBy(usePinStore.getState().pinned),
-        ])
-        // Commits the updated manifest to the locator + reflects it in the feed.
-        const { orphanedObjectIDs } = await deleteItemFromChannel(
-          ownedChannel,
-          input.item.id,
-          protectedIDs,
-        )
-        // Reclaim the orphaned bytes as a durable, retried journal action
-        // rather than a fire-and-forget delete.
-        useActionStore.getState().enqueueDeleteObjects({
-          objectIDs: orphanedObjectIDs,
-          label: `Reclaiming “${input.item.title || 'post'}”`,
-        })
-        usePinStore.getState().refreshAccount(client)
-        addToast('Item retracted')
+        // The Curator accepts the delete at once and finishes it in the background — out
+        // of the channel, reposts of it out of your other channels, your own endorsements
+        // withdrawn, the bytes nothing else holds freed (`pin_curator::pending`).
+        const id = crypto.randomUUID()
+        const command = {
+          verb: 'delete-post',
+          channelID: ownedChannel.channelID,
+          publishedAt: input.item.publishedAt,
+        } as const
+        const answer = await call(command, id)
+        if (answer.error) throw new Error(answer.error.message)
+        // Gone from your screens on the press, ahead of the read that will say the same.
+        const pending = usePendingStore.getState()
+        if (!pending.commands.some((c) => c.id === id)) {
+          pending.apply([
+            ...pending.commands,
+            { ...command, id, at: new Date().toISOString() },
+          ])
+        }
+        addToast('Deleting post')
       } catch (err) {
         addToast(err instanceof Error ? err.message : 'Delete failed')
       } finally {
