@@ -106,6 +106,7 @@ mod serve;
 pub mod settings;
 pub mod sightings;
 mod snapshot;
+pub mod staging;
 mod testnet;
 mod ticket;
 pub use channeldoc::{

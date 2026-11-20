@@ -53,9 +53,21 @@ iroh = { version = "1.0.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false }
+# Staged files: one API over a directory on disk natively and the origin's private file
+# system (OPFS) in a tab. Probed on Chromium, Firefox, WebKit and native in
+# pin-spikes/opfs-probe (2026-11-19).
+opfs = "0.3.1"
+# A lock held across awaits (a staged file's writer), on both targets.
+async-lock = "3"
+# `AsyncRead`, which an upload takes a staged file as. Already in the tree via sia_storage.
+tokio = { version = "1", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Creating the native staging directory.
+tokio = { version = "1", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "io-util", "fs"] }
 # Standing up a real in-memory doc per identity, so a PASS can run in a test rather
 # than only its pure parts being called. Already in the tree via iroh-docs, so it
 # costs nothing at build time.
