@@ -94,6 +94,7 @@ pub mod moderation;
 pub mod net;
 mod own_manifest;
 mod peer;
+pub mod pending;
 pub mod people;
 mod queue;
 mod reading;
@@ -142,6 +143,9 @@ pub use own_manifest::{
     OwnManifestContext,
 };
 pub use peer::ReadEndpoints;
+pub use pending::{
+    pending_once, run_pending_loop, PendingContext, PendingOutcome, Publisher, SiaPublisher,
+};
 pub use queue::{Priority, ResolutionQueue};
 #[cfg(test)]
 use reading::reading;

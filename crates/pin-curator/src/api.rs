@@ -132,6 +132,17 @@ pub enum Command {
         #[serde(default)]
         remove_cover: bool,
     },
+
+    /// Take one of this identity's posts down everywhere it is: out of its channel, its own
+    /// endorsements of it withdrawn, reposts of it out of this identity's other channels, and
+    /// the bytes nothing else references freed. ACCEPTED here and finished by the pending
+    /// loop (`crate::pending`), so the answer comes before any of it is done.
+    DeletePost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+    },
 }
 
 /// A command and the id the client chose for it.
@@ -148,6 +159,12 @@ pub struct Call {
 pub enum Read {
     /// This identity's settings, assembled.
     Settings,
+    /// The commands accepted and not yet finished, oldest first: `[{id, verb, …the command's
+    /// fields, at, lastError?}]`. What a client shows as in progress or failing, and what it
+    /// hides — a post being deleted is gone from this identity's screens from the moment
+    /// the command is accepted. Needs no settings: an empty list is an answer, not a
+    /// guess, since nothing pending can exist before the doc is restored.
+    Pending,
 }
 
 /// What kind of failure an error is, for a client to act on.
@@ -195,6 +212,14 @@ pub enum Write {
         collection: String,
         rkey: String,
     },
+    /// Write only when nothing is held there yet. A resent command is the same act, and
+    /// the record it made may have moved on since — a pending command records its progress
+    /// in itself — so a resend must not put it back to where it started.
+    Create {
+        collection: String,
+        rkey: String,
+        value: String,
+    },
 }
 
 /// What a command does: what it answers, and what it writes to get there.
@@ -219,6 +244,8 @@ pub enum Ask {
     /// Read this person into the crawl's index ahead of everything else: something is
     /// waiting on their directory.
     Resolve(String),
+    /// The pending loop, which finishes a command accepted as `pending/`.
+    Pending,
 }
 
 /// What a command answers when it changed nothing.
@@ -302,6 +329,7 @@ pub fn needs_settings(command: &Command) -> bool {
 /// and the integration tier's fake applies the same plan to its own.
 pub fn plan(
     app_key: &[u8; 32],
+    id: &str,
     command: &Command,
     settings: Option<&crate::settings::Settings>,
     now: &str,
@@ -627,6 +655,35 @@ pub fn plan(
             ))
         }
 
+        Command::DeletePost {
+            channel_id,
+            published_at,
+        } => {
+            if !held
+                .own_channels
+                .iter()
+                .any(|c| &c.channel_id == channel_id)
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{channel_id} is not a channel this identity owns"),
+                ));
+            }
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::delete_post(channel_id, published_at),
+                at: now.into(),
+                last_error: None,
+            };
+            Ok(changed(
+                vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                vec![Ask::Pending],
+            ))
+        }
+
         Command::DismissInvitation {
             channel_id,
             seat_id,
@@ -657,7 +714,7 @@ pub async fn call(ctx: &GestureContext, request: &str, now: &str) -> String {
         Ok(call) => call,
         Err((id, e)) => return answer(id, Err(e)),
     };
-    let outcome = run(ctx, &call.command, now).await;
+    let outcome = run(ctx, &call.id, &call.command, now).await;
     if let Err(e) = &outcome {
         log::warn!(
             "curator call {}: {:?}: {}",
@@ -671,17 +728,28 @@ pub async fn call(ctx: &GestureContext, request: &str, now: &str) -> String {
 
 /// A call parsed, or why not — with its id when the request got that far, so the client
 /// can still match the answer to what it sent.
+///
+/// An id that could not name a pending record (`pin_derive::valid_command_id`) is refused
+/// for every command, so what a client may send does not depend on which command it is.
 fn parse_call(request: &str) -> Result<Call, (Option<String>, ApiError)> {
-    serde_json::from_str(request).map_err(|e| {
+    let call: Call = serde_json::from_str(request).map_err(|e| {
         let id = serde_json::from_str::<serde_json::Value>(request)
             .ok()
             .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(String::from));
         (id, ApiError::new(ErrorKind::Invalid, e.to_string()))
-    })
+    })?;
+    if !pin_derive::valid_command_id(&call.id) {
+        return Err((
+            Some(call.id),
+            invalid("a command id is 1-64 of A-Z a-z 0-9 _ -"),
+        ));
+    }
+    Ok(call)
 }
 
 async fn run(
     ctx: &GestureContext,
+    id: &str,
     command: &Command,
     now: &str,
 ) -> Result<serde_json::Value, ApiError> {
@@ -690,7 +758,7 @@ async fn run(
     } else {
         None
     };
-    let planned = plan(&ctx.app_key, command, settings.as_ref(), now)?;
+    let planned = plan(&ctx.app_key, id, command, settings.as_ref(), now)?;
     for write in planned.writes {
         match write {
             Write::Put {
@@ -710,6 +778,26 @@ async fn run(
             Write::Delete { collection, rkey } => {
                 crate::delete_record(&ctx.doc, ctx.author_id, &collection, &rkey).await
             }
+            Write::Create {
+                collection,
+                rkey,
+                value,
+            } => match crate::read_record(&ctx.doc, &ctx.blobs, ctx.author_id, &collection, &rkey)
+                .await
+            {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => {
+                    crate::write_record(
+                        &ctx.doc,
+                        ctx.author_id,
+                        &collection,
+                        &rkey,
+                        value.into_bytes(),
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            },
         }
         .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
     }
@@ -719,6 +807,7 @@ async fn run(
             Ask::Engage => ctx.asks.engage(),
             Ask::Pull => ctx.asks.climb(),
             Ask::Resolve(did) => ctx.asks.resolve(&did, crate::Priority::First),
+            Ask::Pending => ctx.asks.finish_pending(),
         }
     }
     Ok(planned.ok)
@@ -764,8 +853,8 @@ pub fn plan_over(
                     .map_err(|e| ApiError::new(ErrorKind::Failed, e))
             };
             (
-                Some(call.id),
-                settings.and_then(|s| plan(app_key, &call.command, s.as_ref(), now)),
+                Some(call.id.clone()),
+                settings.and_then(|s| plan(app_key, &call.id, &call.command, s.as_ref(), now)),
             )
         }
     };
@@ -791,13 +880,51 @@ pub fn read_over(
     let outcome = match serde_json::from_str::<Read>(request) {
         Err(e) => Err(ApiError::new(ErrorKind::Invalid, e.to_string())),
         Ok(Read::Settings) if !restored => Err(not_loaded()),
-        Ok(Read::Settings) => crate::settings::assemble(app_key, entries)
-            .map_err(|e| ApiError::new(ErrorKind::Failed, e))
-            .and_then(|s| {
-                serde_json::to_value(s).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
-            }),
+        Ok(Read::Settings) => crate::settings::assemble(
+            app_key,
+            entries
+                .into_iter()
+                .filter(|e| e.collection != pin_derive::PENDING_COLLECTION)
+                .collect(),
+        )
+        .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+        .and_then(|s| {
+            serde_json::to_value(s).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+        }),
+        Ok(Read::Pending) => Ok(pending_view(
+            entries
+                .into_iter()
+                .filter(|e| e.collection == pin_derive::PENDING_COLLECTION)
+                .filter_map(|e| {
+                    let id = e.rkey.strip_suffix(';')?.to_string();
+                    serde_json::from_str(&e.value).ok().map(|p| (id, p))
+                })
+                .collect(),
+        )),
     };
     answer(None, outcome)
+}
+
+/// Pending commands as a client reads them. What a command recorded about its own progress
+/// (`removed`) is the server's, and stays out.
+fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_json::Value {
+    pending.sort_by(|a, b| a.1.at.cmp(&b.1.at).then_with(|| a.0.cmp(&b.0)));
+    serde_json::Value::Array(
+        pending
+            .into_iter()
+            .map(|(id, p)| {
+                let mut v = serde_json::to_value(&p.work).expect("a pending command serializes");
+                let o = v.as_object_mut().expect("work is an object");
+                o.remove("removed");
+                o.insert("id".into(), id.into());
+                o.insert("at".into(), p.at.into());
+                if let Some(e) = p.last_error {
+                    o.insert("lastError".into(), e.into());
+                }
+                v
+            })
+            .collect(),
+    )
 }
 
 /// Answer a read. `{"ok"}` or `{"error"}` as JSON.
@@ -808,6 +935,10 @@ pub async fn read(ctx: &GestureContext, request: &str) -> String {
             serde_json::to_value(settings)
                 .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
         }),
+        Ok(Read::Pending) => crate::pending::list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+            .await
+            .map(pending_view)
+            .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
     };
     answer(None, outcome)
 }
@@ -820,6 +951,7 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
             c.push(pin_derive::RESTORED_COLLECTION);
             c
         }
+        Read::Pending => vec![pin_derive::PENDING_COLLECTION],
     }
 }
 

@@ -27,6 +27,7 @@ pub struct Asks {
     deliver: (async_channel::Sender<()>, async_channel::Receiver<()>),
     engagement: (async_channel::Sender<()>, async_channel::Receiver<()>),
     pull: (async_channel::Sender<()>, async_channel::Receiver<()>),
+    pending: (async_channel::Sender<()>, async_channel::Receiver<()>),
     queue: crate::queue::ResolutionQueue,
 }
 
@@ -37,6 +38,7 @@ impl Default for Asks {
             deliver: async_channel::bounded(1),
             engagement: async_channel::bounded(1),
             pull: async_channel::bounded(1),
+            pending: async_channel::bounded(1),
             queue: Default::default(),
         }
     }
@@ -108,6 +110,16 @@ impl Asks {
     /// What the pull loop waits on.
     pub fn pull_asked(&self) -> Asked {
         Asked(self.pull.1.clone())
+    }
+
+    /// Ask the pending loop to look for commands to finish now: one was just accepted.
+    pub fn finish_pending(&self) {
+        let _ = self.pending.0.try_send(());
+    }
+
+    /// What the pending loop waits on.
+    pub fn pending_asked(&self) -> Asked {
+        Asked(self.pending.1.clone())
     }
 
     /// Whether the pull loop was asked since this was last called, taking the ask.
