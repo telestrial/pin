@@ -8,6 +8,7 @@
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/docs', async () =>
@@ -26,8 +27,10 @@ vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
 
+import { Home, type View } from '../components/Home'
 import { HomeFeed } from '../components/HomeFeed'
 import { PinSidebar } from '../components/pin/PinSidebar'
+import type { FeedEntry } from '../core/feed'
 import type { ItemRef } from '../core/types'
 import { command } from '../lib/api'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
@@ -113,6 +116,40 @@ describe('integration: deleting your own post', () => {
     // Accepted, not done: the record of it is what the Curator finishes from.
     expect(pendingKeys()).toHaveLength(1)
     expect(screen.getByText('Deleting a post')).toBeInTheDocument()
+  })
+
+  it("leaves the post's own page for where you came from", async () => {
+    const entry: FeedEntry = {
+      item: post,
+      channel: {
+        authorHandle: '',
+        authorDidDht: me.didDht,
+        channelID: channel.channelID,
+        name: 'Mine',
+      },
+    }
+    const came: View = {
+      kind: 'viewing-channel',
+      authorHandle: '',
+      channelID: channel.channelID,
+    }
+    let current: View = { kind: 'reading', entry, returnTo: came }
+    function Page() {
+      const [view, setView] = useState<View>(current)
+      current = view
+      return <Home view={view} setView={setView} />
+    }
+    render(<Page />)
+    await waitFor(() =>
+      expect(screen.getAllByText(BODY).length).toBeGreaterThan(0),
+    )
+
+    vi.spyOn(window, 'prompt').mockReturnValue('DELETE')
+    await userEvent.click(
+      screen.getByTitle('Retract from your channel and storage'),
+    )
+
+    await waitFor(() => expect(current).toBe(came))
   })
 
   it('stays gone on a device that only read the pending record', async () => {

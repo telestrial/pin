@@ -1,9 +1,12 @@
+import { useEffect } from 'react'
 import type { FeedChannel, FeedEntry } from '../core/feed'
+import { postKey } from '../core/feedView'
 import type { ItemRef } from '../core/types'
 import { command } from '../lib/api'
 import type { ThreadEntry } from '../lib/channelConversations'
 import { retractChannel } from '../lib/channelWrites'
 import { useChannelVisit } from '../lib/hooks/useChannelVisit'
+import { useDeletingPosts } from '../lib/hooks/usePending'
 import { opened } from '../lib/openedView'
 import { objectIDsInManifests } from '../lib/scopeRefs'
 import { useActionStore } from '../stores/actionQueue'
@@ -121,6 +124,17 @@ export function Home({
         ? view.channel
         : undefined
   useChannelVisit(pageChannel?.channelID, pageChannel?.authorDidDht)
+  // A post being deleted leaves every feed at once; its own page leaves with it, back to
+  // where you came from — whichever device of yours accepted the delete.
+  const deleting = useDeletingPosts()
+  const deletingThisPage =
+    view.kind === 'reading' &&
+    deleting.has(
+      postKey(view.entry.channel.channelID, view.entry.item.publishedAt),
+    )
+  useEffect(() => {
+    if (deletingThisPage && view.kind === 'reading') setView(view.returnTo)
+  }, [deletingThisPage, view, setView])
 
   function gotoCreating() {
     // Creating/publishing writes only to iroh/Sia now — no Bluesky session gate.
