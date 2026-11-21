@@ -107,7 +107,12 @@ pub enum PostFile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
+    /// Something already in this identity's scope — a library item — named where it stands.
+    /// Never this command's to delete.
     Held(pin_manifest::AttachmentRef),
+    /// A file uploaded for this post before it was accepted (`uploads::Uploads`). Made for
+    /// it, so a cancel gives it back.
+    Uploaded(pin_manifest::AttachmentRef),
 }
 
 /// What a deleted post leaves to clean up once it is out of its manifest.
@@ -141,7 +146,7 @@ impl Work {
                 .iter()
                 .filter_map(|f| match f {
                     PostFile::Staged { staged_id, .. } => Some(staged_id.as_str()),
-                    PostFile::Held(_) => None,
+                    PostFile::Held(_) | PostFile::Uploaded(_) => None,
                 })
                 .collect(),
             _ => Vec::new(),
@@ -153,10 +158,12 @@ impl Work {
 /// objects. Generic rather than `dyn` for the reason `net::Network` is.
 pub trait Publisher {
     /// Upload each reader as its own object, packed into shared slabs. Answers in input
-    /// order, each with the size and content hash of what was read.
+    /// order, each with the size and content hash of what was read. `on_shard` is called
+    /// once per shard sent.
     fn upload(
         &self,
         readers: Vec<StagedReader>,
+        on_shard: Option<pin_sia::ShardCallback>,
     ) -> impl Future<Output = Result<Vec<pin_sia::Uploaded>, String>>;
     /// Commit an owned channel's manifest: upload, point, and record it in the doc, as
     /// `own_manifest::commit_own_manifest` does.
@@ -173,9 +180,27 @@ pub trait Publisher {
 /// Sia itself.
 pub struct SiaPublisher(pub crate::OwnManifestContext);
 
+impl SiaPublisher {
+    /// Sia, for the identity a call runs as.
+    pub fn new(ctx: &crate::GestureContext, sia: Arc<pin_sia::Session>) -> Self {
+        SiaPublisher(crate::OwnManifestContext {
+            doc: ctx.doc.clone(),
+            blobs: ctx.blobs.clone(),
+            author_id: ctx.author_id,
+            app_key: ctx.app_key,
+            sia,
+            asks: ctx.asks.clone(),
+        })
+    }
+}
+
 impl Publisher for SiaPublisher {
-    async fn upload(&self, readers: Vec<StagedReader>) -> Result<Vec<pin_sia::Uploaded>, String> {
-        self.0.sia.upload_readers_packed(readers, None).await
+    async fn upload(
+        &self,
+        readers: Vec<StagedReader>,
+        on_shard: Option<pin_sia::ShardCallback>,
+    ) -> Result<Vec<pin_sia::Uploaded>, String> {
+        self.0.sia.upload_readers_packed(readers, on_shard).await
     }
 
     async fn commit(&self, channel_key: &[u8; 32], manifest_json: &str) -> Result<(), String> {
@@ -621,8 +646,17 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
             }
         }
     }
+    // Uploaded before the command was accepted, so made for it whether or not its own upload
+    // has run.
+    let uploaded: Vec<String> = files
+        .iter()
+        .filter_map(|f| match f {
+            PostFile::Uploaded(a) => a.object_id.clone(),
+            _ => None,
+        })
+        .collect();
     let Some(item) = item else {
-        return Ok(());
+        return give_back(ctx, uploaded).await;
     };
     let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
         .await?
@@ -651,9 +685,19 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     }
     let mut made = vec![item.id.clone()];
     for (file, attachment) in files.iter().zip(item.attachments.iter().flatten()) {
-        if let (PostFile::Staged { .. }, Some(object)) = (file, &attachment.object_id) {
+        if let (PostFile::Staged { .. } | PostFile::Uploaded(_), Some(object)) =
+            (file, &attachment.object_id)
+        {
             made.push(object.clone());
         }
+    }
+    give_back(ctx, made).await
+}
+
+/// Delete what a cancelled command made.
+async fn give_back<P: Publisher>(ctx: &PendingContext<P>, made: Vec<String>) -> Result<(), String> {
+    if made.is_empty() {
+        return Ok(());
     }
     let failed = ctx.publisher.delete_objects(made).await;
     if failed.is_empty() {
@@ -720,14 +764,14 @@ async fn publish_post<P: Publisher>(
                 body.clone().into_bytes()
             };
             readers.push(StagedReader::from_bytes(words));
-            let uploaded = ctx.publisher.upload(readers).await?;
+            let uploaded = ctx.publisher.upload(readers, None).await?;
             let (words, uploaded_files) =
                 uploaded.split_last().ok_or("the upload answered nothing")?;
             let mut uploaded_files = uploaded_files.iter();
             let mut attachments = Vec::with_capacity(files.len());
             for file in &files {
                 attachments.push(match file {
-                    PostFile::Held(held) => held.clone(),
+                    PostFile::Held(held) | PostFile::Uploaded(held) => held.clone(),
                     PostFile::Staged {
                         mime_type,
                         filename,
@@ -1073,6 +1117,7 @@ mod tests {
         async fn upload(
             &self,
             readers: Vec<StagedReader>,
+            on_shard: Option<pin_sia::ShardCallback>,
         ) -> Result<Vec<pin_sia::Uploaded>, String> {
             use tokio::io::AsyncReadExt;
             if {
@@ -1091,6 +1136,10 @@ mod tests {
                     .await
                     .map_err(|e| e.to_string())?;
                 objects.push(bytes);
+                // One "shard" per object: enough for a test to see progress reported.
+                if let Some(cb) = &on_shard {
+                    cb();
+                }
             }
             let mut s = self.state.lock().unwrap();
             let n = s.uploads.len();
@@ -1987,7 +2036,16 @@ mod tests {
         async fn call(&self, staging: &Staging, command: serde_json::Value) -> serde_json::Value {
             let request = serde_json::json!({ "id": "p1", "command": command }).to_string();
             serde_json::from_str(
-                &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                &crate::api::call_here(
+                    &self.gestures(),
+                    crate::api::Here {
+                        staging: Some(staging),
+                        uploads: None,
+                    },
+                    &request,
+                    NOW,
+                )
+                .await,
             )
             .unwrap()
         }
@@ -2267,6 +2325,299 @@ mod tests {
         assert_eq!(now.finished().await.unwrap(), vec![named]);
         assert!(!now.finished().await.unwrap().contains(&left));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    mod uploads {
+        use super::*;
+        use crate::uploads::{UploadFile, UploadRequest, Uploads};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn request(id: &str, staged: &[&str]) -> UploadRequest {
+            UploadRequest {
+                upload_id: id.into(),
+                files: staged
+                    .iter()
+                    .enumerate()
+                    .map(|(i, staged_id)| UploadFile {
+                        staged_id: (*staged_id).into(),
+                        mime_type: "image/png".into(),
+                        filename: Some(format!("f{i}.png")),
+                    })
+                    .collect(),
+            }
+        }
+
+        fn library() -> pin_manifest::AttachmentRef {
+            pin_manifest::AttachmentRef {
+                url: "sia://library".into(),
+                mime_type: "audio/mpeg".into(),
+                filename: None,
+                byte_size: 9,
+                content_hash: Some("hash".into()),
+                object_id: Some("library".into()),
+            }
+        }
+
+        impl Scene {
+            async fn call_on(
+                &self,
+                uploads: &Uploads,
+                command: serde_json::Value,
+            ) -> serde_json::Value {
+                let request = serde_json::json!({ "id": "p1", "command": command }).to_string();
+                serde_json::from_str(
+                    &crate::api::call_here(
+                        &self.gestures(),
+                        crate::api::Here {
+                            staging: None,
+                            uploads: Some(uploads),
+                        },
+                        &request,
+                        NOW,
+                    )
+                    .await,
+                )
+                .unwrap()
+            }
+        }
+
+        #[tokio::test]
+        async fn an_upload_answers_its_files_in_order_reports_progress_and_releases_them() {
+            let s = Scene::new().await;
+            let holder = Staging::memory();
+            let a = staged(&holder, b"first").await;
+            let b = staged(&holder, b"second one").await;
+            let uploads = Uploads::new();
+            let shards = Arc::new(AtomicUsize::new(0));
+            let counted = shards.clone();
+            let made = uploads
+                .upload(
+                    &s.publisher,
+                    &holder,
+                    request("u1", &[&a, &b]),
+                    Some(Arc::new(move || {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                    })),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                s.uploads(),
+                vec![vec![b"first".to_vec(), b"second one".to_vec()]]
+            );
+            assert_eq!(
+                made.iter()
+                    .map(|m| m.object_id.clone().unwrap())
+                    .collect::<Vec<_>>(),
+                ["up0-0", "up0-1"]
+            );
+            assert_eq!(made[1].byte_size, 10);
+            assert_eq!(made[1].filename.as_deref(), Some("f1.png"));
+            assert_eq!(
+                made[1].content_hash,
+                Some(pin_crypto::content_hash(b"second one"))
+            );
+            assert_eq!(shards.load(Ordering::SeqCst), 2);
+            assert!(holder.finished().await.unwrap().is_empty(), "released");
+            assert_eq!(uploads.finished("u1"), Some(made));
+        }
+
+        #[tokio::test]
+        async fn a_failed_upload_keeps_nothing_releases_its_files_and_can_be_tried_again() {
+            let s = Scene::new().await;
+            let holder = Staging::memory();
+            let a = staged(&holder, b"first").await;
+            let uploads = Uploads::new();
+            s.publisher.state.lock().unwrap().failing_uploads = 1;
+            assert!(uploads
+                .upload(&s.publisher, &holder, request("u1", &[&a]), None)
+                .await
+                .is_err());
+            assert!(uploads.finished("u1").is_none());
+            assert!(holder.finished().await.unwrap().is_empty(), "released");
+
+            let again = staged(&holder, b"first").await;
+            assert!(uploads
+                .upload(&s.publisher, &holder, request("u1", &[&again]), None)
+                .await
+                .is_ok());
+        }
+
+        #[tokio::test]
+        async fn an_abandoned_upload_is_deleted_whether_it_had_finished_or_not() {
+            let s = Scene::new().await;
+            let holder = Staging::memory();
+            let uploads = Arc::new(Uploads::new());
+
+            let a = staged(&holder, b"done").await;
+            uploads
+                .upload(&s.publisher, &holder, request("u1", &[&a]), None)
+                .await
+                .unwrap();
+            uploads.abandon(&s.publisher, "u1").await;
+            assert_eq!(s.deleted(), ["up0-0"]);
+            assert!(uploads.finished("u1").is_none());
+
+            // Given up while its shards are still going: it deletes what it made on landing.
+            let b = staged(&holder, b"going").await;
+            let marking = uploads.clone();
+            let answer = uploads
+                .upload(
+                    &s.publisher,
+                    &holder,
+                    request("u2", &[&b]),
+                    Some(Arc::new(move || {
+                        assert!(marking.give_up("u2").is_none());
+                    })),
+                )
+                .await;
+            assert!(answer.is_err());
+            assert_eq!(s.deleted(), ["up0-0", "up1-0"]);
+            assert!(uploads.finished("u2").is_none());
+
+            uploads.abandon(&s.publisher, "never").await;
+            assert_eq!(s.deleted().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_post_naming_an_upload_carries_its_files_and_takes_the_upload_over() {
+            let s = Scene::new().await;
+            let holder = Staging::memory();
+            let a = staged(&holder, b"photo").await;
+            let uploads = Uploads::new();
+            let made = uploads
+                .upload(&s.publisher, &holder, request("u1", &[&a]), None)
+                .await
+                .unwrap();
+
+            let answer = s
+                .call_on(
+                    &uploads,
+                    serde_json::json!({
+                        "verb": "publish-post",
+                        "channelIDs": [s.main_id()],
+                        "body": "look",
+                        "files": [
+                            serde_json::json!({ "from": "held", "url": "sia://library", "mimeType": "audio/mpeg", "byteSize": 9, "contentHash": "hash", "objectID": "library" }),
+                            { "from": "uploaded", "uploadID": "u1", "index": 0 },
+                        ],
+                    }),
+                )
+                .await;
+            assert_eq!(answer["ok"]["publishedAt"], NOW);
+            let (_, pending) = s.pending().await.remove(0);
+            let Work::PublishPost { files, device, .. } = &pending.work else {
+                panic!("a publish");
+            };
+            assert_eq!(
+                files,
+                &[
+                    PostFile::Held(library()),
+                    PostFile::Uploaded(made[0].clone())
+                ]
+            );
+            assert_eq!(device, &None, "nothing staged: any instance finishes it");
+            assert!(
+                uploads.finished("u1").is_none(),
+                "the record names them now"
+            );
+            uploads.abandon(&s.publisher, "u1").await;
+            assert!(s.deleted().is_empty());
+
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.uploads().len(), 2, "only the words go up again");
+            assert_eq!(s.uploads()[1], vec![b"look".to_vec()]);
+            let item = s.manifest_of(&s.main).await.items.remove(0);
+            assert_eq!(item.attachments, Some(vec![library(), made[0].clone()]));
+        }
+
+        #[tokio::test]
+        async fn a_post_naming_an_upload_not_finished_here_is_refused_and_the_upload_kept() {
+            let s = Scene::new().await;
+            let holder = Staging::memory();
+            let a = staged(&holder, b"photo").await;
+            let uploads = Uploads::new();
+            uploads
+                .upload(&s.publisher, &holder, request("u1", &[&a]), None)
+                .await
+                .unwrap();
+            let post = |file: serde_json::Value| {
+                serde_json::json!({
+                    "verb": "publish-post",
+                    "channelIDs": [s.main_id()],
+                    "files": [file],
+                })
+            };
+            let missing = s
+                .call_on(
+                    &uploads,
+                    post(serde_json::json!({ "from": "uploaded", "uploadID": "u9", "index": 0 })),
+                )
+                .await;
+            assert_eq!(missing["error"]["kind"], "not-found");
+            let past = s
+                .call_on(
+                    &uploads,
+                    post(serde_json::json!({ "from": "uploaded", "uploadID": "u1", "index": 1 })),
+                )
+                .await;
+            assert_eq!(past["error"]["kind"], "invalid");
+            assert!(s.pending().await.is_empty());
+            assert!(
+                uploads.finished("u1").is_some(),
+                "still the client's to name or abandon"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cancel_gives_back_uploaded_files_and_never_a_held_one() {
+            let uploaded = |id: &str| pin_manifest::AttachmentRef {
+                object_id: Some(id.into()),
+                url: format!("sia://{id}"),
+                ..library()
+            };
+            // Before the words went up.
+            let s = Scene::new().await;
+            s.accept_work(
+                "p1",
+                publish(
+                    &[s.main],
+                    "hi",
+                    vec![
+                        PostFile::Uploaded(uploaded("picked")),
+                        PostFile::Held(library()),
+                    ],
+                    None,
+                ),
+            )
+            .await;
+            s.cancel("p1").await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted(), ["picked"]);
+            assert!(s.uploads().is_empty());
+
+            // After: the words too.
+            let s = Scene::new().await;
+            s.publisher.state.lock().unwrap().failing_commits = 1;
+            s.accept_work(
+                "p1",
+                publish(
+                    &[s.main],
+                    "hi",
+                    vec![
+                        PostFile::Uploaded(uploaded("picked")),
+                        PostFile::Held(library()),
+                    ],
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            s.cancel("p1").await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted(), ["picked", "up0-0"]);
+            assert!(s.published_in(&s.main).await.is_none());
+        }
     }
 
     #[test]

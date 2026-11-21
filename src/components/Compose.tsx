@@ -2,11 +2,21 @@ import { Check } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AttachmentSource } from '../core/channels'
 import {
+  type AttachmentRef,
   type ItemRef,
   isValidAttachment,
   type OwnedChannel,
 } from '../core/types'
-import { type Command, call, type PostFile, stage } from '../lib/api'
+import {
+  abandonUpload,
+  type Command,
+  call,
+  discardStaged,
+  type PostFile,
+  type PostFileName,
+  stage,
+  upload,
+} from '../lib/api'
 import { NOTE_CHAR_LIMIT } from '../lib/constants'
 import { byteToChar, type DraftMention } from '../lib/facets'
 import { useActionStore } from '../stores/actionQueue'
@@ -28,38 +38,125 @@ import { ChannelAvatar } from './channel/ChannelAvatar'
 // the comment composer. What is here is only what is true of a POST: which voice you are
 // publishing as, editing one that already exists, and handing the bytes to a channel.
 //
-// A new post is a Curator command: its picked files are staged with the Curator on this
-// device, then `publish-post` names them, and the Curator uploads and commits in the
-// background. An edit still goes through the frontend's journal.
+// A new post is a Curator command, made once its bytes are up: its picked files are handed
+// to the Curator on this device and uploaded while the composer waits, showing how far
+// along they are, and only then does `publish-post` name them. So the post exists only once
+// its files do. An edit still goes through the frontend's journal.
 
-/** Publish a new post as a Curator command. Throws, keeping the draft, when it is refused
- *  or a file cannot be staged. */
+/** A publish under way, for giving back what it got to if the composer goes away first. */
+type PublishRun = {
+  /** Staged files not yet handed to an upload. */
+  staged: string[]
+  /** An upload not yet named by a post. */
+  uploadID?: string
+  /** The composer has gone; stop where this is. */
+  gone: boolean
+}
+
+/** `done` of `of` as a whole percentage, held under 100 until the work answers: an
+ *  upload's count is an estimate and can pass it. */
+function percent(done: number, of: number): string {
+  return `${Math.min(99, Math.floor((done / Math.max(of, 1)) * 100))}%`
+}
+
+/** Give back what a run got to: its staged files, and its upload's objects. Safe to call
+ *  more than once. */
+function releaseRun(run: PublishRun) {
+  for (const id of run.staged) void discardStaged(id)
+  run.staged = []
+  if (run.uploadID) void abandonUpload(run.uploadID)
+  run.uploadID = undefined
+}
+
+/** Publish a new post: its picked files up first, then the command naming them. `report`
+ *  hears how far along it is. Throws, keeping the draft, when a file will not go up or the
+ *  post is refused; what it got to is given back either way. */
 async function publishPost(
   channelID: string,
   submission: ComposerSubmission,
+  run: PublishRun,
+  report: (status: string) => void,
 ): Promise<void> {
-  const files: PostFile[] = []
+  try {
+    await publishPostRun(channelID, submission, run, report)
+  } catch (e) {
+    releaseRun(run)
+    throw e
+  }
+}
+
+async function publishPostRun(
+  channelID: string,
+  submission: ComposerSubmission,
+  run: PublishRun,
+  report: (status: string) => void,
+): Promise<void> {
+  const picked = submission.attachments.flatMap((a) =>
+    a.source === 'file' ? [a] : [],
+  )
+  let made: AttachmentRef[] = []
+  if (picked.length > 0) {
+    // Handing the files over reads them off the disk; uploading them is the long part.
+    const total = picked.reduce((n, a) => n + a.file.size, 0) || 1
+    let before = 0
+    const staged: { stagedID: string; mimeType: string; filename: string }[] =
+      []
+    for (const a of picked) {
+      const answer = await stage(a.file, (written) =>
+        report(`Preparing ${percent(before + written, total)}`),
+      )
+      if (answer.error)
+        throw new Error(`${a.filename}: ${answer.error.message}`)
+      run.staged.push(answer.ok.stagedID)
+      if (run.gone) return
+      before += a.file.size
+      staged.push({
+        stagedID: answer.ok.stagedID,
+        mimeType: a.mimeType,
+        filename: a.filename,
+      })
+    }
+    report('Uploading 0%')
+    const uploadID = crypto.randomUUID()
+    // The upload releases the staged files itself, whichever way it goes.
+    run.staged = []
+    run.uploadID = uploadID
+    const answer = await upload(uploadID, staged, (sent, expected) =>
+      report(`Uploading ${percent(sent, expected)}`),
+    )
+    if (answer.error) {
+      run.uploadID = undefined
+      throw new Error(answer.error.message)
+    }
+    if (run.gone) return
+    made = answer.ok
+  }
+  report('Publishing…')
+  // Named for the command by their place in the upload; recorded, for the row shown at
+  // once, as what the upload made.
+  const files: PostFileName[] = []
+  const recorded: PostFile[] = []
+  let index = 0
   for (const a of submission.attachments) {
     if (a.source === 'url') {
-      files.push({
-        from: 'held',
+      const held = {
+        from: 'held' as const,
         url: a.url,
         mimeType: a.mimeType,
         filename: a.filename,
         byteSize: a.byteSize,
         contentHash: a.contentHash,
         objectID: a.objectID,
-      })
+      }
+      files.push(held)
+      recorded.push(held)
       continue
     }
-    const staged = await stage(new Blob([a.bytes as Uint8Array<ArrayBuffer>]))
-    if (staged.error) throw new Error(`${a.filename}: ${staged.error.message}`)
-    files.push({
-      from: 'staged',
-      stagedID: staged.ok.stagedID,
-      mimeType: a.mimeType,
-      filename: a.filename,
-    })
+    if (!run.uploadID || !made[index])
+      throw new Error(`${a.filename}: the upload did not answer for it`)
+    files.push({ from: 'uploaded', uploadID: run.uploadID, index })
+    recorded.push({ from: 'uploaded', ...made[index] })
+    index++
   }
   const id = crypto.randomUUID()
   const command: Extract<Command, { verb: 'publish-post' }> = {
@@ -71,6 +168,8 @@ async function publishPost(
   }
   const answer = await call(command, id)
   if (answer.error) throw new Error(answer.error.message)
+  // The post names the upload now: nothing to give back.
+  run.uploadID = undefined
   // On your screens on the press, ahead of the read that will say the same.
   const { publishedAt } = answer.ok as { publishedAt: string }
   const pending = usePendingStore.getState()
@@ -78,7 +177,10 @@ async function publishPost(
     pending.apply([
       ...pending.commands,
       {
-        ...command,
+        verb: 'publish-post',
+        channelIDs: command.channelIDs,
+        ...(command.facets ? { facets: command.facets } : {}),
+        ...(recorded.length > 0 ? { files: recorded } : {}),
         body: submission.body,
         publishedAt,
         uploaded: false,
@@ -112,6 +214,21 @@ export function Compose({
   )
   const [voiceOpen, setVoiceOpen] = useState(false)
   const voiceWrapperRef = useRef<HTMLDivElement | null>(null)
+  // How far a publish has got, while one is under way.
+  const [progress, setProgress] = useState<string | null>(null)
+  const run = useRef<PublishRun | null>(null)
+
+  // Leaving while files are going up abandons them: what was staged or uploaded is given
+  // back, and the post is never made.
+  useEffect(
+    () => () => {
+      const r = run.current
+      if (!r) return
+      r.gone = true
+      releaseRun(r)
+    },
+    [],
+  )
 
   const channel =
     channels.find((c) => c.channelID === selectedID) ?? channels[0]
@@ -147,33 +264,45 @@ export function Compose({
     // clear a post that was never queued.
     if (!channel) throw new Error('No channel to publish to')
     if (!editing) {
+      const r: PublishRun = { staged: [], gone: false }
+      run.current = r
       try {
-        await publishPost(channel.channelID, submission)
+        await publishPost(channel.channelID, submission, r, (status) => {
+          if (!r.gone) setProgress(status)
+        })
       } catch (e) {
-        addToast(`Couldn't publish: ${e instanceof Error ? e.message : e}`)
+        if (!r.gone)
+          addToast(`Couldn't publish: ${e instanceof Error ? e.message : e}`)
         throw e
+      } finally {
+        if (run.current === r) run.current = null
+        if (!r.gone) setProgress(null)
       }
       return
     }
     if (!client) throw new Error('Not connected to Sia yet')
-    const attachmentSources: AttachmentSource[] = submission.attachments.map(
-      (a) =>
-        a.source === 'url'
-          ? {
-              kind: 'url',
-              url: a.url,
-              mimeType: a.mimeType,
-              filename: a.filename,
-              byteSize: a.byteSize,
-              contentHash: a.contentHash,
-              objectID: a.objectID,
-            }
-          : {
-              kind: 'bytes',
-              bytes: a.bytes,
-              mimeType: a.mimeType,
-              filename: a.filename,
-            },
+    // The journal keeps the bytes themselves, since a File would not survive the reload it
+    // exists for.
+    const attachmentSources: AttachmentSource[] = await Promise.all(
+      submission.attachments.map(
+        async (a): Promise<AttachmentSource> =>
+          a.source === 'url'
+            ? {
+                kind: 'url',
+                url: a.url,
+                mimeType: a.mimeType,
+                filename: a.filename,
+                byteSize: a.byteSize,
+                contentHash: a.contentHash,
+                objectID: a.objectID,
+              }
+            : {
+                kind: 'bytes',
+                bytes: new Uint8Array(await a.file.arrayBuffer()),
+                mimeType: a.mimeType,
+                filename: a.filename,
+              },
+      ),
     )
     // sdk.upload rejects 0-byte uploads (verified day-0). For attachment-only posts, encode
     // a single space so the body object is valid; the renderer reads summary (which stays
@@ -272,6 +401,8 @@ export function Compose({
       }
       placeholder="What are you thinking about?"
       submitLabel={editing ? 'Save' : 'Publish'}
+      busy={progress !== null}
+      busyLabel={progress ?? undefined}
       limit={{ unit: 'chars', max: NOTE_CHAR_LIMIT }}
       onSubmit={handleSubmit}
       mentionTarget={{ channelID: channel.channelID }}

@@ -12,12 +12,15 @@
 // the request rejects.
 
 import {
+  abandon_upload,
   curator_call,
   curator_read,
   curator_read_collections,
   stage_append,
   stage_begin,
+  stage_discard,
   stage_end,
+  upload_staged,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
@@ -62,24 +65,33 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
-  /** Accepted at once with the post's `publishedAt`; its files upload from the device that
-   *  staged them, then each channel is committed to. */
+  /** Accepted at once with the post's `publishedAt`; any staged files upload from the
+   *  device that staged them, then each channel is committed to. */
   | {
       verb: 'publish-post'
       channelIDs: string[]
       body?: string
       facets?: Facet[]
-      files?: PostFile[]
+      files?: PostFileName[]
     }
   /** Stop a publish that has not finished; the Curator gives back what it uploaded. A post
    *  that reached a channel first stays published. A delete cannot be cancelled. */
   | { verb: 'cancel'; commandID: string }
 
-/** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
+/** One of a new post's files as a command names it: staged on this device (`stage`), already
+ *  in this identity's scope (a library item), or made by an upload on this device
+ *  (`upload`), by its place in it. Mirrors `pin_curator::api::PostFileName`. */
+export type PostFileName =
+  | { from: 'staged'; stagedID: string; mimeType: string; filename?: string }
+  | ({ from: 'held' } & AttachmentRef)
+  | { from: 'uploaded'; uploadID: string; index: number }
+
+/** One of a pending post's files, as its record holds it. Mirrors
  *  `pin_curator::pending::PostFile`. */
 export type PostFile =
   | { from: 'staged'; stagedID: string; mimeType: string; filename?: string }
   | ({ from: 'held' } & AttachmentRef)
+  | ({ from: 'uploaded' } & AttachmentRef)
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
 export type Read = { read: 'settings' } | { read: 'pending' }
@@ -265,5 +277,76 @@ export async function stage(
     return { ok: { stagedID, durable, size } }
   } catch (e) {
     return { error: { kind: 'failed', message: String(e) } }
+  }
+}
+
+/** Let go of a staged file nothing will upload: a draft given up before its upload began. */
+export async function discardStaged(stagedID: string): Promise<void> {
+  try {
+    if (inTauri()) {
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('curator_stage_discard', { stagedId: stagedID })
+      return
+    }
+    await ensureWasm()
+    await stage_discard(stagedID)
+  } catch (e) {
+    // Swept once this process ends, which is the worst this costs.
+    console.warn(`discard staged ${stagedID}:`, e)
+  }
+}
+
+/** One staged file to upload. Mirrors `pin_curator::uploads::UploadFile`. */
+export type UploadFile = {
+  stagedID: string
+  mimeType: string
+  filename?: string
+}
+
+/** Upload staged files under `uploadID`, for `publish-post` to name as `uploaded`.
+ *  `onProgress` hears shards sent against an ESTIMATE of how many there will be, so `sent`
+ *  can pass `expected`. Answers the attachments, in order. The staged files are released
+ *  either way. */
+export async function upload(
+  uploadID: string,
+  files: UploadFile[],
+  onProgress?: (sent: number, expected: number) => void,
+): Promise<Answer<AttachmentRef[]>> {
+  const request = JSON.stringify({ uploadID, files })
+  try {
+    let raw: string
+    if (inTauri()) {
+      const { invoke, Channel } = await import('@tauri-apps/api/core')
+      const progress = new Channel<[number, number]>()
+      progress.onmessage = ([sent, expected]) => onProgress?.(sent, expected)
+      raw = await invoke<string>('curator_upload', {
+        request,
+        onProgress: progress,
+      })
+    } else {
+      await ensureWasm()
+      raw = await upload_staged(request, (sent: number, expected: number) =>
+        onProgress?.(sent, expected),
+      )
+    }
+    return { ok: JSON.parse(raw) as AttachmentRef[] }
+  } catch (e) {
+    return { error: { kind: 'failed', message: String(e) } }
+  }
+}
+
+/** Give up on an upload: what it made is deleted, now if it has finished and when it lands
+ *  if not. */
+export async function abandonUpload(uploadID: string): Promise<void> {
+  try {
+    if (inTauri()) {
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('curator_abandon_upload', { uploadId: uploadID })
+      return
+    }
+    await ensureWasm()
+    await abandon_upload(uploadID)
+  } catch (e) {
+    console.warn(`abandon upload ${uploadID}:`, e)
   }
 }

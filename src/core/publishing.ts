@@ -16,12 +16,16 @@ export type Publishing = {
   channelIDs: string[]
   body: string
   facets?: Facet[]
-  files?: ({ from: 'staged' } | ({ from: 'held' } & AttachmentRef))[]
+  files?: (
+    | { from: 'staged' }
+    | ({ from: 'held' | 'uploaded' } & AttachmentRef)
+  )[]
   publishedAt: string
 }
 
-/** One row per channel a publish goes to, among `channels`. Files still to upload have
- *  no address yet, so they are counted rather than shown. */
+/** One row per channel a publish goes to, among `channels`. A file already on Sia — held,
+ *  or uploaded before the post was made — is shown; one still to upload has no address yet,
+ *  so it is counted rather than shown. */
 export function publishingEntries(
   publishes: readonly Publishing[],
   channels: Readonly<Record<string, FeedChannel>>,
@@ -29,9 +33,7 @@ export function publishingEntries(
   return publishes.flatMap((p) => {
     const files = p.files ?? []
     const held = files.flatMap((f) =>
-      f.from === 'held'
-        ? [attachment(f as { from: 'held' } & AttachmentRef)]
-        : [],
+      f.from === 'staged' ? [] : [attachment(f)],
     )
     const uploading = files.length - held.length
     return p.channelIDs.flatMap((channelID) => {
@@ -62,7 +64,7 @@ export function publishingEntries(
 function attachment({
   from: _,
   ...ref
-}: { from: 'held' } & AttachmentRef): AttachmentRef {
+}: { from: 'held' | 'uploaded' } & AttachmentRef): AttachmentRef {
   return ref
 }
 

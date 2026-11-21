@@ -404,7 +404,12 @@ pub async fn curator_call(request: String) -> Result<String, JsValue> {
     #[cfg(target_arch = "wasm32")]
     {
         let staging = staging().await;
-        Ok(pin_curator::api::call_staged(&ctx, Some(&staging), &request, &now_iso()).await)
+        let uploads = UPLOADS.with(Rc::clone);
+        let here = pin_curator::api::Here {
+            staging: Some(&staging),
+            uploads: Some(&uploads),
+        };
+        Ok(pin_curator::api::call_here(&ctx, here, &request, &now_iso()).await)
     }
     #[cfg(not(target_arch = "wasm32"))]
     Ok(pin_curator::api::call(&ctx, &request, &now_iso()).await)
@@ -459,6 +464,79 @@ pub async fn stage_end(staged_id: String) -> Result<f64, JsValue> {
     Ok(size as f64)
 }
 
+/// Let go of a staged file nothing will upload: a draft given up before its upload began.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn stage_discard(staged_id: String) -> Result<(), JsValue> {
+    staging().await.remove(&staged_id).await.map_err(je)
+}
+
+// -- uploads --------------------------------------------------------------------
+//
+// A post's files uploaded before the post is made, kept here under the client's upload id
+// until `publish-post` names them or the client abandons them (`pin_curator::uploads`).
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static UPLOADS: Rc<pin_curator::uploads::Uploads> = Rc::new(pin_curator::uploads::Uploads::new());
+}
+
+/// Upload staged files under the request's upload id: `{uploadID, files: [{stagedID,
+/// mimeType, filename?}]}`. Calls `on_progress(sent, expected)` per shard sent; `expected`
+/// is an estimate, and `sent` can pass it. Answers the attachments, in order, as JSON.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn upload_staged(
+    request: String,
+    on_progress: js_sys::Function,
+) -> Result<String, JsValue> {
+    let request: pin_curator::uploads::UploadRequest =
+        serde_json::from_str(&request).map_err(je)?;
+    let ctx = engine_ctx()?;
+    let staging = staging().await;
+    let mut total = 0;
+    for file in &request.files {
+        total += staging
+            .size(&file.staged_id)
+            .await
+            .map_err(je)?
+            .unwrap_or(0);
+    }
+    let expected = pin_sia::packed_upload_shards(total) as f64;
+    let sent = std::cell::Cell::new(0.0);
+    let on_shard: pin_sia::ShardCallback = Arc::new(move || {
+        sent.set(sent.get() + 1.0);
+        let _ = on_progress.call2(
+            &JsValue::NULL,
+            &JsValue::from_f64(sent.get()),
+            &JsValue::from_f64(expected),
+        );
+    });
+    let uploads = UPLOADS.with(Rc::clone);
+    let made = uploads
+        .upload(
+            &pin_curator::SiaPublisher::new(&ctx, sia()),
+            &staging,
+            request,
+            Some(on_shard),
+        )
+        .await
+        .map_err(je)?;
+    serde_json::to_string(&made).map_err(je)
+}
+
+/// Give up on an upload: what it made is deleted, now or when it lands.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn abandon_upload(upload_id: String) -> Result<(), JsValue> {
+    let ctx = engine_ctx()?;
+    let uploads = UPLOADS.with(Rc::clone);
+    uploads
+        .abandon(&pin_curator::SiaPublisher::new(&ctx, sia()), &upload_id)
+        .await;
+    Ok(())
+}
+
 /// Answer a read from the Curator's API.
 #[wasm_bindgen]
 pub async fn curator_read(request: String) -> Result<String, JsValue> {
@@ -478,8 +556,9 @@ pub fn curator_read_collections(request: String) -> Result<Vec<String>, JsValue>
 
 /// A command planned over records handed in — `pin_curator::api::plan_over`, for the
 /// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
-/// `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
-/// pending record a cancel names.
+/// `device` and `staged` are what its stand-in staging store holds, `pending_json` the
+/// pending record a cancel names, and `uploaded_json` its finished uploads as
+/// `{uploadID: [attachment]}`.
 #[wasm_bindgen]
 pub fn api_plan_over(
     app_key_hex: String,
@@ -489,6 +568,7 @@ pub fn api_plan_over(
     device: Option<String>,
     staged: Vec<String>,
     pending_json: Option<String>,
+    uploaded_json: Option<String>,
     now: String,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(&app_key_hex)
@@ -498,6 +578,10 @@ pub fn api_plan_over(
         device,
         staged: staged.into_iter().collect(),
         pending: pending_json.and_then(|j| serde_json::from_str(&j).ok()),
+        uploaded: match uploaded_json {
+            Some(j) => serde_json::from_str(&j).map_err(je)?,
+            None => Default::default(),
+        },
     };
     Ok(pin_curator::api::plan_over(
         &app_key, &request, entries, restored, local, &now,

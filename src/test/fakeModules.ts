@@ -35,6 +35,7 @@ import {
   comment_collection,
   comment_plan,
   comment_withdrawal_plan,
+  content_hash,
   curator_read_collections,
   decrypt_for_channel,
   derive_did_dht_seed,
@@ -1134,6 +1135,52 @@ class FakeCuratorError extends Error {
 export const fakeStaged = new Map<string, Uint8Array>()
 export const FAKE_STAGING_DEVICE = 'f'.repeat(32)
 
+/** The upload registry's stand-in (`pin_curator::uploads`): what each finished upload made,
+ *  until a post names it or it is abandoned. Its objects go into the fake world, so a post
+ *  naming them renders. */
+export const fakeUploads = new Map<
+  string,
+  {
+    url: string
+    mimeType: string
+    filename?: string
+    byteSize: number
+    contentHash: string
+    objectID: string
+  }[]
+>()
+/** Object ids an abandoned upload deleted. */
+export const fakeAbandoned: string[] = []
+const uploadsInFlight = new Set<string>()
+const abandonedInFlight = new Set<string>()
+let uploadHold: (() => Promise<void>) | null = null
+
+/** Hold every upload part-way — after it has reported progress, before it answers — until
+ *  `hold` resolves; null lets them through. */
+export function holdFakeUploads(hold: (() => Promise<void>) | null): void {
+  uploadHold = hold
+}
+
+function deleteAbandoned(made: { objectID: string }[]) {
+  for (const a of made) {
+    getCurrentWorld().objects.delete(a.objectID)
+    fakeAbandoned.push(a.objectID)
+  }
+}
+
+/** The finished uploads a command names, as `api::local_for` gathers them. */
+function named_uploads(command: unknown): Record<string, unknown> {
+  const files = (command as { files?: { from?: string; uploadID?: string }[] })
+    .files
+  const out: Record<string, unknown> = {}
+  for (const f of files ?? []) {
+    if (f.from !== 'uploaded' || !f.uploadID) continue
+    const made = fakeUploads.get(f.uploadID)
+    if (made) out[f.uploadID] = made
+  }
+  return out
+}
+
 export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
@@ -1153,6 +1200,7 @@ export function fakeApiModule() {
         FAKE_STAGING_DEVICE,
         [...fakeStaged.keys()],
         pending ? new TextDecoder().decode(pending) : undefined,
+        JSON.stringify(named_uploads(command)),
         new Date().toISOString(),
       ),
     ) as {
@@ -1191,10 +1239,66 @@ export function fakeApiModule() {
       )
     }
     const { ok, error } = planned.answer
+    // The record names them now, as `api::run` hands them over.
+    if (!error)
+      for (const id of Object.keys(named_uploads(command)))
+        fakeUploads.delete(id)
     return error ? { error } : { ok }
   }
   return {
     call,
+    discardStaged: async (stagedID: string) => {
+      fakeStaged.delete(stagedID)
+    },
+    upload: async (
+      uploadID: string,
+      files: { stagedID: string; mimeType: string; filename?: string }[],
+      onProgress?: (sent: number, expected: number) => void,
+    ) => {
+      await ensureWasm()
+      const world = getCurrentWorld()
+      const made = files.map((f, i) => {
+        const bytes = fakeStaged.get(f.stagedID)
+        if (!bytes) throw new Error(`no staged file ${f.stagedID}`)
+        fakeStaged.delete(f.stagedID)
+        const id = world.nextObjectID()
+        world.objects.set(id, {
+          id,
+          bytes,
+          createdAt: new Date(),
+          metadata: '',
+        })
+        // One more expected than there are files, so a test can hold an upload part-way.
+        onProgress?.(i + 1, files.length + 1)
+        return {
+          url: fakeShareURL(id),
+          mimeType: f.mimeType,
+          ...(f.filename ? { filename: f.filename } : {}),
+          byteSize: bytes.length,
+          contentHash: content_hash(bytes),
+          objectID: id,
+        }
+      })
+      uploadsInFlight.add(uploadID)
+      await uploadHold?.()
+      uploadsInFlight.delete(uploadID)
+      // Given up on while going: what it made is deleted on landing, as Rust does.
+      if (abandonedInFlight.delete(uploadID)) {
+        deleteAbandoned(made)
+        return { error: { kind: 'failed', message: 'abandoned' } }
+      }
+      fakeUploads.set(uploadID, made)
+      return { ok: made }
+    },
+    abandonUpload: async (uploadID: string) => {
+      if (uploadsInFlight.has(uploadID)) {
+        abandonedInFlight.add(uploadID)
+        return
+      }
+      const made = fakeUploads.get(uploadID)
+      fakeUploads.delete(uploadID)
+      deleteAbandoned(made ?? [])
+    },
     stage: async (file: Blob) => {
       const bytes = new Uint8Array(await file.arrayBuffer())
       const stagedID = Array.from(crypto.getRandomValues(new Uint8Array(16)))

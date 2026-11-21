@@ -758,7 +758,7 @@ fn gesture_ctx(
 }
 
 /// The running engine's context, acting as the identity it was opened with.
-fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
+pub(crate) fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
     let engine = current_engine(state)?;
     Ok(pin_curator::GestureContext {
         doc: engine.doc.clone(),
@@ -776,6 +776,7 @@ pub async fn curator_call(
     app: tauri::AppHandle,
     state: tauri::State<'_, CuratorState>,
     staging: tauri::State<'_, crate::staging::StagingState>,
+    uploads: tauri::State<'_, crate::staging::UploadsState>,
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
@@ -787,7 +788,11 @@ pub async fn curator_call(
         .inspect_err(|e| log::warn!("curator staging: {e}"))
         .ok();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    Ok(pin_curator::api::call_staged(&ctx, staging.as_deref(), &request, &now).await)
+    let here = pin_curator::api::Here {
+        staging: staging.as_deref(),
+        uploads: Some(&uploads.0),
+    };
+    Ok(pin_curator::api::call_here(&ctx, here, &request, &now).await)
 }
 
 /// Answer a read from the Curator's API.

@@ -1,10 +1,13 @@
 // Publishing a post, as the screen sees it.
 //
-// A post is a Curator command: its picked files are staged on this device, `publish-post`
-// names them and is accepted at once with the post's moment, and the pending loop uploads
-// and commits in the background (`pin_curator::pending`, tested there). What this tier owns
-// is the screen's half: the post is a row from the press, marked as publishing, and becomes
-// the real post when its channel's record holds it — whichever instance committed it.
+// A post is a Curator command made once its bytes are up: its picked files are staged on
+// this device and uploaded while the composer waits, then `publish-post` names the upload
+// and is accepted at once with the post's moment, and the pending loop uploads the words and
+// commits in the background (`pin_curator::pending` and `uploads`, tested there). What this
+// tier owns is the screen's half: the composer waits on the files and says how far along
+// they are, leaving gives them back, the post is a row from the press, marked as publishing,
+// and becomes the real post when its channel's record holds it — whichever instance
+// committed it.
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -39,8 +42,10 @@ import { usePendingStore } from '../stores/pending'
 import { useToastStore } from '../stores/toast'
 import {
   fakeDocStore as docStore,
-  FAKE_STAGING_DEVICE,
+  fakeAbandoned,
   fakeStaged,
+  fakeUploads,
+  holdFakeUploads,
 } from './fakeModules'
 import {
   authorCreateChannel,
@@ -112,6 +117,9 @@ describe('integration: publishing a post', () => {
     resetAllStores()
     usePendingStore.setState({ commands: [] })
     fakeStaged.clear()
+    fakeUploads.clear()
+    fakeAbandoned.length = 0
+    holdFakeUploads(null)
     await owningAChannel()
   })
 
@@ -149,34 +157,33 @@ describe('integration: publishing a post', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Publish' }))
 
-    // Accepted: the file staged here, the record naming it and this device.
+    // Accepted once the file was up: the record names what the upload made, and no device,
+    // since nothing is left that only this one holds.
     await waitFor(() => expect(pendingRecords()).toHaveLength(1))
     const { work } = pendingRecords()[0].value as {
       work: {
         verb: string
         body: string
-        device: string
+        device?: string
         publishedAt: string
-        files: { from: string; stagedID: string; filename: string }[]
+        files: { from: string; objectID: string; filename: string }[]
       }
     }
     expect(work.verb).toBe('publish-post')
     expect(work.body).toBe(BODY)
-    expect(work.device).toBe(FAKE_STAGING_DEVICE)
+    expect(work.device).toBeUndefined()
     expect(work.files).toHaveLength(1)
     expect(work.files[0]).toMatchObject({
-      from: 'staged',
+      from: 'uploaded',
       filename: 'harbour.png',
     })
-    expect(
-      new TextDecoder().decode(fakeStaged.get(work.files[0].stagedID)),
-    ).toBe('png bytes')
+    expect(fakeStaged.size).toBe(0)
+    expect(fakeUploads.size).toBe(0)
 
-    // On screen at once, as publishing, its file still to upload.
+    // On screen at once, as publishing, with its file.
     expect(await screen.findByText(BODY)).toBeInTheDocument()
-    expect(
-      screen.getByText('Publishing — uploading 1 file…'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('Publishing…')).toBeInTheDocument()
+    expect(await screen.findByAltText('harbour.png')).toBeInTheDocument()
 
     // The Curator commits; the row is the post now, though the record is still there.
     await curatorCommits(work.publishedAt)
@@ -213,6 +220,63 @@ describe('integration: publishing a post', () => {
     await waitFor(() => expect(screen.queryByText(BODY)).toBeNull())
     expect(screen.getByText('Cancelling…')).toBeInTheDocument()
     expect(pendingRecords()[0].value.cancelled).toBe(true)
+  })
+
+  it('waits on its files, saying how far along, and makes no post until they are up', async () => {
+    let release = () => {}
+    holdFakeUploads(() => new Promise<void>((r) => (release = r)))
+    render(<Compose channels={useAuthStore.getState().myChannels} />)
+    const user = userEvent.setup()
+    const box = await screen.findByPlaceholderText(
+      'What are you thinking about?',
+    )
+    await user.click(box)
+    await user.type(box, BODY)
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['png bytes'], 'harbour.png', { type: 'image/png' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Publish' }))
+
+    const waiting = await screen.findByRole('button', { name: 'Uploading 50%' })
+    expect(waiting).toBeDisabled()
+    expect(pendingRecords()).toHaveLength(0)
+
+    release()
+    await waitFor(() => expect(pendingRecords()).toHaveLength(1))
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(screen.queryByRole('button', { name: /^Uploading/ })).toBeNull()
+  })
+
+  it('leaving while its files go up gives them back and makes no post', async () => {
+    let release = () => {}
+    holdFakeUploads(() => new Promise<void>((r) => (release = r)))
+    const { unmount } = render(
+      <Compose channels={useAuthStore.getState().myChannels} />,
+    )
+    const user = userEvent.setup()
+    const box = await screen.findByPlaceholderText(
+      'What are you thinking about?',
+    )
+    await user.click(box)
+    await user.type(box, BODY)
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['png bytes'], 'harbour.png', { type: 'image/png' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await screen.findByRole('button', { name: 'Uploading 50%' })
+
+    unmount()
+    release()
+    await waitFor(() => expect(fakeAbandoned).toHaveLength(1))
+    expect(fakeUploads.size).toBe(0)
+    expect(pendingRecords()).toHaveLength(0)
+    expect(
+      useToastStore
+        .getState()
+        .toasts.some((t) => t.message.startsWith("Couldn't publish")),
+    ).toBe(false)
   })
 
   it('a refused publish keeps the draft', async () => {

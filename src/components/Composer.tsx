@@ -37,8 +37,9 @@ import { MentionPicker } from './MentionPicker'
 
 /** One file or item on a draft, before anything has been published.
  *
- *  Two sources, and the difference is whether the bytes exist anywhere yet. `bytes` is
- *  something picked off the disk, held in memory with a blob URL so it can be previewed
+ *  Two sources, and the difference is whether the bytes exist anywhere yet. `file` is
+ *  something picked off the disk, kept as the browser's handle to it — never read into
+ *  memory here, so a large one attaches at once — with a blob URL so it can be previewed
  *  before it is uploaded. `url` is something ALREADY in this identity's Sia scope — an
  *  armed library item, or an attachment already on the post being edited — which is
  *  referenced rather than re-uploaded.
@@ -49,11 +50,11 @@ import { MentionPicker } from './MentionPicker'
 export type AttachmentDraft =
   | {
       tempID: string
-      source: 'bytes'
+      source: 'file'
       filename: string
       mimeType: string
       kind: AttachmentKind
-      bytes: Uint8Array
+      file: Blob
       blobURL: string
     }
   | {
@@ -225,7 +226,7 @@ export function Composer({
     setExpanded(true)
   }
 
-  async function attachFiles(files: File[]) {
+  function attachFiles(files: File[]) {
     if (files.length === 0) return
     setCapError(null)
     // A cap of zero means the answer has not come back yet rather than "none allowed", so
@@ -244,21 +245,19 @@ export function Composer({
       // publish something missing files the person believed they had attached.
       setCapError(capMessage)
     }
-    const read = await Promise.all(
-      taken.map(async (file) => {
-        const mimeType = file.type || 'application/octet-stream'
-        return {
-          tempID: newTempID(),
-          source: 'bytes' as const,
-          filename: file.name || 'file',
-          mimeType,
-          kind: kindForMime(mimeType),
-          bytes: new Uint8Array(await file.arrayBuffer()),
-          blobURL: URL.createObjectURL(file),
-        }
-      }),
-    )
-    setAttachments((prev) => [...prev, ...read])
+    const picked = taken.map((file) => {
+      const mimeType = file.type || 'application/octet-stream'
+      return {
+        tempID: newTempID(),
+        source: 'file' as const,
+        filename: file.name || 'file',
+        mimeType,
+        kind: kindForMime(mimeType),
+        file,
+        blobURL: URL.createObjectURL(file),
+      }
+    })
+    setAttachments((prev) => [...prev, ...picked])
     setExpanded(true)
   }
 
@@ -266,7 +265,7 @@ export function Composer({
     setCapError(null)
     setAttachments((prev) => {
       const target = prev.find((a) => a.tempID === tempID)
-      if (target?.source === 'bytes') URL.revokeObjectURL(target.blobURL)
+      if (target?.source === 'file') URL.revokeObjectURL(target.blobURL)
       // Only something that was ALREADY published needs giving back. A chip added and
       // removed in one sitting never landed anywhere, and an armed library item is still
       // referenced by the library, so neither is reclaimable.
@@ -280,7 +279,7 @@ export function Composer({
 
   function releaseBlobURLs() {
     for (const a of attachments) {
-      if (a.source === 'bytes') URL.revokeObjectURL(a.blobURL)
+      if (a.source === 'file') URL.revokeObjectURL(a.blobURL)
     }
   }
 
@@ -336,7 +335,7 @@ export function Composer({
   function handleDrop(e: React.DragEvent) {
     e.preventDefault()
     setIsDragging(false)
-    void attachFiles(Array.from(e.dataTransfer.files))
+    attachFiles(Array.from(e.dataTransfer.files))
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -487,7 +486,7 @@ export function Composer({
               multiple
               hidden
               onChange={(e) => {
-                void attachFiles(Array.from(e.target.files ?? []))
+                attachFiles(Array.from(e.target.files ?? []))
                 // Cleared so picking the same file twice in a row still fires a change.
                 e.target.value = ''
               }}
@@ -549,8 +548,8 @@ function AttachmentChip({
         <X className="size-3.5" aria-hidden />
       </button>
 
-      {attachment.source === 'bytes' ? (
-        <BytesChipBody attachment={attachment} />
+      {attachment.source === 'file' ? (
+        <FileChipBody attachment={attachment} />
       ) : (
         <UrlChipBody attachment={attachment} />
       )}
@@ -558,17 +557,17 @@ function AttachmentChip({
   )
 }
 
-function BytesChipBody({
+function FileChipBody({
   attachment,
 }: {
-  attachment: Extract<AttachmentDraft, { source: 'bytes' }>
+  attachment: Extract<AttachmentDraft, { source: 'file' }>
 }) {
   return (
     <MediaPreview
       previewURL={attachment.blobURL}
       kind={attachment.kind}
       filename={attachment.filename}
-      byteSize={attachment.bytes.length}
+      byteSize={attachment.file.size}
     />
   )
 }

@@ -109,6 +109,7 @@ mod snapshot;
 pub mod staging;
 mod testnet;
 mod ticket;
+pub mod uploads;
 pub use channeldoc::{
     channel_docs_once, run_channel_doc_loop, ChannelDocContext, ChannelDocOutcome,
 };

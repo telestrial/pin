@@ -146,8 +146,9 @@ pub enum Command {
 
     /// Publish a post — words, files, or both — to some of this identity's channels.
     /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
-    /// the files go up from the device that staged them, then each channel is committed to.
-    /// A staged file has to be held on the device the command is made on.
+    /// any staged files go up from the device that staged them, then each channel is
+    /// committed to. A staged file, or an upload, has to be held on the device the command
+    /// is made on.
     PublishPost {
         #[serde(rename = "channelIDs")]
         channel_ids: Vec<String>,
@@ -156,7 +157,7 @@ pub enum Command {
         #[serde(default)]
         facets: Option<Vec<pin_manifest::Facet>>,
         #[serde(default)]
-        files: Vec<crate::pending::PostFile>,
+        files: Vec<PostFileName>,
     },
 
     /// Stop a publish that has not finished: the Curator gives back what it uploaded and
@@ -169,6 +170,37 @@ pub enum Command {
     },
 }
 
+/// One of a new post's files, as a command names it.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "from", rename_all = "kebab-case")]
+pub enum PostFileName {
+    /// A picked file staged on this device, uploaded by the pending loop.
+    Staged {
+        #[serde(rename = "stagedID")]
+        staged_id: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(default)]
+        filename: Option<String>,
+    },
+    /// Something already in this identity's scope — a library item — named where it stands.
+    Held(pin_manifest::AttachmentRef),
+    /// A file an upload on this device made (`uploads::Uploads`): the upload, and the file's
+    /// place in it.
+    Uploaded {
+        #[serde(rename = "uploadID")]
+        upload_id: String,
+        index: usize,
+    },
+}
+
+/// Where a command runs: this device's staged files and uploads, where it has them.
+#[derive(Default, Clone, Copy)]
+pub struct Here<'a> {
+    pub staging: Option<&'a crate::staging::Staging>,
+    pub uploads: Option<&'a crate::uploads::Uploads>,
+}
+
 /// What only the device running a command can say: the staged files it holds, and which
 /// store holds them. Gathered before planning, so the plan stays pure.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -179,6 +211,8 @@ pub struct Local {
     pub staged: std::collections::HashSet<String>,
     /// The pending record a cancel names, as the doc holds it.
     pub pending: Option<crate::pending::Pending>,
+    /// What each finished upload the command names made, by upload id.
+    pub uploaded: std::collections::HashMap<String, Vec<pin_manifest::AttachmentRef>>,
 }
 
 /// A command and the id the client chose for it.
@@ -750,32 +784,52 @@ pub fn plan(
             if body.is_empty() && files.is_empty() {
                 return Err(invalid("a post is words, files, or both"));
             }
-            let staged: Vec<&String> = files
-                .iter()
-                .filter_map(|f| match f {
-                    crate::pending::PostFile::Staged { staged_id, .. } => Some(staged_id),
-                    crate::pending::PostFile::Held(_) => None,
-                })
-                .collect();
-            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
-                return Err(ApiError::new(
-                    ErrorKind::NotFound,
-                    format!("no staged file {missing} on this device"),
-                ));
+            let mut post_files = Vec::with_capacity(files.len());
+            let mut staged = false;
+            for file in files {
+                post_files.push(match file {
+                    PostFileName::Staged {
+                        staged_id,
+                        mime_type,
+                        filename,
+                    } => {
+                        if !local.staged.contains(staged_id) {
+                            return Err(ApiError::new(
+                                ErrorKind::NotFound,
+                                format!("no staged file {staged_id} on this device"),
+                            ));
+                        }
+                        staged = true;
+                        crate::pending::PostFile::Staged {
+                            staged_id: staged_id.clone(),
+                            mime_type: mime_type.clone(),
+                            filename: filename.clone(),
+                        }
+                    }
+                    PostFileName::Held(a) => crate::pending::PostFile::Held(a.clone()),
+                    PostFileName::Uploaded { upload_id, index } => {
+                        let made = local.uploaded.get(upload_id).ok_or_else(|| {
+                            ApiError::new(
+                                ErrorKind::NotFound,
+                                format!("no finished upload {upload_id} on this device"),
+                            )
+                        })?;
+                        let a = made.get(*index).ok_or_else(|| {
+                            invalid(&format!("upload {upload_id} has no file {index}"))
+                        })?;
+                        crate::pending::PostFile::Uploaded(a.clone())
+                    }
+                });
             }
             let work = crate::pending::Work::PublishPost {
                 channel_ids: channel_ids.clone(),
                 body: body.clone(),
                 facets: facets.clone().filter(|f| !f.is_empty()),
-                files: files.clone(),
+                files: post_files,
                 published_at: now.into(),
-                // The files are here until they are uploaded; a post with none can be
-                // uploaded by any instance.
-                device: if staged.is_empty() {
-                    None
-                } else {
-                    local.device.clone()
-                },
+                // Staged files are here until they are uploaded; a post with none can be
+                // finished by any instance.
+                device: if staged { local.device.clone() } else { None },
                 item: None,
             };
             let pending = crate::pending::Pending {
@@ -837,21 +891,16 @@ pub fn plan(
 /// Run a command. Answers `{"id", "ok"}` or `{"id", "error"}` as JSON; `id` is absent only
 /// when the request did not read far enough to have one.
 pub async fn call(ctx: &GestureContext, request: &str, now: &str) -> String {
-    call_staged(ctx, None, request, now).await
+    call_here(ctx, Here::default(), request, now).await
 }
 
-/// `call` on a device with a staging store, whose staged files a command may name.
-pub async fn call_staged(
-    ctx: &GestureContext,
-    staging: Option<&crate::staging::Staging>,
-    request: &str,
-    now: &str,
-) -> String {
+/// `call` on a device with staged files or uploads, which a command may name.
+pub async fn call_here(ctx: &GestureContext, here: Here<'_>, request: &str, now: &str) -> String {
     let call: Call = match parse_call(request) {
         Ok(call) => call,
         Err((id, e)) => return answer(id, Err(e)),
     };
-    let outcome = run(ctx, staging, &call.id, &call.command, now).await;
+    let outcome = run(ctx, here, &call.id, &call.command, now).await;
     if let Err(e) = &outcome {
         log::warn!(
             "curator call {}: {:?}: {}",
@@ -886,7 +935,7 @@ fn parse_call(request: &str) -> Result<Call, (Option<String>, ApiError)> {
 
 async fn run(
     ctx: &GestureContext,
-    staging: Option<&crate::staging::Staging>,
+    here: Here<'_>,
     id: &str,
     command: &Command,
     now: &str,
@@ -896,7 +945,7 @@ async fn run(
     } else {
         None
     };
-    let local = local_for(ctx, staging, command).await?;
+    let local = local_for(ctx, here, command).await?;
     let planned = plan(&ctx.app_key, id, command, settings.as_ref(), &local, now)?;
     for write in planned.writes {
         match write {
@@ -955,6 +1004,12 @@ async fn run(
         }
         .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
     }
+    // The record now names what they made, so nothing here may delete it.
+    if let Some(uploads) = here.uploads {
+        for upload_id in local.uploaded.keys() {
+            uploads.forget(upload_id);
+        }
+    }
     for ask in planned.asks {
         match ask {
             Ask::Directory => ctx.asks.publish_directory(),
@@ -970,9 +1025,19 @@ async fn run(
 /// What this device holds of what a command names.
 async fn local_for(
     ctx: &GestureContext,
-    staging: Option<&crate::staging::Staging>,
+    here: Here<'_>,
     command: &Command,
 ) -> Result<Local, ApiError> {
+    let mut uploaded = std::collections::HashMap::new();
+    if let (Command::PublishPost { files, .. }, Some(uploads)) = (command, here.uploads) {
+        for file in files {
+            if let PostFileName::Uploaded { upload_id, .. } = file {
+                if let Some(made) = uploads.finished(upload_id) {
+                    uploaded.insert(upload_id.clone(), made);
+                }
+            }
+        }
+    }
     let pending = match command {
         Command::Cancel { command_id } if pin_derive::valid_command_id(command_id) => {
             crate::read_record(
@@ -988,16 +1053,17 @@ async fn local_for(
         }
         _ => None,
     };
-    let Some(staging) = staging else {
+    let Some(staging) = here.staging else {
         return Ok(Local {
             pending,
+            uploaded,
             ..Local::default()
         });
     };
     let mut staged = std::collections::HashSet::new();
     if let Command::PublishPost { files, .. } = command {
         for file in files {
-            if let crate::pending::PostFile::Staged { staged_id, .. } = file {
+            if let PostFileName::Staged { staged_id, .. } = file {
                 let held = staging
                     .size(staged_id)
                     .await
@@ -1012,6 +1078,7 @@ async fn local_for(
         device: Some(staging.device().to_string()),
         staged,
         pending,
+        uploaded,
     })
 }
 

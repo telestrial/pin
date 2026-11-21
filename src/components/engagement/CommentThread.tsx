@@ -75,18 +75,18 @@ const FILE_CAP_UNKNOWN = 0
  *  requires one and every reader self-checks the URL against it, so there is nothing
  *  honest to put there. Only items predating the field are affected.
  *
- *  Pure, and it runs at enqueue: the bytes have to be read off the File before the action
- *  is journaled, since a File handle would not survive the reload the journal exists for. */
-function splitDrafts(drafts: AttachmentDraft[]): {
+ *  It runs at enqueue: the bytes have to be read off the File before the action is
+ *  journaled, since a File handle would not survive the reload the journal exists for. */
+async function splitDrafts(drafts: AttachmentDraft[]): Promise<{
   sources: CommentFileSource[]
   referenced: UploadedCommentFile[]
-} {
+}> {
   const referenced: UploadedCommentFile[] = []
   const sources: CommentFileSource[] = []
   for (const a of drafts) {
-    if (a.source === 'bytes') {
+    if (a.source === 'file') {
       sources.push({
-        bytes: a.bytes,
+        bytes: new Uint8Array(await a.file.arrayBuffer()),
         mimeType: a.mimeType,
         filename: a.filename,
       })
@@ -232,7 +232,7 @@ export function CommentThread({
   // carrying its own — the record points at objects in the commenter's own scope.
   async function submit(submission: ComposerSubmission) {
     if (!storedKeyHex) throw new Error('Not signed in')
-    const { sources, referenced } = splitDrafts(submission.attachments)
+    const { sources, referenced } = await splitDrafts(submission.attachments)
     if (sources.length > 0 && !client) {
       const message = 'Not connected to Sia yet'
       setError(message)

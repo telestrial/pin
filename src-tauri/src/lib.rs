@@ -127,6 +127,7 @@ pub fn run() {
         .manage(sia::SiaState::default())
         .manage(pkarr::PkarrState::default())
         .manage(staging::StagingState::default())
+        .manage(staging::UploadsState::default())
         .invoke_handler(tauri::generate_handler![
             curator::start_curator,
             curator::curator_status,
@@ -143,6 +144,9 @@ pub fn run() {
             staging::curator_stage_begin,
             staging::curator_stage_append,
             staging::curator_stage_end,
+            staging::curator_stage_discard,
+            staging::curator_upload,
+            staging::curator_abandon_upload,
             curator::curator_read,
             curator::curator_read_collections,
             curator::curator_ask_after_own_act,
