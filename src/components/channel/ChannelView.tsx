@@ -8,6 +8,7 @@ import {
   portalKey,
 } from '../../core/feed'
 import { viewFeed } from '../../core/feedView'
+import { withPublishing } from '../../core/publishing'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
 import type { ChannelProfile } from '../../lib/channelLocator'
 import { listRecords, subscribeDocChanges } from '../../lib/docs'
@@ -20,7 +21,7 @@ import {
 import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { useModeration } from '../../lib/hooks/useModeration'
-import { useDeletingPosts } from '../../lib/hooks/usePending'
+import { useDeletingPosts, usePublishing } from '../../lib/hooks/usePending'
 import { usePendingRequests } from '../../lib/hooks/usePendingRequests'
 import { useShownManifests } from '../../lib/hooks/useShownManifests'
 import { renderMarkdown } from '../../lib/markdown'
@@ -242,6 +243,7 @@ export function ChannelView({
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const moderation = useModeration()
   const deleting = useDeletingPosts()
+  const publishing = usePublishing()
   // The owned channel itself, not just whether it is owned: removing a dead portal is a
   // write, and a write needs the channel's key. myChannels is the authority on that —
   // the owner's own subscription carries the same key, but only because owners
@@ -447,8 +449,16 @@ export function ChannelView({
       const from = contributingChannelOf(e)
       return from.authorHandle === authorHandle && from.channelID === channelID
     })
-    return viewFeed(filtered, moderation, view)
+    return viewFeed(
+      withPublishing(
+        filtered,
+        publishing.filter((p) => p.channel.channelID === channelID),
+      ),
+      moderation,
+      view,
+    )
   }, [
+    publishing,
     entries,
     authorHandle,
     channelID,

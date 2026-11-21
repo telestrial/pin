@@ -6,11 +6,13 @@ import {
   isValidAttachment,
   type OwnedChannel,
 } from '../core/types'
+import { type Command, call, type PostFile, stage } from '../lib/api'
 import { NOTE_CHAR_LIMIT } from '../lib/constants'
 import { byteToChar, type DraftMention } from '../lib/facets'
 import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { usePendingStore } from '../stores/pending'
 import { useToastStore } from '../stores/toast'
 import { kindForMime } from './AttachmentMedia'
 import {
@@ -25,6 +27,67 @@ import { ChannelAvatar } from './channel/ChannelAvatar'
 // previewing files, dragging onto it, the limit, the buttons — is `Composer`, shared with
 // the comment composer. What is here is only what is true of a POST: which voice you are
 // publishing as, editing one that already exists, and handing the bytes to a channel.
+//
+// A new post is a Curator command: its picked files are staged with the Curator on this
+// device, then `publish-post` names them, and the Curator uploads and commits in the
+// background. An edit still goes through the frontend's journal.
+
+/** Publish a new post as a Curator command. Throws, keeping the draft, when it is refused
+ *  or a file cannot be staged. */
+async function publishPost(
+  channelID: string,
+  submission: ComposerSubmission,
+): Promise<void> {
+  const files: PostFile[] = []
+  for (const a of submission.attachments) {
+    if (a.source === 'url') {
+      files.push({
+        from: 'held',
+        url: a.url,
+        mimeType: a.mimeType,
+        filename: a.filename,
+        byteSize: a.byteSize,
+        contentHash: a.contentHash,
+        objectID: a.objectID,
+      })
+      continue
+    }
+    const staged = await stage(new Blob([a.bytes as Uint8Array<ArrayBuffer>]))
+    if (staged.error) throw new Error(`${a.filename}: ${staged.error.message}`)
+    files.push({
+      from: 'staged',
+      stagedID: staged.ok.stagedID,
+      mimeType: a.mimeType,
+      filename: a.filename,
+    })
+  }
+  const id = crypto.randomUUID()
+  const command: Extract<Command, { verb: 'publish-post' }> = {
+    verb: 'publish-post',
+    channelIDs: [channelID],
+    body: submission.body,
+    ...(submission.facets.length > 0 ? { facets: submission.facets } : {}),
+    ...(files.length > 0 ? { files } : {}),
+  }
+  const answer = await call(command, id)
+  if (answer.error) throw new Error(answer.error.message)
+  // On your screens on the press, ahead of the read that will say the same.
+  const { publishedAt } = answer.ok as { publishedAt: string }
+  const pending = usePendingStore.getState()
+  if (!pending.commands.some((c) => c.id === id)) {
+    pending.apply([
+      ...pending.commands,
+      {
+        ...command,
+        body: submission.body,
+        publishedAt,
+        uploaded: false,
+        id,
+        at: publishedAt,
+      },
+    ])
+  }
+}
 
 export type ComposeEditMode = {
   item: ItemRef
@@ -79,11 +142,20 @@ export function Compose({
   // fallback, empty now that there's no atproto handle.
   const handleForAvatar = ''
 
-  function handleSubmit(submission: ComposerSubmission) {
+  async function handleSubmit(submission: ComposerSubmission) {
     // Thrown rather than returned, so the composer keeps the draft. Returning quietly would
     // clear a post that was never queued.
-    if (!client) throw new Error('Not connected to Sia yet')
     if (!channel) throw new Error('No channel to publish to')
+    if (!editing) {
+      try {
+        await publishPost(channel.channelID, submission)
+      } catch (e) {
+        addToast(`Couldn't publish: ${e instanceof Error ? e.message : e}`)
+        throw e
+      }
+      return
+    }
+    if (!client) throw new Error('Not connected to Sia yet')
     const attachmentSources: AttachmentSource[] = submission.attachments.map(
       (a) =>
         a.source === 'url'
@@ -121,13 +193,11 @@ export function Compose({
         facets: submission.facets.length > 0 ? submission.facets : undefined,
       },
       channelIDs: [channel.channelID],
-      editingItemID: editing?.item.id,
-      removedAttachmentObjectIDs: editing
-        ? submission.removedOriginalObjectIDs
-        : undefined,
+      editingItemID: editing.item.id,
+      removedAttachmentObjectIDs: submission.removedOriginalObjectIDs,
     })
-    addToast(editing ? 'Queued for save' : 'Queued for publish')
-    editing?.onCancel()
+    addToast('Queued for save')
+    editing.onCancel()
   }
 
   return (

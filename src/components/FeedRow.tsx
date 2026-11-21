@@ -177,6 +177,33 @@ export function FeedRow({
     )
   }
 
+  // On its way: shown from the press, with nothing to open or gesture at until its channel
+  // holds it — the gestures would name a post nobody else can read yet.
+  if (entry.publishing) {
+    const { uploading } = entry.publishing
+    return (
+      <li>
+        <PostRow
+          identity={{ kind: 'channel', channel }}
+          at={item.publishedAt}
+          onOpenChannel={(c) => onChannelClick(c.authorHandle, c.channelID)}
+          onOpenPerson={onHandleClick}
+        >
+          <PostBody
+            item={item}
+            channelID={channel.channelID}
+            onHandleClick={onHandleClick}
+          />
+          <p className="text-xs text-neutral-500">
+            {uploading > 0
+              ? `Publishing — uploading ${uploading} ${uploading === 1 ? 'file' : 'files'}…`
+              : 'Publishing…'}
+          </p>
+        </PostRow>
+      </li>
+    )
+  }
+
   return (
     <li>
       <PostRow

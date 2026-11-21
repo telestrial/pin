@@ -159,7 +159,7 @@ export async function heldSettings(): Promise<Settings> {
 // The channel's current published manifest, read back off its locator (the
 // same path a reader uses). Helpers read-modify-write against this instead of
 // threading the manifest through the test.
-async function loadChannelManifest(
+export async function loadChannelManifest(
   author: FakeAccount,
   channel: { channelKey: string },
 ): Promise<ChannelManifest> {

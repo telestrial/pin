@@ -1,8 +1,9 @@
 import { useEffect, useMemo } from 'react'
 import type { FeedEntry } from '../core/feed'
 import { viewFeed } from '../core/feedView'
+import { withPublishing } from '../core/publishing'
 import { useModeration } from '../lib/hooks/useModeration'
-import { useDeletingPosts } from '../lib/hooks/usePending'
+import { useDeletingPosts, usePublishing } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { useReadChannels } from '../stores/reading'
@@ -30,6 +31,7 @@ export function HomeFeed({
   const refresh = useFeedStore((s) => s.refresh)
   const moderation = useModeration()
   const deleting = useDeletingPosts()
+  const publishing = usePublishing()
 
   useEffect(() => {
     if (lastRefreshedAt === null) {
@@ -40,12 +42,12 @@ export function HomeFeed({
   // Home is where things reach you, so it leaves out what you muted — see `hideMuted`.
   const sortedEntries = useMemo(
     () =>
-      viewFeed(entries, moderation, {
+      viewFeed(withPublishing(entries, publishing), moderation, {
         order: sortOrder,
         hideMuted: true,
         deleting,
       }),
-    [entries, sortOrder, moderation, deleting],
+    [entries, publishing, sortOrder, moderation, deleting],
   )
 
   return (

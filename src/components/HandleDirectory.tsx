@@ -10,6 +10,7 @@ import {
   includedOnProfile,
   PROFILE_FEED_LIMIT,
 } from '../core/profileFeed'
+import { withPublishing } from '../core/publishing'
 import {
   CHANNEL_MANIFEST_VERSION,
   type ChannelManifest,
@@ -31,7 +32,7 @@ import {
 } from '../lib/hooks/useFollowers'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import { useModeration } from '../lib/hooks/useModeration'
-import { useDeletingPosts } from '../lib/hooks/usePending'
+import { useDeletingPosts, usePublishing } from '../lib/hooks/usePending'
 import { useShownManifests } from '../lib/hooks/useShownManifests'
 import { type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
@@ -600,6 +601,8 @@ function LoadedDirectory({
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const moderation = useModeration()
   const deleting = useDeletingPosts()
+  // Your own posts on their way, on your own profile, in the channels it shows.
+  const publishing = usePublishing()
   // These channels are not in the feed store, so tell portal resolution they are on screen,
   // and render their reposts from the cache it fills — the one every list reads.
   const shownManifests = useMemo(
@@ -616,7 +619,17 @@ function LoadedDirectory({
   const entries = useMemo(
     () =>
       viewFeed(
-        buildProfileFeed(did, ownChannels, renderable(portals)),
+        withPublishing(
+          buildProfileFeed(did, ownChannels, renderable(portals)),
+          publishing.filter(
+            (p) =>
+              p.channel.authorDidDht === did &&
+              ownChannels.some(
+                (c) =>
+                  c.channelID === p.channel.channelID && includedOnProfile(c),
+              ),
+          ),
+        ),
         moderation,
         {
           order: sortOrder,
@@ -625,7 +638,7 @@ function LoadedDirectory({
           deleting,
         },
       ),
-    [did, ownChannels, portals, moderation, sortOrder, deleting],
+    [did, ownChannels, portals, moderation, sortOrder, deleting, publishing],
   )
   // Through the same predicate the feed builds on, rather than a second spelling of it —
   // the two disagreeing would render a heading over a feed that excluded everything.

@@ -1128,6 +1128,11 @@ class FakeCuratorError extends Error {
   }
 }
 
+/** The staging store's stand-in: the files staged in this process, by staged id, and the
+ *  device they are staged on. Bytes kept whole, since nothing here uploads them. */
+export const fakeStaged = new Map<string, Uint8Array>()
+export const FAKE_STAGING_DEVICE = 'f'.repeat(32)
+
 export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
@@ -1138,8 +1143,8 @@ export function fakeApiModule() {
         JSON.stringify({ id, command }),
         held.entries,
         held.restored,
-        undefined,
-        [],
+        FAKE_STAGING_DEVICE,
+        [...fakeStaged.keys()],
         new Date().toISOString(),
       ),
     ) as {
@@ -1169,6 +1174,15 @@ export function fakeApiModule() {
   }
   return {
     call,
+    stage: async (file: Blob) => {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const stagedID = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+      fakeStaged.set(stagedID, bytes)
+      return { ok: { stagedID, durable: true, size: bytes.length } }
+    },
+    STAGE_PIECE_BYTES: 4 * 1024 * 1024,
     CuratorError: FakeCuratorError,
     command: async (command: unknown) => {
       const answer = (await call(command)) as {

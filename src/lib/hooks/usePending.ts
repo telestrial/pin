@@ -1,6 +1,9 @@
 import { useEffect, useMemo } from 'react'
+import type { FeedChannel, FeedEntry } from '../../core/feed'
+import { publishingEntries } from '../../core/publishing'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
+import { useFeedStore } from '../../stores/feed'
 import { postKey, usePendingStore } from '../../stores/pending'
 import { read, readCollections } from '../api'
 import { openDocs, subscribeDocChanges } from '../docs'
@@ -74,4 +77,29 @@ export function useDeletingPosts(): ReadonlySet<string> {
       ),
     [commands],
   )
+}
+
+/** Rows for the posts this identity is publishing, one per channel each goes to: on screen
+ *  from the press, until the channel holds the post (`withPublishing` drops them then). */
+export function usePublishing(): FeedEntry[] {
+  const commands = usePendingStore((s) => s.commands)
+  const myChannels = useAuthStore((s) => s.myChannels)
+  const myDidDht = useAuthStore((s) => s.myDidDht)
+  const manifests = useFeedStore((s) => s.manifests)
+  return useMemo(() => {
+    const channels: Record<string, FeedChannel> = {}
+    for (const c of myChannels) {
+      channels[c.channelID] = {
+        authorHandle: '',
+        authorDidDht: myDidDht ?? undefined,
+        channelID: c.channelID,
+        name: c.name,
+        avatar: manifests[c.channelID]?.avatar,
+      }
+    }
+    return publishingEntries(
+      commands.flatMap((c) => (c.verb === 'publish-post' ? [c] : [])),
+      channels,
+    )
+  }, [commands, myChannels, myDidDht, manifests])
 }

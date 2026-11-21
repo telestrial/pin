@@ -14,6 +14,7 @@ import { useCuratorAutostart } from './lib/hooks/useCuratorAutostart'
 import { useCuratorLoops } from './lib/hooks/useCuratorLoops'
 import { useDocRestore } from './lib/hooks/useDocRestore'
 import { useModerationSync } from './lib/hooks/useModeration'
+import { useOwnManifests } from './lib/hooks/useOwnManifests'
 import { usePending } from './lib/hooks/usePending'
 import { usePinDocsMirror } from './lib/hooks/usePinDocsMirror'
 import { usePortalResolution } from './lib/hooks/usePortalResolution'
@@ -78,6 +79,7 @@ export default function App() {
   useDocRestore()
   useSettings()
   usePending()
+  useOwnManifests()
   usePinDocsMirror()
   useSnapshotPointer()
   useReading()
