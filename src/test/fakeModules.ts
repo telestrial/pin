@@ -124,6 +124,25 @@ export function expireChannelPointer(channelKey: Uint8Array): void {
   getCurrentWorld().pkarr.delete(locatorKeyFor(channelKey))
 }
 
+/** A channel's manifest pointer naming the deleted marker, as its author's delete leaves it
+ *  (`pin_curator::pending`, `delete-channel`). */
+export function markChannelDeletedInWorld(channelKey: Uint8Array): void {
+  getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
+    { name: '_c0', value: channel_deleted_pointer() },
+  ])
+}
+
+/** What a channel's delete ends with, in the fake world: its manifest object reclaimed and
+ *  its locator naming the deleted marker. */
+export function deleteChannelInWorld(channelKey: Uint8Array): void {
+  const world = getCurrentWorld()
+  for (const { value } of world.pkarr.get(locatorKeyFor(channelKey)) ?? []) {
+    const id = fakeObjectID(value)
+    if (id) world.objects.delete(id)
+  }
+  markChannelDeletedInWorld(channelKey)
+}
+
 /** Nobody answers for a channel's manifest pointer. */
 export function unanswerChannelPointer(channelKey: Uint8Array): void {
   fakeUnansweredKeys.add(locatorKeyFor(channelKey))
@@ -264,12 +283,6 @@ export function fakeChannelLocatorNativeModule() {
     republishPointer: async (channelKey: Uint8Array, itemURL: string) => {
       getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
         { name: '_c0', value: itemURL },
-      ])
-    },
-
-    markChannelDeleted: async (channelKey: Uint8Array) => {
-      getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
-        { name: '_c0', value: channel_deleted_pointer() },
       ])
     },
 

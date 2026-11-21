@@ -19,7 +19,6 @@ export const channel_fetch_conversations: (a: number, b: number, c: number, d: n
 export const channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const channel_fetch_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const channel_id: (a: number, b: number) => [number, number, number, number];
-export const channel_mark_deleted: (a: number, b: number) => any;
 export const channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const channel_open_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -95,7 +94,6 @@ export const manifest_create_channel: (a: number, b: number, c: number, d: numbe
 export const manifest_delete_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const manifest_edit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_edit_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
-export const manifest_enumerate_retract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const manifest_remove_attachment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const manifest_remove_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_stamp_conversations: (a: number, b: number, c: number) => [number, number, number, number];

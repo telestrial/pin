@@ -27,7 +27,11 @@ function PendingRow({
 }) {
   const addToast = useToastStore((s) => s.addToast)
   const title =
-    c.verb === 'publish-post' ? 'Publishing a post' : 'Deleting a post'
+    c.verb === 'publish-post'
+      ? 'Publishing a post'
+      : c.verb === 'delete-channel'
+        ? 'Deleting a channel'
+        : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE

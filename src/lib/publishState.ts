@@ -16,13 +16,12 @@
 // share URL's fragment IS that object's decryption key.
 
 import {
-  published_channel_rkey,
   published_collection,
   published_settings_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { decryptForChannel, derivePublishedKey } from '../core/crypto'
 import { ensureWasm } from '../core/wasm'
-import { deleteRecord, getRecord, openDocs } from './docs'
+import { getRecord, openDocs } from './docs'
 
 /** One publisher's current Sia object, plus the generation it just superseded.
  *  `olderId` is kept ALIVE deliberately where a grace window is wanted (see
@@ -31,16 +30,6 @@ export type PublishedObject = {
   id: string
   url?: string
   olderId?: string
-}
-
-/** The rkey for one channel's publish state.
- *
- *  From Rust, because the Curator's keep-alive loop reads these records: a divergence
- *  wouldn't error, it would just find nothing, and a locator nobody republishes ages
- *  off the DHT until the channel stops resolving for its subscribers. */
-export async function channelPublishKey(channelID: string): Promise<string> {
-  await ensureWasm()
-  return published_channel_rkey(channelID)
 }
 
 /** The rkey for the settings snapshot's publish state. From Rust for the same reason:
@@ -80,19 +69,5 @@ export async function readPublished(
     return JSON.parse(json) as PublishedObject
   } catch {
     return null
-  }
-}
-
-/** Forget what we published under this rkey — for when the thing itself is gone
- *  (a retracted channel), so the record doesn't outlive its subject. */
-export async function clearPublished(
-  appKeyHex: string,
-  rkey: string,
-): Promise<void> {
-  try {
-    await openDocs(appKeyHex)
-    await deleteRecord(await collection(), rkey)
-  } catch {
-    // A stray record is small and opaque; the next publish overwrites it anyway.
   }
 }

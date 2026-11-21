@@ -153,12 +153,6 @@ export function channel_fetch_tallies(channel_key: Uint8Array, author: string, i
 export function channel_id(channel_key: Uint8Array): string;
 
 /**
- * Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`, keeping the
- * marker for this identity's instances to answer with (`pin_curator::mark_own_deleted`).
- */
-export function channel_mark_deleted(channel_key: Uint8Array): Promise<void>;
-
-/**
  * Open a sealed object of a given kind with K. The integration tier's fakes read the
  * channel's counts and words through this, so they check kind as the real fetches do.
  */
@@ -666,13 +660,6 @@ export function manifest_edit_channel(manifest_json: string, patch_json: string,
  * Replace an item's content, keeping its place in the channel's chronology.
  */
 export function manifest_edit_item(manifest_json: string, old_item_id: string, new_item_json: string, removed_attachment_object_ids: string[], now: string): string;
-
-/**
- * Enumerate what a whole-channel retract leaves behind. `manifest_json` is empty when
- * the locator no longer resolves — a retract whose target is already gone still
- * succeeds, having nothing to enumerate.
- */
-export function manifest_enumerate_retract(manifest_json: string, protected_object_ids: string[]): string;
 
 /**
  * Retract a single attachment, leaving the post and its other files in place.
@@ -1327,7 +1314,6 @@ export interface InitOutput {
     readonly channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_fetch_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_id: (a: number, b: number) => [number, number, number, number];
-    readonly channel_mark_deleted: (a: number, b: number) => any;
     readonly channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_open_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -1403,7 +1389,6 @@ export interface InitOutput {
     readonly manifest_delete_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly manifest_edit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_edit_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
-    readonly manifest_enumerate_retract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly manifest_remove_attachment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly manifest_remove_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_stamp_conversations: (a: number, b: number, c: number) => [number, number, number, number];

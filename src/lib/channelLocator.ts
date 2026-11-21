@@ -28,7 +28,7 @@ import {
   resolveProfile,
 } from './channelLocatorNative'
 import { warmChannelTallies } from './channelTallies'
-import { deleteRecord, getRecord, openDocs, putRecord } from './docs'
+import { getRecord, openDocs, putRecord } from './docs'
 import { deriveDidDht } from './pkarr'
 
 // Collection in the shared iroh-docs doc where resolved subscribed-channel
@@ -200,20 +200,6 @@ export async function readOwnManifest(
     )
   } catch {
     return null
-  }
-}
-
-/** Forget an owned channel's manifest — for a retract, so the record doesn't outlive
- *  the channel. */
-export async function forgetOwnManifest(
-  appKeyHex: string,
-  channelID: string,
-): Promise<void> {
-  try {
-    await openDocs(appKeyHex)
-    await deleteRecord(OWN_COLLECTION, channelID)
-  } catch {
-    // A stray record is small, sealed, and overwritten by the next publish.
   }
 }
 

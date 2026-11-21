@@ -50,8 +50,8 @@ import {
   expireChannelPointer,
   expireFakeConversations,
   expireFakeTallies,
-  fakeChannelLocatorNativeModule,
   getCurrentWorld,
+  markChannelDeletedInWorld,
   publishFakeConversations,
   publishFakeDirectory,
   publishFakeTallies,
@@ -309,9 +309,7 @@ describe('integration: a channel whose author has gone offline', () => {
 
   it('says a deleted channel was deleted, whatever was read before', async () => {
     await openOnce()
-    await fakeChannelLocatorNativeModule().markChannelDeleted(
-      channelKeyFromBase64(KEY),
-    )
+    markChannelDeletedInWorld(channelKeyFromBase64(KEY))
 
     view()
     expect(

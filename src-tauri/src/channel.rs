@@ -166,23 +166,6 @@ pub async fn channel_republish_pointer(
         .await
 }
 
-/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`, keeping the
-/// marker for this identity's instances to answer with (`pin_curator::mark_own_deleted`).
-#[tauri::command]
-pub async fn channel_mark_deleted(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-) -> Result<(), String> {
-    let key = key32(&channel_key)?;
-    let engine = crate::curator::current_engine(&curator)?;
-    state
-        .run(move |_| async move {
-            pin_curator::mark_own_deleted(&engine.doc, engine.author_id, &key).await
-        })
-        .await
-}
-
 /// Where a channel's conversations are (`pin_curator::locate_conversations`), or `None` when
 /// nothing is published and nothing is held.
 #[tauri::command]

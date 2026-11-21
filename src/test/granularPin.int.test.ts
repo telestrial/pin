@@ -23,7 +23,6 @@ import {
   deletePublishedItem,
   newChannelKey,
   removeAttachmentFromItem,
-  unpinChannel,
 } from '../core/channels'
 import type { AttachmentRef, ChannelManifest, ItemRef } from '../core/types'
 import { runDeleteObjects } from '../lib/actions/deleteObjects'
@@ -213,53 +212,5 @@ describe('integration: author-side granular pinning', () => {
     // Dropped from the post, but the protected bytes are left out of the list.
     expect(edited.attachments).toHaveLength(0)
     expect(orphanedObjectIDs).toEqual([])
-  })
-
-  it('unpinChannel enumerates the channel bytes as the orphan list (core does not delete)', async () => {
-    const { app, alice, channel } = await setup()
-    const { manifest, bodyObjectID, attachmentObjectIDs } =
-      await publishPostWithAttachments(alice, channel.manifest, 'hi', [
-        { mime: 'image/png', size: 200 },
-      ])
-    expect(app.world.scopeOf('did:plc:alice').size).toBe(2)
-
-    const { objectIDs, urls } = await unpinChannel(manifest)
-
-    // Bytes are enumerated for the journal, not deleted by core.
-    expect(new Set(objectIDs)).toEqual(
-      new Set([bodyObjectID, ...attachmentObjectIDs]),
-    )
-    expect(urls).toEqual([])
-    expect(app.world.scopeOf('did:plc:alice').size).toBe(2)
-  })
-
-  it('unpinChannel orphan list, run through the cleanup handler, empties the scope', async () => {
-    const { app, alice, channel } = await setup()
-    const { manifest } = await publishPostWithAttachments(
-      alice,
-      channel.manifest,
-      'hi',
-      [{ mime: 'image/png', size: 200 }],
-    )
-    const { objectIDs } = await unpinChannel(manifest)
-    await runDeleteObjects(cleanup(objectIDs), {
-      client: alice.client,
-      markDone: () => {},
-    })
-    expect(app.world.scopeOf('did:plc:alice').size).toBe(0)
-  })
-
-  it('unpinChannel excludes protected object IDs from the orphan list', async () => {
-    const { alice, channel } = await setup()
-    const { manifest, bodyObjectID, attachmentObjectIDs } =
-      await publishPostWithAttachments(alice, channel.manifest, 'hi', [
-        { mime: 'image/png', size: 200 },
-      ])
-    const sharedFileID = attachmentObjectIDs[0]
-
-    const { objectIDs } = await unpinChannel(manifest, new Set([sharedFileID]))
-
-    // The protected attachment is left out; the body is still orphaned.
-    expect(objectIDs).toEqual([bodyObjectID])
   })
 })

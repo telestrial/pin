@@ -51,7 +51,6 @@ export type Command =
       visibility: 'public' | 'private' | 'secret'
       showOnProfile: boolean
     }
-  | { verb: 'forget-own-channel'; channelID: string }
   | { verb: 'rename-own-channel'; channelID: string; name: string }
   | {
       verb: 'set-profile-images'
@@ -63,6 +62,10 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Off every screen and out of the directory once accepted — its settings entries go
+   *  with the command — then marked deleted and freed by the pending loop. Cannot be
+   *  cancelled. */
+  | { verb: 'delete-channel'; channelID: string }
   /** Accepted at once with the post's `publishedAt`; its files upload from the device that
    *  staged them, then each channel is committed to. */
   | {
@@ -131,6 +134,7 @@ export type Settings = {
  *  it was accepted, and why its last attempt failed while it is failing. */
 export type PendingCommand = (
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  | { verb: 'delete-channel'; channelID: string }
   | {
       verb: 'publish-post'
       channelIDs: string[]

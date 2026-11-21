@@ -2192,17 +2192,6 @@ pub async fn channel_republish_pointer(
         .map_err(je)
 }
 
-/// Point a deleted channel's manifest locator at `pin_channel::DELETED_POINTER`, keeping the
-/// marker for this identity's instances to answer with (`pin_curator::mark_own_deleted`).
-#[wasm_bindgen]
-pub async fn channel_mark_deleted(channel_key: &[u8]) -> Result<(), JsValue> {
-    let key = key32(channel_key)?;
-    let eng = engine()?;
-    pin_curator::mark_own_deleted(&eng.doc, eng.author_id, &key)
-        .await
-        .map_err(je)
-}
-
 /// What a deleted channel's manifest locator names, for the int tier's fake locator.
 #[wasm_bindgen]
 pub fn channel_deleted_pointer() -> String {
@@ -2622,25 +2611,6 @@ pub fn manifest_edit_item(
     )
     .map_err(je)?;
     out(&rewritten)
-}
-
-/// Enumerate what a whole-channel retract leaves behind. `manifest_json` is empty when
-/// the locator no longer resolves — a retract whose target is already gone still
-/// succeeds, having nothing to enumerate.
-#[wasm_bindgen]
-pub fn manifest_enumerate_retract(
-    manifest_json: &str,
-    protected_object_ids: Vec<String>,
-) -> Result<String, JsValue> {
-    let manifest = if manifest_json.is_empty() {
-        None
-    } else {
-        Some(manifest_in(manifest_json)?)
-    };
-    out(&pin_manifest::enumerate_retract(
-        manifest.as_ref(),
-        &protected_object_ids.into_iter().collect(),
-    ))
 }
 
 /// Build the manifest a new channel starts life as.

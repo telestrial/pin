@@ -34,6 +34,7 @@ import type { FeedEntry } from '../core/feed'
 import type { ItemRef } from '../core/types'
 import { command } from '../lib/api'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
+import { useAuthStore } from '../stores/auth'
 import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
@@ -150,6 +151,43 @@ describe('integration: deleting your own post', () => {
     )
 
     await waitFor(() => expect(current).toBe(came))
+  })
+
+  it('deleting the channel takes it out of your channels on the press and leaves the rest in flight', async () => {
+    let current: View = {
+      kind: 'viewing-channel',
+      authorHandle: '',
+      channelID: channel.channelID,
+    }
+    function Page() {
+      const [view, setView] = useState<View>(current)
+      current = view
+      return <Home view={view} setView={setView} />
+    }
+    render(<Page />)
+    vi.spyOn(window, 'prompt').mockReturnValue('DELETE')
+    await userEvent.click(await screen.findByTitle('Delete this channel'))
+
+    await waitFor(() => expect(current).toEqual({ kind: 'idle' }))
+    // Out of the settings the Curator answers with, at once.
+    await waitFor(() =>
+      expect(
+        useAuthStore
+          .getState()
+          .myChannels.some((c) => c.channelID === channel.channelID),
+      ).toBe(false),
+    )
+    // The rest is the pending loop's, and the record names no key in the clear.
+    expect(pendingKeys()).toHaveLength(1)
+    const record = new TextDecoder().decode(docStore.get(pendingKeys()[0]))
+    expect(JSON.parse(record).work).toMatchObject({
+      verb: 'delete-channel',
+      channelID: channel.channelID,
+    })
+    expect(record).not.toContain(channel.channelKey)
+    expect(usePendingStore.getState().commands).toMatchObject([
+      { verb: 'delete-channel', channelID: channel.channelID },
+    ])
   })
 
   it('stays gone on a device that only read the pending record', async () => {

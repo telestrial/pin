@@ -6,7 +6,6 @@ import {
   manifest_delete_item,
   manifest_edit_channel,
   manifest_edit_item,
-  manifest_enumerate_retract,
   manifest_remove_attachment,
   manifest_remove_repost,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -227,27 +226,6 @@ export async function buildItemRef(
       JSON.stringify(uploaded),
       JSON.stringify(draft),
       stamp(),
-    ),
-  )
-}
-
-// Enumerate a retracted channel's byte objects for reference-safe cleanup. Takes the
-// channel's current manifest (resolved by the caller via the locator, or null when
-// it's already gone — a retract whose target has vanished enumerates nothing and still
-// succeeds) and returns the object IDs and the avatar/cover URLs the caller should
-// journal as a delete-objects action. Dropping the channel's locator is the caller's
-// job too.
-export async function unpinChannel(
-  current: ChannelManifest | null,
-  // Object IDs referenced elsewhere in the author's own scope (other channel
-  // manifests + pins) — these survive the retract.
-  protectedObjectIDs: ReadonlySet<string> = new Set(),
-): Promise<{ objectIDs: string[]; urls: string[] }> {
-  await ensureWasm()
-  return JSON.parse(
-    manifest_enumerate_retract(
-      current ? JSON.stringify(current) : '',
-      idList(protectedObjectIDs),
     ),
   )
 }

@@ -35,7 +35,6 @@ import {
   channel_fetch_conversations,
   channel_fetch_follower_count,
   channel_fetch_tallies,
-  channel_mark_deleted,
   channel_open_blob,
   channel_republish_pointer,
   channel_resolve,
@@ -93,7 +92,6 @@ interface ChannelLocatorTransport {
   ): Promise<string>
   resolveProfile(channelKey: Uint8Array, author: string): Promise<string | null>
   republishPointer(channelKey: Uint8Array, itemURL: string): Promise<void>
-  markDeleted(channelKey: Uint8Array): Promise<void>
   resolveTalliesUrl(
     channelKey: Uint8Array,
     author: string,
@@ -173,10 +171,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
     republishPointer: async (channelKey, itemURL) => {
       await ensureWasm()
       return channel_republish_pointer(channelKey, itemURL)
-    },
-    markDeleted: async (channelKey) => {
-      await ensureWasm()
-      return channel_mark_deleted(channelKey)
     },
     resolveTalliesUrl: async (channelKey, author, appKeyHex) => {
       await ensureWasm()
@@ -265,14 +259,6 @@ export async function resolveProfile(
   author: string,
 ): Promise<string | null> {
   return (await transport()).resolveProfile(channelKey, author)
-}
-
-/** Point a deleted channel's locator at the deleted marker, so a reader learns it is
- *  deleted rather than finding a pointer to reclaimed bytes. */
-export async function markChannelDeleted(
-  channelKey: Uint8Array,
-): Promise<void> {
-  return (await transport()).markDeleted(channelKey)
 }
 
 /** Re-sign a channel's current pointer to refresh its TTL, minting no new object. */

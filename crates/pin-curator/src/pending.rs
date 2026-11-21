@@ -96,6 +96,58 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<pin_manifest::ItemRef>,
     },
+    /// Take one of this identity's channels down: marked deleted, its posts' endorsements
+    /// withdrawn, reposts of them out of this identity's other channels, its records cleared
+    /// and the bytes nothing else references freed. Its settings entries go when the command
+    /// is accepted, so it is off every screen and unadvertised from the press.
+    DeleteChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        /// The channel's key, sealed under the published-state key (`seal_channel_key`): its
+        /// settings entry is gone once the command is accepted, and every step still needs it.
+        #[serde(rename = "channelKey")]
+        channel_key: String,
+        /// What taking the channel down frees, recorded before anything is taken down.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<RemovedChannel>,
+    },
+}
+
+/// What a deleted channel leaves to clean up, recorded while its manifest still says.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedChannel {
+    /// Sia objects nothing else of this identity's referenced when they were recorded: its
+    /// posts' bodies and files, its images, and every object its publish states name.
+    /// Re-checked against the references as they stand when they are deleted.
+    #[serde(rename = "objectIDs")]
+    pub object_ids: Vec<String>,
+    /// Each post, by when it was published, with its files' content hashes: the subjects of
+    /// this identity's endorsements on it.
+    pub posts: Vec<RemovedPost>,
+    /// The publish-state records to clear.
+    pub published: Vec<String>,
+}
+
+/// One of a deleted channel's posts, as its endorsements are addressed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedPost {
+    pub published_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// A channel key as a delete-channel record holds it. The record sits in the doc unsealed,
+/// so the key is sealed in it as every other record holding a key is.
+pub fn seal_channel_key(app_key: &[u8; 32], channel_key: &[u8; 32]) -> Result<String, String> {
+    pin_crypto::encrypt(&pin_derive::published_key(app_key), channel_key)
+}
+
+fn open_channel_key(app_key: &[u8; 32], sealed: &str) -> Result<[u8; 32], String> {
+    pin_crypto::decrypt(&pin_derive::published_key(app_key), sealed)?
+        .try_into()
+        .map_err(|_| "a sealed channel key is not 32 bytes".to_string())
 }
 
 /// One of a post's files: picked and staged on a device, or already on Sia (a library item
@@ -174,6 +226,9 @@ pub trait Publisher {
     /// Delete these objects. Answers the ones that could not be deleted; an object already
     /// gone counts as deleted.
     fn delete_objects(&self, ids: Vec<String>) -> impl Future<Output = Vec<String>>;
+    /// Point an owned channel's manifest locator at the deleted marker, and keep it for this
+    /// identity's instances to answer with, as `own_manifest::mark_own_deleted` does.
+    fn mark_deleted(&self, channel_key: &[u8; 32]) -> impl Future<Output = Result<(), String>>;
 }
 
 /// Sia itself.
@@ -204,6 +259,10 @@ impl Publisher for SiaPublisher {
             .into_iter()
             .map(|(id, _)| id)
             .collect()
+    }
+
+    async fn mark_deleted(&self, channel_key: &[u8; 32]) -> Result<(), String> {
+        crate::own_manifest::mark_own_deleted(&self.0.doc, self.0.author_id, channel_key).await
     }
 }
 
@@ -346,6 +405,7 @@ pub async fn finish<P: Publisher>(
         match &pending.work {
             Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
             Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
+            Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
         }
     }
     delete_record(
@@ -532,12 +592,53 @@ async fn delete_post<P: Publisher>(
     }
 
     // 3. Withdraw.
-    let mut subjects = vec![pin_crypto::engagement_subject(&channel_id, &published_at)];
+    if withdraw_own(ctx, &channel_id, &published_at, &removed.attachments).await? {
+        ctx.asks.deliver();
+        ctx.asks.publish_directory();
+        ctx.asks.engage();
+    }
+
+    // 4. Reposts elsewhere.
+    let address = pin_manifest::PortalAddress {
+        did_dht: crate::own_did(&ctx.app_key),
+        channel_id: channel_id.clone(),
+        published_at: published_at.clone(),
+        comment: None,
+    };
+    remove_reposts(ctx, &settings, &channel_id, |a| a == &address, now).await?;
+
+    // 5. Delete.
+    if !removed.object_ids.is_empty() {
+        let failed = free(ctx, &settings, &removed.object_ids).await?;
+        if !failed.is_empty() {
+            pending.work = Work::DeletePost {
+                channel_id,
+                published_at,
+                removed: Some(Removed {
+                    object_ids: failed.clone(),
+                    attachments: removed.attachments,
+                }),
+            };
+            write_pending(ctx, id, &pending).await?;
+            return Err(format!("{} object(s) not deleted yet", failed.len()));
+        }
+    }
+    Ok(())
+}
+
+/// Withdraw every endorsement of this identity's on a post and its files: the author's own
+/// pin, and any like or repost. Answers whether any was held.
+async fn withdraw_own<P: Publisher>(
+    ctx: &PendingContext<P>,
+    channel_id: &str,
+    published_at: &str,
+    attachments: &[String],
+) -> Result<bool, String> {
+    let mut subjects = vec![pin_crypto::engagement_subject(channel_id, published_at)];
     subjects.extend(
-        removed
-            .attachments
+        attachments
             .iter()
-            .map(|hash| pin_crypto::attachment_subject(&channel_id, &published_at, hash)),
+            .map(|hash| pin_crypto::attachment_subject(channel_id, published_at, hash)),
     );
     let mut withdrew = false;
     for subject in &subjects {
@@ -567,21 +668,20 @@ async fn delete_post<P: Publisher>(
             }
         }
     }
-    if withdrew {
-        ctx.asks.deliver();
-        ctx.asks.publish_directory();
-        ctx.asks.engage();
-    }
+    Ok(withdrew)
+}
 
-    // 4. Reposts elsewhere.
-    let address = pin_manifest::PortalAddress {
-        did_dht: crate::own_did(&ctx.app_key),
-        channel_id: channel_id.clone(),
-        published_at: published_at.clone(),
-        comment: None,
-    };
+/// Take every repost `matches` out of this identity's channels other than `except`, one
+/// commit per channel holding any.
+async fn remove_reposts<P: Publisher>(
+    ctx: &PendingContext<P>,
+    settings: &crate::settings::Settings,
+    except: &str,
+    matches: impl Fn(&pin_manifest::PortalAddress) -> bool,
+    now: &str,
+) -> Result<(), String> {
     for other in &settings.own_channels {
-        if other.channel_id == channel_id {
+        if other.channel_id == except {
             continue;
         }
         let Some(ok) = pin_crypto::channel_key_from_base64(&other.record.channel_key) else {
@@ -590,31 +690,206 @@ async fn delete_post<P: Publisher>(
         let Some(m) = own_manifest(ctx, &other.channel_id, &ok).await else {
             continue;
         };
-        if !m.reposts.iter().flatten().any(|r| r.address() == address) {
+        let gone: Vec<pin_manifest::PortalAddress> = m
+            .reposts
+            .iter()
+            .flatten()
+            .map(|r| r.address())
+            .filter(|a| matches(a))
+            .collect();
+        if gone.is_empty() {
             continue;
         }
-        let next = pin_manifest::remove_repost(&m, &address, now);
+        let next = gone
+            .iter()
+            .fold(m, |m, a| pin_manifest::remove_repost(&m, a, now));
         let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
         ctx.publisher.commit(&ok, &json).await?;
     }
+    Ok(())
+}
 
-    // 5. Delete.
+/// Delete what was recorded as freed, less anything referenced now: a post or pin made since
+/// that holds one of them keeps it. Answers what could not be deleted.
+async fn free<P: Publisher>(
+    ctx: &PendingContext<P>,
+    settings: &crate::settings::Settings,
+    object_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let now_referenced = referenced(ctx, settings, None).await?;
+    let free: Vec<String> = object_ids
+        .iter()
+        .filter(|o| !now_referenced.contains(*o))
+        .cloned()
+        .collect();
+    Ok(ctx.publisher.delete_objects(free).await)
+}
+
+/// The object id a Sia share URL names: its path segment after `objects/`. `None` for a URL
+/// not of that shape, which names nothing this can delete.
+fn share_url_object_id(url: &str) -> Option<String> {
+    let id = url.split("/objects/").nth(1)?.split('/').next()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The steps of a channel's delete, after the command took it out of settings. Each can run
+/// again after a crash:
+///
+/// 1. RECORD what it frees while its manifest still says: its posts' bodies and files and
+///    its images, less what this identity's other channels and pins reference, and every
+///    object its publish states name — the manifest's, its tallies', its conversations', its
+///    member tree's — with the posts whose endorsements go and the publish states to clear.
+/// 2. MARK it deleted, so a reader learns it is gone rather than finding a pointer to
+///    nothing. Before any byte is freed.
+/// 3. WITHDRAW this identity's endorsements on its posts and their files.
+/// 4. Take REPOSTS of its posts out of this identity's other channels.
+/// 5. CLEAR its publish states and the doc's copy of its manifest.
+/// 6. DELETE what step 1 recorded, less anything referenced now. What fails to delete stays
+///    recorded for the retry.
+async fn delete_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::DeleteChannel {
+        channel_id,
+        channel_key,
+        removed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let k = open_channel_key(&ctx.app_key, &channel_key)?;
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let published_key = pin_derive::published_key(&ctx.app_key);
+
+    // 1. Record.
+    let removed = match removed {
+        Some(r) => r,
+        None => {
+            let manifest = own_manifest(ctx, &channel_id, &k).await;
+            let protected = referenced(ctx, &settings, Some(&channel_id)).await?;
+            let mut object_ids = Vec::new();
+            let mut posts = Vec::new();
+            if let Some(m) = &manifest {
+                let retracted = pin_manifest::enumerate_retract(Some(m), &protected);
+                object_ids.extend(retracted.object_ids);
+                object_ids.extend(
+                    retracted
+                        .urls
+                        .iter()
+                        .filter_map(|u| share_url_object_id(u))
+                        .filter(|o| !protected.contains(o)),
+                );
+                posts = m
+                    .items
+                    .iter()
+                    .map(|i| RemovedPost {
+                        published_at: i.published_at.clone(),
+                        attachments: i
+                            .attachments
+                            .iter()
+                            .flatten()
+                            .filter_map(|a| a.content_hash.clone())
+                            .collect(),
+                    })
+                    .collect();
+            }
+            let mut published = vec![
+                pin_derive::published_channel_rkey(&channel_id),
+                pin_derive::published_engagement_rkey(&channel_id),
+                pin_derive::published_conversation_rkey(&channel_id),
+                pin_derive::published_members_rkey(&channel_id),
+            ];
+            let band_prefix = format!("members-band:{channel_id}:");
+            published.extend(
+                list_rkeys(&ctx.doc, ctx.author_id, pin_derive::PUBLISHED_COLLECTION)
+                    .await?
+                    .into_iter()
+                    .filter(|r| r.starts_with(&band_prefix)),
+            );
+            for rkey in &published {
+                if let Some(state) =
+                    crate::read_published(&ctx.doc, &ctx.blobs, ctx.author_id, &published_key, rkey)
+                        .await
+                {
+                    object_ids.push(state.id);
+                    object_ids.extend(state.older_id);
+                }
+            }
+            object_ids.sort();
+            object_ids.dedup();
+            let r = RemovedChannel {
+                object_ids,
+                posts,
+                published,
+            };
+            pending.work = Work::DeleteChannel {
+                channel_id: channel_id.clone(),
+                channel_key: channel_key.clone(),
+                removed: Some(r.clone()),
+            };
+            write_pending(ctx, id, &pending).await?;
+            r
+        }
+    };
+
+    // 2. Mark.
+    ctx.publisher.mark_deleted(&k).await?;
+
+    // 3. Withdraw.
+    let mut withdrew = false;
+    for post in &removed.posts {
+        withdrew |= withdraw_own(ctx, &channel_id, &post.published_at, &post.attachments).await?;
+    }
+    if withdrew {
+        ctx.asks.deliver();
+        ctx.asks.publish_directory();
+        ctx.asks.engage();
+    }
+
+    // 4. Reposts elsewhere.
+    let own_did = crate::own_did(&ctx.app_key);
+    remove_reposts(
+        ctx,
+        &settings,
+        &channel_id,
+        |a| a.did_dht == own_did && a.channel_id == channel_id,
+        now,
+    )
+    .await?;
+
+    // 5. Clear.
+    for rkey in &removed.published {
+        delete_record(
+            &ctx.doc,
+            ctx.author_id,
+            pin_derive::PUBLISHED_COLLECTION,
+            rkey,
+        )
+        .await?;
+    }
+    delete_record(
+        &ctx.doc,
+        ctx.author_id,
+        crate::own_manifest::OWN_MANIFEST_COLLECTION,
+        &channel_id,
+    )
+    .await?;
+
+    // 6. Delete.
     if !removed.object_ids.is_empty() {
-        let now_referenced = referenced(ctx, &settings, None).await?;
-        let free: Vec<String> = removed
-            .object_ids
-            .iter()
-            .filter(|o| !now_referenced.contains(*o))
-            .cloned()
-            .collect();
-        let failed = ctx.publisher.delete_objects(free).await;
+        let failed = free(ctx, &settings, &removed.object_ids).await?;
         if !failed.is_empty() {
-            pending.work = Work::DeletePost {
+            pending.work = Work::DeleteChannel {
                 channel_id,
-                published_at,
-                removed: Some(Removed {
+                channel_key,
+                removed: Some(RemovedChannel {
                     object_ids: failed.clone(),
-                    attachments: removed.attachments,
+                    ..removed
                 }),
             };
             write_pending(ctx, id, &pending).await?;
@@ -1123,6 +1398,11 @@ mod tests {
         watch: Option<Arc<UploadProgress>>,
         /// What it said at each shard.
         seen_progress: Vec<String>,
+        /// Marks, commits and deletes, in the order made: `mark <channel>`, `commit
+        /// <channel>`, `delete <object>`.
+        steps: Vec<String>,
+        /// Marks still to fail before one succeeds.
+        failing_marks: usize,
     }
 
     impl Publisher for FakePublisher {
@@ -1184,6 +1464,8 @@ mod tests {
                     return Err("Sia is not reachable".into());
                 }
                 s.commits.push(pin_crypto::channel_id(channel_key));
+                s.steps
+                    .push(format!("commit {}", pin_crypto::channel_id(channel_key)));
             }
             write_manifest(
                 &self.doc,
@@ -1224,8 +1506,21 @@ mod tests {
             let (failed, deleted): (Vec<_>, Vec<_>) = ids
                 .into_iter()
                 .partition(|id| s.failing_deletes.contains(id));
+            s.steps
+                .extend(deleted.iter().map(|d| format!("delete {d}")));
             s.deleted.extend(deleted);
             failed
+        }
+
+        async fn mark_deleted(&self, channel_key: &[u8; 32]) -> Result<(), String> {
+            let mut s = self.state.lock().unwrap();
+            if s.failing_marks > 0 {
+                s.failing_marks -= 1;
+                return Err("the DHT did not answer".into());
+            }
+            s.steps
+                .push(format!("mark {}", pin_crypto::channel_id(channel_key)));
+            Ok(())
         }
     }
 
@@ -2390,6 +2685,223 @@ mod tests {
             .await;
         assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
         assert_eq!(s.progress.json(), "{}");
+    }
+
+    mod delete_channel {
+        use super::*;
+
+        fn state(id: &str, older: Option<&str>) -> crate::PublishedState {
+            crate::PublishedState {
+                id: id.into(),
+                url: Some(format!("sia://{id}")),
+                older_id: older.map(Into::into),
+                fp: None,
+            }
+        }
+
+        impl Scene {
+            /// `main` as a channel with an avatar, its own post pinned and the kept one liked,
+            /// the kept post's body also pinned in the library, and every kind of publish
+            /// state — and a band of `other`'s that must survive.
+            async fn furnish_main(&self) {
+                let mut m: serde_json::Value = serde_json::from_str(&manifest(
+                    serde_json::json!([
+                        item("kept", KEPT_AT, None),
+                        item("body", POST_AT, Some(("photo", "hash-photo"))),
+                    ]),
+                    None,
+                ))
+                .unwrap();
+                m["avatar"] = serde_json::json!({
+                    "itemURL": "https://sia.example/objects/avatar/shared",
+                    "mimeType": "image/png",
+                });
+                write_manifest(
+                    &self.me.doc,
+                    self.me.author_id,
+                    &self.me.app_key,
+                    &self.main,
+                    &m.to_string(),
+                )
+                .await;
+                self.endorse(
+                    pin_engagement::KIND_PIN,
+                    &pin_crypto::engagement_subject(&self.main_id(), POST_AT),
+                )
+                .await;
+                self.endorse(
+                    pin_engagement::KIND_LIKE,
+                    &pin_crypto::engagement_subject(&self.main_id(), KEPT_AT),
+                )
+                .await;
+                self.pin("kept").await;
+                let key = pin_derive::published_key(&self.me.app_key);
+                let main = self.main_id();
+                let other = pin_crypto::channel_id(&self.other);
+                for (rkey, st) in [
+                    (
+                        pin_derive::published_channel_rkey(&main),
+                        state("m2", Some("m1")),
+                    ),
+                    (
+                        pin_derive::published_engagement_rkey(&main),
+                        state("t1", None),
+                    ),
+                    (
+                        pin_derive::published_conversation_rkey(&main),
+                        state("c1", None),
+                    ),
+                    (pin_derive::published_members_rkey(&main), state("mt", None)),
+                    (
+                        pin_derive::published_members_band_rkey(&main, 0, 0),
+                        state("b1", None),
+                    ),
+                    (
+                        pin_derive::published_members_band_rkey(&other, 0, 0),
+                        state("ob", None),
+                    ),
+                ] {
+                    crate::write_published(&self.me.doc, self.me.author_id, &key, &rkey, &st).await;
+                }
+            }
+
+            async fn delete_main(&self) -> serde_json::Value {
+                let request = serde_json::json!({
+                    "id": "d1",
+                    "command": { "verb": "delete-channel", "channelID": self.main_id() },
+                })
+                .to_string();
+                serde_json::from_str(&crate::api::call(&self.gestures(), &request, NOW).await)
+                    .unwrap()
+            }
+
+            fn steps(&self) -> Vec<String> {
+                self.publisher.state.lock().unwrap().steps.clone()
+            }
+
+            async fn published(&self, rkey: &str) -> bool {
+                crate::read_published(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &pin_derive::published_key(&self.me.app_key),
+                    rkey,
+                )
+                .await
+                .is_some()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_channel_delete_takes_it_down_and_frees_what_only_it_held() {
+            let s = Scene::new().await;
+            s.furnish_main().await;
+            let main = s.main_id();
+            assert_eq!(s.delete_main().await["ok"], serde_json::Value::Null);
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            // Marked before anything is freed.
+            let steps = s.steps();
+            assert_eq!(steps[0], format!("mark {main}"), "{steps:?}");
+            // Everything it alone held: posts, files, its image and every published object.
+            // `kept` is pinned in the library, so it stays.
+            assert_eq!(
+                s.deleted(),
+                ["avatar", "b1", "body", "c1", "m1", "m2", "mt", "photo", "t1"]
+            );
+            assert!(
+                !s.endorsed(
+                    pin_engagement::KIND_PIN,
+                    &pin_crypto::engagement_subject(&main, POST_AT)
+                )
+                .await
+            );
+            assert!(
+                !s.endorsed(
+                    pin_engagement::KIND_LIKE,
+                    &pin_crypto::engagement_subject(&main, KEPT_AT)
+                )
+                .await
+            );
+            assert!(
+                s.manifest_of(&s.other).await.reposts.is_none(),
+                "the repost of its post is out of the other channel"
+            );
+            for rkey in [
+                pin_derive::published_channel_rkey(&main),
+                pin_derive::published_engagement_rkey(&main),
+                pin_derive::published_conversation_rkey(&main),
+                pin_derive::published_members_rkey(&main),
+                pin_derive::published_members_band_rkey(&main, 0, 0),
+            ] {
+                assert!(!s.published(&rkey).await, "{rkey} cleared");
+            }
+            assert!(
+                s.published(&pin_derive::published_members_band_rkey(
+                    &pin_crypto::channel_id(&s.other),
+                    0,
+                    0
+                ))
+                .await,
+                "another channel's band is left alone"
+            );
+            assert!(read_record(
+                &s.me.doc,
+                &s.me.blobs,
+                s.me.author_id,
+                crate::own_manifest::OWN_MANIFEST_COLLECTION,
+                &main,
+            )
+            .await
+            .unwrap()
+            .is_none());
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_channel_whose_mark_fails_frees_nothing_until_it_lands() {
+            let s = Scene::new().await;
+            s.furnish_main().await;
+            s.publisher.state.lock().unwrap().failing_marks = 1;
+            s.delete_main().await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            assert!(s.deleted().is_empty());
+            let (_, held) = s.pending().await.remove(0);
+            let Work::DeleteChannel { removed, .. } = held.work else {
+                panic!("a delete-channel record");
+            };
+            assert_eq!(
+                removed.unwrap().object_ids.len(),
+                9,
+                "recorded before the mark"
+            );
+
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted().len(), 9);
+        }
+
+        #[tokio::test]
+        async fn what_a_channel_delete_cannot_free_stays_recorded_alone() {
+            let s = Scene::new().await;
+            s.furnish_main().await;
+            s.publisher
+                .state
+                .lock()
+                .unwrap()
+                .failing_deletes
+                .insert("photo".into());
+            s.delete_main().await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            let (_, held) = s.pending().await.remove(0);
+            let Work::DeleteChannel { removed, .. } = held.work else {
+                panic!("a delete-channel record");
+            };
+            assert_eq!(removed.unwrap().object_ids, ["photo"]);
+
+            s.publisher.state.lock().unwrap().failing_deletes.clear();
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.deleted().contains(&"photo".to_string()));
+        }
     }
 
     #[test]

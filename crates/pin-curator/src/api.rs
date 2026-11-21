@@ -108,12 +108,6 @@ pub enum Command {
         visibility: String,
         show_on_profile: bool,
     },
-    /// A channel this identity deleted: every record its creation made, gone together. The
-    /// named inverse of `RecordOwnChannel`. INTERIM.
-    ForgetOwnChannel {
-        #[serde(rename = "channelID")]
-        channel_id: String,
-    },
     /// An owned channel's new name, once its manifest says so. INTERIM.
     RenameOwnChannel {
         #[serde(rename = "channelID")]
@@ -131,6 +125,16 @@ pub enum Command {
         remove_avatar: bool,
         #[serde(default)]
         remove_cover: bool,
+    },
+
+    /// Take one of this identity's channels down: off every screen and out of its directory
+    /// at once — its settings entries, owned, watched and followed, go when the command is
+    /// accepted — then marked deleted, its posts' endorsements withdrawn, reposts of them
+    /// out of this identity's other channels, and its bytes and records freed, by the
+    /// pending loop. It cannot be cancelled: it is unadvertised from the moment it is made.
+    DeleteChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
     },
 
     /// Take one of this identity's posts down everywhere it is: out of its channel, its own
@@ -617,15 +621,44 @@ pub fn plan(
             })
         }
 
-        Command::ForgetOwnChannel { channel_id } => {
-            let mut writes = Vec::new();
-            if held
+        Command::DeleteChannel { channel_id } => {
+            let Some(owned) = held
                 .own_channels
                 .iter()
-                .any(|c| &c.channel_id == channel_id)
-            {
-                writes.push(delete(OWN_CHANNEL, channel_id));
-            }
+                .find(|c| &c.channel_id == channel_id)
+            else {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{channel_id} is not a channel this identity owns"),
+                ));
+            };
+            let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key).ok_or_else(
+                || {
+                    ApiError::new(
+                        ErrorKind::Failed,
+                        format!("{channel_id}: not a channel key"),
+                    )
+                },
+            )?;
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::DeleteChannel {
+                    channel_id: channel_id.clone(),
+                    channel_key: crate::pending::seal_channel_key(app_key, &k)
+                        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?,
+                    removed: None,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
+            };
+            let mut writes = vec![
+                Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                },
+                delete(OWN_CHANNEL, channel_id),
+            ];
             if held.watches.iter().any(|c| &c.channel_id == channel_id) {
                 writes.push(delete(WATCH, channel_id));
             }
@@ -636,12 +669,9 @@ pub fn plan(
             {
                 writes.push(delete(FOLLOW_CHANNEL, channel_id));
             }
-            if writes.is_empty() {
-                return Ok(unchanged());
-            }
             Ok(changed(
                 writes,
-                vec![Ask::Directory, Ask::Engage, Ask::Pull],
+                vec![Ask::Pending, Ask::Directory, Ask::Engage, Ask::Pull],
             ))
         }
 
@@ -799,7 +829,8 @@ pub fn plan(
             None => Ok(unchanged()),
             Some(held) if held.cancelled => Ok(unchanged()),
             Some(crate::pending::Pending {
-                work: crate::pending::Work::DeletePost { .. },
+                work:
+                    crate::pending::Work::DeletePost { .. } | crate::pending::Work::DeleteChannel { .. },
                 ..
             }) => Err(invalid("a delete cannot be cancelled")),
             Some(_) => Ok(changed(
@@ -1123,6 +1154,7 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 // is told whether a publish's upload is done, and once it is, the files it
                 // made, which a row can show.
                 o.remove("removed");
+                o.remove("channelKey");
                 if o.contains_key("publishedAt") && o.contains_key("channelIDs") {
                     o.insert("uploaded".into(), o.contains_key("item").into());
                 }
@@ -1671,14 +1703,43 @@ mod tests {
         .await;
         assert_eq!(s.settings().await["ownChannels"][0]["name"], "Renamed");
 
-        s.send(&format!(
-            r#"{{"verb":"forget-own-channel","channelID":"{ch}"}}"#
-        ))
-        .await;
+        // Deleting takes all three at once; the rest is the pending loop's.
+        let deleting = s
+            .send(&format!(
+                r#"{{"verb":"delete-channel","channelID":"{ch}"}}"#
+            ))
+            .await;
+        assert_eq!(deleting["ok"], serde_json::Value::Null, "{deleting}");
         let gone = s.settings().await;
         assert_eq!(gone["ownChannels"], serde_json::json!([]));
         assert_eq!(gone["watches"], serde_json::json!([]));
         assert_eq!(gone["followedChannels"], serde_json::json!([]));
+        let pending = crate::pending::list_pending(&s.ctx.doc, &s.ctx.blobs, s.ctx.author_id)
+            .await
+            .unwrap();
+        let crate::pending::Work::DeleteChannel {
+            channel_id,
+            channel_key,
+            removed,
+        } = &pending[0].1.work
+        else {
+            panic!("a delete-channel record");
+        };
+        assert_eq!(channel_id, &ch);
+        assert!(!channel_key.contains(KEY), "sealed, never the key itself");
+        assert_eq!(removed, &None);
+        let read = json(&read(&s.ctx, r#"{"read":"pending"}"#).await);
+        assert!(read["ok"][0].get("channelKey").is_none(), "{read}");
+        assert_eq!(read["ok"][0]["verb"], "delete-channel");
+
+        let again = s
+            .send(&format!(
+                r#"{{"verb":"delete-channel","channelID":"{ch}"}}"#
+            ))
+            .await;
+        assert_eq!(again["error"]["kind"], "not-found");
+        let cancel = s.send(r#"{"verb":"cancel","commandID":"t"}"#).await;
+        assert_eq!(cancel["error"]["kind"], "invalid");
     }
 
     #[tokio::test]

@@ -13,15 +13,17 @@ vi.mock('./docs', async () =>
 import {
   derive_published_key,
   encrypt_for_channel,
+  published_channel_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import { fakeDocStore } from '../test/fakeModules'
-import {
-  channelPublishKey,
-  clearPublished,
-  type PublishedObject,
-  readPublished,
-} from './publishState'
+import { type PublishedObject, readPublished } from './publishState'
+
+/** A channel's publish-state rkey, as the Curator names it. */
+async function channelPublishKey(channelID: string): Promise<string> {
+  await ensureWasm()
+  return published_channel_rkey(channelID)
+}
 
 const APP_KEY_HEX = 'a1'.repeat(32)
 
@@ -69,13 +71,6 @@ describe('publish state', () => {
     // which is what a shared doc could hand us. Same answer.
     const rkey = await channelPublishKey('chan-1')
     await writePublished('b2'.repeat(32), rkey, { id: 'obj-1' })
-    expect(await readPublished(APP_KEY_HEX, rkey)).toBeNull()
-  })
-
-  it('forgets a record when its subject is gone', async () => {
-    const rkey = await channelPublishKey('chan-1')
-    await writePublished(APP_KEY_HEX, rkey, { id: 'obj-1' })
-    await clearPublished(APP_KEY_HEX, rkey)
     expect(await readPublished(APP_KEY_HEX, rkey)).toBeNull()
   })
 

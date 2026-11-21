@@ -48,7 +48,7 @@ import { useFeedStore } from '../stores/feed'
 import {
   didOfSync,
   fakeDocStore as docStore,
-  fakeChannelLocatorNativeModule,
+  markChannelDeletedInWorld,
   publishInWorld,
 } from './fakeModules'
 import {
@@ -233,9 +233,7 @@ describe('integration: what you follow and watch', () => {
     )
     render(<Page />)
     await screen.findByRole('heading', { name: 'Their channel' })
-    await fakeChannelLocatorNativeModule().markChannelDeleted(
-      channelKeyFromBase64(KEY),
-    )
+    markChannelDeletedInWorld(channelKeyFromBase64(KEY))
 
     await userEvent.click(
       await screen.findByRole('button', { name: 'Watching' }),

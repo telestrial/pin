@@ -4,16 +4,12 @@ import { postKey } from '../core/feedView'
 import type { ItemRef } from '../core/types'
 import { command } from '../lib/api'
 import type { ThreadEntry } from '../lib/channelConversations'
-import { retractChannel } from '../lib/channelWrites'
 import { useChannelVisit } from '../lib/hooks/useChannelVisit'
 import { useDeletingPosts } from '../lib/hooks/usePending'
 import { opened } from '../lib/openedView'
-import { objectIDsInManifests } from '../lib/scopeRefs'
-import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
-import { objectIDsReferencedBy, usePinStore } from '../stores/pin'
 import { useReadChannels } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
 import { ActivityView } from './ActivityView'
@@ -442,45 +438,28 @@ export function Home({
       <Compose channels={[owned]} />
     ) : undefined
     const handleUnpinChannel = async () => {
-      const client = useAuthStore.getState().client
-      if (!client || !owned) return
+      if (!owned) return
       const confirmation = window.prompt(
-        `Delete “${owned.name}”?\n\nThis deletes the channel and everything in it from your storage. Followers will no longer see it, and reposts of its posts stop showing.\n\nAnyone who pinned a post keeps their own copy.\n\nType DELETE to confirm.`,
+        `Delete “${owned.name}”?
+
+This deletes the channel and everything in it from your storage. Followers will no longer see it, and reposts of its posts stop showing.
+
+Anyone who pinned a post keeps their own copy.
+
+Type DELETE to confirm.`,
       )
       if (confirmation !== 'DELETE') return
       try {
-        // Reference-safe: protect bytes still held by your other channels'
-        // manifests or any pin so the retract doesn't yank them.
-        const protectedIDs = new Set([
-          ...objectIDsInManifests(
-            useFeedStore.getState().manifests,
-            owned.channelID,
-          ),
-          ...objectIDsReferencedBy(usePinStore.getState().pinned),
-        ])
-        // Enumerates the channel's byte objects (incl. its Sia manifest object),
-        // clears the locator pointer, and drops the channel from the feed. The
-        // pkarr record expires by TTL once we stop republishing it.
-        const { objectIDs, urls } = await retractChannel(owned, protectedIDs)
-        // Owned, watched and self-followed, all three together — see `forget-own-channel`.
-        // A follow edge left behind is published into your directory, telling the graph
-        // you follow a channel whose locator no longer resolves.
-        await command({
-          verb: 'forget-own-channel',
-          channelID: owned.channelID,
-        })
-        // Byte cleanup as a durable, retried journal action — not a
-        // fire-and-forget delete a QUIC blip could silently drop.
-        useActionStore.getState().enqueueDeleteObjects({
-          objectIDs,
-          urls,
-          label: `Reclaiming “${owned.name}”`,
-        })
-        usePinStore.getState().refreshAccount(client)
+        // Off every screen and out of the directory as soon as it is accepted; the Curator
+        // marks it deleted and frees its bytes in the background (`delete-channel`).
+        await command({ verb: 'delete-channel', channelID: owned.channelID })
+        useFeedStore.getState().removeChannel(owned.channelID)
         addToast(`Deleted “${owned.name}”`)
         setView({ kind: 'idle' })
       } catch (err) {
-        addToast(err instanceof Error ? err.message : 'Failed to unpin channel')
+        addToast(
+          err instanceof Error ? err.message : 'Failed to delete channel',
+        )
       }
     }
     return (

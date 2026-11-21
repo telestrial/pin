@@ -1,7 +1,7 @@
 // Deleting your own channel, as the feed sees it.
 //
-// The delete removes the channel from the feed, then from the owned set and the watches,
-// then reclaims its bytes. Two hooks react to the owned set and the watches moving: the
+// The delete (`delete-channel`) takes the channel out of the owned set and the watches at
+// once, and the Curator then marks it deleted and reclaims its bytes. Two hooks react to the owned set and the watches moving: the
 // channel reader, which rebuilds the whole feed from `readChannels()`, and the read set,
 // which recomputes `readChannels()` itself — asynchronously. A rebuild started from the
 // read set as it stood before the recompute still names the deleted channel, reads it
@@ -25,15 +25,15 @@ vi.mock('../lib/channelLocatorNative', async () =>
 )
 
 import { HomeFeed } from '../components/HomeFeed'
+import { channelKeyFromBase64 } from '../core/crypto'
 import { buildHomeFeed } from '../core/feed'
 import type { ChannelManifest, SubscriptionRef } from '../core/types'
 import { makeLocatorReader } from '../lib/channelLocator'
-import { retractChannel } from '../lib/channelWrites'
 import { useChannelReader } from '../lib/hooks/useChannelReader'
 import { useReading } from '../lib/hooks/useReading'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
-import { fakeDocStore as docStore } from './fakeModules'
+import { deleteChannelInWorld, fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
   createFakeApp,
@@ -103,9 +103,7 @@ describe('deleting your own channel', () => {
     )
     expect(screen.getByText('a post that stays')).toBeInTheDocument()
 
-    // What the delete button does (`Home`'s `handleUnpinChannel`), in its order.
-    const { objectIDs } = await retractChannel(own(doomed, 'Doomed'))
-    // What `forget-own-channel` leaves the settings the Curator answers with.
+    // What `delete-channel` leaves the settings the Curator answers with, at once.
     useAuthStore.setState((s) => ({
       myChannels: s.myChannels.filter((c) => c.channelID !== doomed.channelID),
       subscriptions: s.subscriptions.filter(
@@ -113,7 +111,8 @@ describe('deleting your own channel', () => {
       ),
       follows: s.follows.filter((c) => c.channelID !== doomed.channelID),
     }))
-    for (const id of objectIDs) await alice.client.deleteObject(id)
+    // And what the Curator's pending loop then does.
+    deleteChannelInWorld(channelKeyFromBase64(doomed.channelKey))
 
     // Every refresh the delete started has landed: the feed is idle and has been
     // rebuilt since, and the kept channel is back in it.
@@ -165,11 +164,7 @@ describe('a follower reading a channel its author deleted', () => {
 
     mountAs(alice)
     const pointers = new Map(app.world.pkarr)
-    const { objectIDs } = await retractChannel({
-      channelID: doomed.channelID,
-      channelKey: doomed.channelKey,
-    })
-    for (const id of objectIDs) await alice.client.deleteObject(id)
+    deleteChannelInWorld(channelKeyFromBase64(doomed.channelKey))
     const moved = [...app.world.pkarr.keys()].filter(
       (k) => app.world.pkarr.get(k) !== pointers.get(k),
     )

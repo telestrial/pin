@@ -18,25 +18,13 @@ import {
   removeAttachmentFromItem,
   removeRepostFromChannel,
   repostToChannel,
-  unpinChannel,
 } from '../core/channels'
-import { channelKeyFromBase64 } from '../core/crypto'
 import type { SiaClient } from '../core/siaClient'
 import type { ChannelManifest, ItemRef, RepostRef } from '../core/types'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
-import {
-  commitChannelManifest,
-  forgetOwnManifest,
-  resolveChannelBytes,
-} from './channelLocator'
-import { markChannelDeleted } from './channelLocatorNative'
+import { commitChannelManifest, resolveChannelBytes } from './channelLocator'
 import { deriveDidDht } from './pkarr'
-import {
-  channelPublishKey,
-  clearPublished,
-  readPublished,
-} from './publishState'
 import type { PortalTarget } from './repost'
 
 type Channel = { channelID: string; channelKey: string }
@@ -91,23 +79,6 @@ async function endorseOwn(
     )
   } catch (e) {
     console.warn('own endorsement write failed:', e)
-  }
-}
-
-// Withdraw the author's own endorsements for items that are gone.
-//
-// The count then falls to whoever is still paying — a post at 2 that its author retracts
-// becomes 1, and it survives BECAUSE of that 1. That is the custody model stated as a
-// number: a subscriber's pinned copy is independent of the author's manifest.
-async function unendorseOwn(channelID: string, publishedAt: readonly string[]) {
-  if (publishedAt.length === 0) return
-  try {
-    const { deleteEndorsement } = await import('./engagement')
-    for (const at of publishedAt) {
-      await deleteEndorsement(appKey(), 'pin', { channelID, publishedAt: at })
-    }
-  } catch (e) {
-    console.warn('own endorsement release failed (will retry):', e)
   }
 }
 
@@ -258,54 +229,4 @@ export async function unrepostFromChannel(
   await commitChannelManifest(appKey(), channel.channelKey, manifest)
   reflectInFeed(channel.channelID, manifest)
   return manifest
-}
-
-// Retract a whole channel. Idempotent: if the locator can't be resolved (already
-// gone / never published) we enumerate nothing and still clear local state — the
-// goal ("this channel is gone") is met. Returns the byte objects for the caller
-// to journal as a durable delete-objects action; the channel's own Sia manifest
-// object (the locator target) is included, and its pkarr record expires by TTL
-// once we stop republishing it.
-export async function retractChannel(
-  channel: Channel,
-  protectedObjectIDs?: ReadonlySet<string>,
-): Promise<{ objectIDs: string[]; urls: string[] }> {
-  let current: ChannelManifest | null = null
-  try {
-    current = await loadCurrentManifest(channel)
-  } catch {
-    // Locator unresolvable — treat as already gone; enumerate nothing.
-  }
-
-  // Before any byte is reclaimed, so a reader learns the channel is deleted rather than
-  // finding a pointer to nothing. Not fatal: a reader that never sees the marker reads the
-  // reclaimed object as gone, which keeps it off every screen as an error too.
-  try {
-    await markChannelDeleted(channelKeyFromBase64(channel.channelKey))
-  } catch (e) {
-    console.warn(`retract ${channel.channelID}: could not mark deleted:`, e)
-  }
-
-  const { objectIDs, urls } = await unpinChannel(current, protectedObjectIDs)
-
-  // The Sia objects holding the manifest generations (current + the kept grace
-  // generation) are orphans on retract — include both so the journaled cleanup
-  // reclaims them.
-  const rkey = await channelPublishKey(channel.channelID)
-  const manifestObject = await readPublished(appKey(), rkey)
-  for (const id of [manifestObject?.id, manifestObject?.olderId]) {
-    if (id && !protectedObjectIDs?.has(id)) objectIDs.push(id)
-  }
-  await clearPublished(appKey(), rkey)
-  // And the doc's copy of the manifest, so the record doesn't outlive its channel.
-  await forgetOwnManifest(appKey(), channel.channelID)
-  // Every item's endorsement goes with it. Each count falls to the subscribers still
-  // holding a copy, which is exactly who is keeping it alive now.
-  await unendorseOwn(
-    channel.channelID,
-    (current?.items ?? []).map((i) => i.publishedAt),
-  )
-
-  useFeedStore.getState().removeChannel(channel.channelID)
-  return { objectIDs, urls }
 }
