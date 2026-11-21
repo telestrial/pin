@@ -1138,6 +1138,8 @@ export function fakeApiModule() {
         JSON.stringify({ id, command }),
         held.entries,
         held.restored,
+        undefined,
+        [],
         new Date().toISOString(),
       ),
     ) as {

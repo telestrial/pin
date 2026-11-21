@@ -46,7 +46,11 @@ const DONE: &str = ".done";
 pub struct Staging {
     place: Place,
     open: Mutex<HashMap<String, Open>>,
+    device: String,
 }
+
+/// The file a disk store keeps its device id in.
+const DEVICE: &str = "device";
 
 enum Place {
     Disk(DirectoryHandle),
@@ -102,27 +106,51 @@ fn checked(id: &str) -> Result<(), String> {
 }
 
 impl Staging {
-    /// A store in a directory on disk.
-    pub fn disk(dir: DirectoryHandle) -> Self {
-        Staging {
+    /// A store in a directory on disk, keeping the device id it finds there, or minting one.
+    pub async fn disk(dir: DirectoryHandle) -> Result<Self, String> {
+        let device = match dir
+            .get_file_handle_with_options(DEVICE, &GetFileHandleOptions { create: false })
+            .await
+        {
+            Ok(file) => String::from_utf8(file.read().await.map_err(err)?)
+                .ok()
+                .filter(|d| valid_id(d))
+                .ok_or("an unreadable device id")?,
+            Err(_) => {
+                let minted = mint()?;
+                write_whole(&dir, DEVICE, minted.as_bytes()).await?;
+                minted
+            }
+        };
+        Ok(Staging {
             place: Place::Disk(dir),
             open: Mutex::new(HashMap::new()),
-        }
+            device,
+        })
     }
 
-    /// A store that keeps every staged file in memory.
+    /// A store that keeps every staged file in memory, under a device id of its own: what
+    /// it holds dies with it, so nothing staged here may be looked for after.
     pub fn memory() -> Self {
         Staging {
             place: Place::Memory(Mutex::new(HashMap::new())),
             open: Mutex::new(HashMap::new()),
+            device: mint().unwrap_or_else(|_| "0".repeat(32)),
         }
+    }
+
+    /// Which store this is. A pending command names it as the place its files are, so
+    /// another device of this identity knows it cannot do that part. Kept on disk, so a
+    /// desktop or a tab is the same device across restarts.
+    pub fn device(&self) -> &str {
+        &self.device
     }
 
     /// The native store, at `path` (created if missing).
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn native(path: std::path::PathBuf) -> Result<Self, String> {
         tokio::fs::create_dir_all(&path).await.map_err(err)?;
-        let staging = Self::disk(DirectoryHandle::from(path));
+        let staging = Self::disk(DirectoryHandle::from(path)).await?;
         staging.sweep().await?;
         Ok(staging)
     }
@@ -150,7 +178,7 @@ impl Staging {
             )
             .await
             .map_err(err)?;
-        let staging = Self::disk(dir);
+        let staging = Self::disk(dir).await?;
         staging.check_disk().await?;
         staging.sweep().await?;
         Ok(staging)
@@ -461,6 +489,16 @@ pub enum StagedReader {
     },
 }
 
+impl StagedReader {
+    /// Bytes already in memory, read the same way: what an upload takes beside staged files.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        StagedReader::Memory {
+            bytes: Arc::new(bytes),
+            at: 0,
+        }
+    }
+}
+
 impl AsyncRead for StagedReader {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -606,10 +644,16 @@ mod tests {
         staging.append(&begun.staged_id, b"half").await.unwrap();
         assert_eq!(staging.size(&begun.staged_id).await.unwrap(), None);
         assert!(staging.reader(&begun.staged_id).await.is_err());
+        let device = staging.device().to_string();
         drop(staging);
 
         // The process stopped part way: a new store finds the half-written file.
         let reopened = Staging::native(dir.clone()).await.unwrap();
+        assert_eq!(
+            reopened.device(),
+            device,
+            "the same device across a restart"
+        );
         assert!(!dir.join(&begun.staged_id).exists());
         assert_eq!(reopened.finished().await.unwrap(), vec![done.clone()]);
         assert_eq!(read_all(&reopened, &done).await, b"kept");

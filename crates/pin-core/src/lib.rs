@@ -401,6 +401,12 @@ fn now_iso() -> String {
 #[wasm_bindgen]
 pub async fn curator_call(request: String) -> Result<String, JsValue> {
     let ctx = engine_ctx()?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let staging = staging().await;
+        Ok(pin_curator::api::call_staged(&ctx, Some(&staging), &request, &now_iso()).await)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     Ok(pin_curator::api::call(&ctx, &request, &now_iso()).await)
 }
 
@@ -471,20 +477,27 @@ pub fn curator_read_collections(request: String) -> Result<Vec<String>, JsValue>
 }
 
 /// A command planned over records handed in — `pin_curator::api::plan_over`, for the
-/// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`.
+/// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
+/// `device` and `staged` are what its stand-in staging store holds.
 #[wasm_bindgen]
 pub fn api_plan_over(
     app_key_hex: String,
     request: String,
     entries_json: String,
     restored: bool,
+    device: Option<String>,
+    staged: Vec<String>,
     now: String,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(&app_key_hex)
         .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
     let entries = serde_json::from_str(&entries_json).map_err(je)?;
+    let local = pin_curator::api::Local {
+        device,
+        staged: staged.into_iter().collect(),
+    };
     Ok(pin_curator::api::plan_over(
-        &app_key, &request, entries, restored, &now,
+        &app_key, &request, entries, restored, local, &now,
     ))
 }
 
@@ -1027,6 +1040,10 @@ pub async fn start_pending_loop(app_key_hex: String) -> Result<(), JsValue> {
             sia: sia(),
             asks: eng.asks.clone(),
         }),
+        #[cfg(target_arch = "wasm32")]
+        staging: Some(staging().await),
+        #[cfg(not(target_arch = "wasm32"))]
+        staging: None,
     };
     wasm_bindgen_futures::spawn_local(async move {
         pin_curator::run_pending_loop(

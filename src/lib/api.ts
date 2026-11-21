@@ -19,6 +19,7 @@ import {
   stage_begin,
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
+import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
 
@@ -61,6 +62,21 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Accepted at once with the post's `publishedAt`; its files upload from the device that
+   *  staged them, then each channel is committed to. */
+  | {
+      verb: 'publish-post'
+      channelIDs: string[]
+      body?: string
+      facets?: Facet[]
+      files?: PostFile[]
+    }
+
+/** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
+ *  `pin_curator::pending::PostFile`. */
+export type PostFile =
+  | { from: 'staged'; stagedID: string; mimeType: string; filename?: string }
+  | ({ from: 'held' } & AttachmentRef)
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
 export type Read = { read: 'settings' } | { read: 'pending' }
@@ -109,11 +125,22 @@ export type Settings = {
 /** A command accepted and not yet finished, as the `pending` read answers it, oldest
  *  first. Mirrors `pin_curator::api::pending_view`: the command's own fields, its id, when
  *  it was accepted, and why its last attempt failed while it is failing. */
-export type PendingCommand = {
-  verb: 'delete-post'
+export type PendingCommand = (
+  | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  | {
+      verb: 'publish-post'
+      channelIDs: string[]
+      body: string
+      facets?: Facet[]
+      files?: PostFile[]
+      publishedAt: string
+      /** The staging store holding its files, while they are still to upload. */
+      device?: string
+      /** Whether its files and words are on Sia, so any device can finish it. */
+      uploaded: boolean
+    }
+) & {
   id: string
-  channelID: string
-  publishedAt: string
   at: string
   lastError?: string
 }

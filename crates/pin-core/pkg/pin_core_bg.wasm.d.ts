@@ -7,7 +7,7 @@ export const access_request: (a: number, b: number, c: number, d: number, e: num
 export const activity_collections: () => [number, number];
 export const activity_mark_shown: (a: number, b: number) => any;
 export const activity_page: (a: number, b: number, c: number, d: number) => any;
-export const api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+export const api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
 export const api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const ask_after_own_act: () => [number, number];
 export const channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;

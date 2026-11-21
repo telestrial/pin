@@ -773,12 +773,21 @@ fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, Strin
 /// errors included; this fails only when there is no Curator to ask.
 #[tauri::command]
 pub async fn curator_call(
+    app: tauri::AppHandle,
     state: tauri::State<'_, CuratorState>,
+    staging: tauri::State<'_, crate::staging::StagingState>,
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
+    // A store that will not open fails only the commands that name staged files: they are
+    // refused for holding none here.
+    let staging = staging
+        .get(&app)
+        .await
+        .inspect_err(|e| log::warn!("curator staging: {e}"))
+        .ok();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    Ok(pin_curator::api::call(&ctx, &request, &now).await)
+    Ok(pin_curator::api::call_staged(&ctx, staging.as_deref(), &request, &now).await)
 }
 
 /// Answer a read from the Curator's API.
@@ -1252,8 +1261,10 @@ pub async fn curator_start_repack(
 /// Needs the Sia session, since finishing is commits and deletes. Idempotent.
 #[tauri::command]
 pub async fn curator_start_pending(
+    app: tauri::AppHandle,
     curator: tauri::State<'_, CuratorState>,
     sia: tauri::State<'_, crate::sia::SiaState>,
+    staging: tauri::State<'_, crate::staging::StagingState>,
     app_key_hex: String,
 ) -> Result<(), String> {
     let engine = current_engine(&curator)?;
@@ -1275,6 +1286,12 @@ pub async fn curator_start_pending(
             sia: sia.session(),
             asks: engine.asks.clone(),
         }),
+        // Without a store it finishes everything but uploads of files staged here.
+        staging: staging
+            .get(&app)
+            .await
+            .inspect_err(|e| log::warn!("curator staging: {e}"))
+            .ok(),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_pending_loop(

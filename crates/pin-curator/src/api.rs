@@ -29,7 +29,7 @@ use crate::GestureContext;
 /// Every variant has braces, even with no fields: serde refuses an unknown field only on a
 /// struct variant, and a unit variant would take `{"verb":"mark-restored","at":…}` without
 /// complaint — a client sending what the server ignores, unseen.
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(
     tag = "verb",
     rename_all = "kebab-case",
@@ -143,10 +143,35 @@ pub enum Command {
         #[serde(rename = "publishedAt")]
         published_at: String,
     },
+
+    /// Publish a post — words, files, or both — to some of this identity's channels.
+    /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
+    /// the files go up from the device that staged them, then each channel is committed to.
+    /// A staged file has to be held on the device the command is made on.
+    PublishPost {
+        #[serde(rename = "channelIDs")]
+        channel_ids: Vec<String>,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        facets: Option<Vec<pin_manifest::Facet>>,
+        #[serde(default)]
+        files: Vec<crate::pending::PostFile>,
+    },
+}
+
+/// What only the device running a command can say: the staged files it holds, and which
+/// store holds them. Gathered before planning, so the plan stays pure.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Local {
+    /// This device's staging store (`Staging::device`), where it has one.
+    pub device: Option<String>,
+    /// The finished staged files it holds, among those the command names.
+    pub staged: std::collections::HashSet<String>,
 }
 
 /// A command and the id the client chose for it.
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub id: String,
@@ -332,6 +357,7 @@ pub fn plan(
     id: &str,
     command: &Command,
     settings: Option<&crate::settings::Settings>,
+    local: &Local,
     now: &str,
 ) -> Result<Planned, ApiError> {
     use crate::settings::{
@@ -684,6 +710,71 @@ pub fn plan(
             ))
         }
 
+        Command::PublishPost {
+            channel_ids,
+            body,
+            facets,
+            files,
+        } => {
+            if channel_ids.is_empty() {
+                return Err(invalid("a post goes to at least one channel"));
+            }
+            if let Some(stranger) = channel_ids
+                .iter()
+                .find(|id| !held.own_channels.iter().any(|c| &c.channel_id == *id))
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{stranger} is not a channel this identity owns"),
+                ));
+            }
+            if body.is_empty() && files.is_empty() {
+                return Err(invalid("a post is words, files, or both"));
+            }
+            let staged: Vec<&String> = files
+                .iter()
+                .filter_map(|f| match f {
+                    crate::pending::PostFile::Staged { staged_id, .. } => Some(staged_id),
+                    crate::pending::PostFile::Held(_) => None,
+                })
+                .collect();
+            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("no staged file {missing} on this device"),
+                ));
+            }
+            let work = crate::pending::Work::PublishPost {
+                channel_ids: channel_ids.clone(),
+                body: body.clone(),
+                facets: facets.clone().filter(|f| !f.is_empty()),
+                files: files.clone(),
+                published_at: now.into(),
+                // The files are here until they are uploaded; a post with none can be
+                // uploaded by any instance.
+                device: if staged.is_empty() {
+                    None
+                } else {
+                    local.device.clone()
+                },
+                item: None,
+            };
+            let pending = crate::pending::Pending {
+                work,
+                at: now.into(),
+                last_error: None,
+            };
+            Ok(Planned {
+                ok: serde_json::json!({ "publishedAt": now }),
+                writes: vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                asks: vec![Ask::Pending],
+            })
+        }
+
         Command::DismissInvitation {
             channel_id,
             seat_id,
@@ -710,11 +801,21 @@ pub fn plan(
 /// Run a command. Answers `{"id", "ok"}` or `{"id", "error"}` as JSON; `id` is absent only
 /// when the request did not read far enough to have one.
 pub async fn call(ctx: &GestureContext, request: &str, now: &str) -> String {
+    call_staged(ctx, None, request, now).await
+}
+
+/// `call` on a device with a staging store, whose staged files a command may name.
+pub async fn call_staged(
+    ctx: &GestureContext,
+    staging: Option<&crate::staging::Staging>,
+    request: &str,
+    now: &str,
+) -> String {
     let call: Call = match parse_call(request) {
         Ok(call) => call,
         Err((id, e)) => return answer(id, Err(e)),
     };
-    let outcome = run(ctx, &call.id, &call.command, now).await;
+    let outcome = run(ctx, staging, &call.id, &call.command, now).await;
     if let Err(e) = &outcome {
         log::warn!(
             "curator call {}: {:?}: {}",
@@ -749,6 +850,7 @@ fn parse_call(request: &str) -> Result<Call, (Option<String>, ApiError)> {
 
 async fn run(
     ctx: &GestureContext,
+    staging: Option<&crate::staging::Staging>,
     id: &str,
     command: &Command,
     now: &str,
@@ -758,7 +860,8 @@ async fn run(
     } else {
         None
     };
-    let planned = plan(&ctx.app_key, id, command, settings.as_ref(), now)?;
+    let local = local_for(staging, command).await?;
+    let planned = plan(&ctx.app_key, id, command, settings.as_ref(), &local, now)?;
     for write in planned.writes {
         match write {
             Write::Put {
@@ -813,6 +916,34 @@ async fn run(
     Ok(planned.ok)
 }
 
+/// What this device holds of what a command names.
+async fn local_for(
+    staging: Option<&crate::staging::Staging>,
+    command: &Command,
+) -> Result<Local, ApiError> {
+    let Some(staging) = staging else {
+        return Ok(Local::default());
+    };
+    let mut staged = std::collections::HashSet::new();
+    if let Command::PublishPost { files, .. } = command {
+        for file in files {
+            if let crate::pending::PostFile::Staged { staged_id, .. } = file {
+                let held = staging
+                    .size(staged_id)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+                if held.is_some() {
+                    staged.insert(staged_id.clone());
+                }
+            }
+        }
+    }
+    Ok(Local {
+        device: Some(staging.device().to_string()),
+        staged,
+    })
+}
+
 /// This identity's settings, or the error a client is told when they are not to be had.
 async fn loaded_settings(ctx: &GestureContext) -> Result<crate::settings::Settings, ApiError> {
     match crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await {
@@ -838,6 +969,7 @@ pub fn plan_over(
     request: &str,
     entries: Vec<crate::settings::Entry>,
     restored: bool,
+    local: Local,
     now: &str,
 ) -> String {
     let (id, outcome) = match parse_call(request) {
@@ -854,7 +986,8 @@ pub fn plan_over(
             };
             (
                 Some(call.id.clone()),
-                settings.and_then(|s| plan(app_key, &call.id, &call.command, s.as_ref(), now)),
+                settings
+                    .and_then(|s| plan(app_key, &call.id, &call.command, s.as_ref(), &local, now)),
             )
         }
     };
@@ -915,7 +1048,13 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
             .map(|(id, p)| {
                 let mut v = serde_json::to_value(&p.work).expect("a pending command serializes");
                 let o = v.as_object_mut().expect("work is an object");
+                // What a command recorded about its own progress is the server's; a client
+                // is told only whether a publish's upload is done.
                 o.remove("removed");
+                if o.contains_key("publishedAt") && o.contains_key("channelIDs") {
+                    o.insert("uploaded".into(), o.contains_key("item").into());
+                }
+                o.remove("item");
                 o.insert("id".into(), id.into());
                 o.insert("at".into(), p.at.into());
                 if let Some(e) = p.last_error {
@@ -1067,7 +1206,14 @@ mod tests {
         .expect("read")
         .expect("written");
 
-        let planned = json(&plan_over(&me.app_key, request, Vec::new(), false, NOW));
+        let planned = json(&plan_over(
+            &me.app_key,
+            request,
+            Vec::new(),
+            false,
+            Local::default(),
+            NOW,
+        ));
         assert_eq!(planned["answer"]["id"], "c1");
         assert!(planned["answer"]["ok"].is_null());
         assert_eq!(planned["writes"][0]["op"], "put");
@@ -1523,12 +1669,20 @@ mod tests {
             again,
             vec![held.clone()],
             true,
+            Local::default(),
             LATER,
         ));
         assert_eq!(planned["writes"], serde_json::json!([]), "already followed");
 
         let other = r#"{"id":"t","command":{"verb":"follow-person","did":"did:dht:q"}}"#;
-        let planned = json(&plan_over(&s.me.app_key, other, vec![held], true, LATER));
+        let planned = json(&plan_over(
+            &s.me.app_key,
+            other,
+            vec![held],
+            true,
+            Local::default(),
+            LATER,
+        ));
         assert_eq!(
             planned["writes"][0]["collection"],
             pin_derive::FOLLOW_PERSON_COLLECTION

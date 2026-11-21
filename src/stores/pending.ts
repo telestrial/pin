@@ -12,6 +12,10 @@ type PendingState = {
   apply: (commands: PendingCommand[]) => void
 }
 
+/** What a publish says while the device holding its files is not the one reading.
+ *  Mirrors `pin_curator::pending::WAITING_ON_DEVICE`. */
+export const WAITING_ON_DEVICE = 'waiting on the device that holds its files'
+
 export const usePendingStore = create<PendingState>((set) => ({
   commands: [],
   apply: (commands) => set({ commands }),

@@ -7,7 +7,7 @@ import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
 import { useFeedStore } from '../../stores/feed'
-import { usePendingStore } from '../../stores/pending'
+import { usePendingStore, WAITING_ON_DEVICE } from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 import { useStorageActivityStore } from '../../stores/storageActivity'
 import { PinIcon } from './PinIcon'
@@ -345,15 +345,27 @@ export function PinSidebar({
                 className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60"
               >
                 <p className="text-xs font-medium text-neutral-900 truncate">
-                  Deleting a post
+                  {c.verb === 'publish-post'
+                    ? 'Publishing a post'
+                    : 'Deleting a post'}
                 </p>
-                <p
-                  className={`text-[10px] truncate ${c.lastError ? 'text-red-600' : 'text-neutral-500'}`}
-                >
-                  {c.lastError
-                    ? `Retrying — ${c.lastError}`
-                    : 'Taking it down everywhere…'}
-                </p>
+                {c.lastError === WAITING_ON_DEVICE ? (
+                  <p className="text-[10px] truncate text-neutral-500">
+                    Waiting on the device that has its files
+                  </p>
+                ) : (
+                  <p
+                    className={`text-[10px] truncate ${c.lastError ? 'text-red-600' : 'text-neutral-500'}`}
+                  >
+                    {c.lastError
+                      ? `Retrying — ${c.lastError}`
+                      : c.verb === 'publish-post'
+                        ? c.uploaded
+                          ? 'Adding it to its channel…'
+                          : 'Uploading…'
+                        : 'Taking it down everywhere…'}
+                  </p>
+                )}
               </li>
             ))}
             {inFlight.map((task) => {

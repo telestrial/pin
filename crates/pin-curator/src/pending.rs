@@ -15,10 +15,18 @@
 //!
 //! Sia is behind `Publisher`, so a test drives every step over a fake and a crash between any
 //! two of them is a test rather than a hope.
+//!
+//! A command can carry files the person picked, which exist only on the device that staged
+//! them (`crate::staging`) until they reach Sia. The record names that device, and every
+//! other instance leaves that step alone and says it is waiting; once the upload is recorded,
+//! any instance can finish the rest.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::staging::{StagedReader, Staging};
 
 use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
@@ -27,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::{delete_record, list_rkeys, read_record, write_record};
 
 /// A pending command as the doc holds it.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
     /// What is to be done.
@@ -42,7 +50,7 @@ pub struct Pending {
 }
 
 /// The work a pending command stands for. Tagged `verb`, as the command that made it is.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "verb", rename_all = "kebab-case")]
 pub enum Work {
     /// Take one of this identity's posts down everywhere it is.
@@ -56,10 +64,50 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Removed>,
     },
+    /// Publish a post to some of this identity's channels.
+    PublishPost {
+        #[serde(rename = "channelIDs")]
+        channel_ids: Vec<String>,
+        /// The words, as typed. May be empty when there are files.
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facets: Option<Vec<pin_manifest::Facet>>,
+        /// The post's files, in the order they show.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PostFile>,
+        /// The post's identity, minted when the command was accepted: the moment it was
+        /// published, and with its channel the address of everything said about it.
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+        /// The staging store holding the picked files (`Staging::device`), while any are to
+        /// upload. Absent for a post with none, which any instance can upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The item as uploaded, recorded before any channel is committed to: the upload is
+        /// the step that cannot be repeated without paying for it twice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<pin_manifest::ItemRef>,
+    },
+}
+
+/// One of a post's files: picked and staged on a device, or already on Sia (a library item
+/// attached as it is).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "from", rename_all = "kebab-case")]
+pub enum PostFile {
+    Staged {
+        #[serde(rename = "stagedID")]
+        staged_id: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+    },
+    Held(pin_manifest::AttachmentRef),
 }
 
 /// What a deleted post leaves to clean up once it is out of its manifest.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     /// Sia objects nothing else of this identity's referenced when they were recorded.
@@ -79,11 +127,33 @@ impl Work {
             removed: None,
         }
     }
+
+    /// The staged files this work names, while its upload is still to do.
+    pub fn staged(&self) -> Vec<&str> {
+        match self {
+            Work::PublishPost {
+                files, item: None, ..
+            } => files
+                .iter()
+                .filter_map(|f| match f {
+                    PostFile::Staged { staged_id, .. } => Some(staged_id.as_str()),
+                    PostFile::Held(_) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// What the pending loop needs of Sia: committing an owned manifest, and deleting objects.
-/// Generic rather than `dyn` for the reason `net::Network` is.
+/// What the pending loop needs of Sia: uploading, committing an owned manifest, and deleting
+/// objects. Generic rather than `dyn` for the reason `net::Network` is.
 pub trait Publisher {
+    /// Upload each reader as its own object, packed into shared slabs. Answers in input
+    /// order, each with the size and content hash of what was read.
+    fn upload(
+        &self,
+        readers: Vec<StagedReader>,
+    ) -> impl Future<Output = Result<Vec<pin_sia::Uploaded>, String>>;
     /// Commit an owned channel's manifest: upload, point, and record it in the doc, as
     /// `own_manifest::commit_own_manifest` does.
     fn commit(
@@ -100,6 +170,10 @@ pub trait Publisher {
 pub struct SiaPublisher(pub crate::OwnManifestContext);
 
 impl Publisher for SiaPublisher {
+    async fn upload(&self, readers: Vec<StagedReader>) -> Result<Vec<pin_sia::Uploaded>, String> {
+        self.0.sia.upload_readers_packed(readers, None).await
+    }
+
     async fn commit(&self, channel_key: &[u8; 32], manifest_json: &str) -> Result<(), String> {
         crate::own_manifest::commit_own_manifest(&self.0, channel_key, manifest_json)
             .await
@@ -127,6 +201,27 @@ pub struct PendingContext<P: Publisher> {
     pub app_key: [u8; 32],
     pub asks: crate::Asks,
     pub publisher: P,
+    /// This device's staged files, where it has a store: what a command's upload reads.
+    pub staging: Option<Arc<Staging>>,
+}
+
+impl<P: Publisher> PendingContext<P> {
+    /// The store holding `device`'s staged files, when that device is this one.
+    fn staging_of(&self, device: Option<&str>) -> Option<&Staging> {
+        self.staging
+            .as_deref()
+            .filter(|s| device == Some(s.device()))
+    }
+
+    fn gestures(&self) -> crate::GestureContext {
+        crate::GestureContext {
+            doc: self.doc.clone(),
+            blobs: self.blobs.clone(),
+            author_id: self.author_id,
+            app_key: self.app_key,
+            asks: self.asks.clone(),
+        }
+    }
 }
 
 /// Every pending command, by command id. A record that will not parse — a verb a newer
@@ -194,6 +289,7 @@ pub async fn finish<P: Publisher>(
 ) -> Result<(), String> {
     match &pending.work {
         Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
+        Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
     }
     delete_record(
         &ctx.doc,
@@ -312,7 +408,10 @@ async fn delete_post<P: Publisher>(
         channel_id,
         published_at,
         removed,
-    } = pending.work.clone();
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
     let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
         .await?
         .ok_or("settings not loaded yet")?;
@@ -463,6 +562,169 @@ async fn delete_post<P: Publisher>(
             };
             write_pending(ctx, id, &pending).await?;
             return Err(format!("{} object(s) not deleted yet", failed.len()));
+        }
+    }
+    Ok(())
+}
+
+/// What a waiting command says while the device holding its files is not this one.
+pub const WAITING_ON_DEVICE: &str = "waiting on the device that holds its files";
+
+/// The steps of a publish, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the picked files and the words, in one packed upload, and record the item —
+///    only on the device holding the files, when there are any. A crash between the upload
+///    and the record pays for the upload again; nothing else here can be lost.
+/// 2. COMMIT each chosen channel's manifest with the item, recording each as done, and write
+///    this identity's own pin of the post there: the author is pin #1 on their own post. A
+///    channel whose manifest already holds the post is not committed again.
+/// 3. RELEASE the staged files, on the device holding them.
+async fn publish_post<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::PublishPost {
+        channel_ids,
+        body,
+        facets,
+        files,
+        published_at,
+        device,
+        item,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+
+    // 1. Upload.
+    let item = match item {
+        Some(item) => item,
+        None => {
+            let staged = pending.work.staged();
+            let mut readers = Vec::with_capacity(files.len() + 1);
+            if !staged.is_empty() {
+                let here = ctx.staging_of(device.as_deref()).ok_or(WAITING_ON_DEVICE)?;
+                for staged_id in staged {
+                    readers.push(here.reader(staged_id).await?);
+                }
+            }
+            // An empty body uploads as one space: Sia refuses an empty object (the day-0
+            // probe), and a reader reads the words from `summary`, never from here.
+            let words = if body.is_empty() {
+                b" ".to_vec()
+            } else {
+                body.clone().into_bytes()
+            };
+            readers.push(StagedReader::from_bytes(words));
+            let uploaded = ctx.publisher.upload(readers).await?;
+            let (words, uploaded_files) =
+                uploaded.split_last().ok_or("the upload answered nothing")?;
+            let mut uploaded_files = uploaded_files.iter();
+            let mut attachments = Vec::with_capacity(files.len());
+            for file in &files {
+                attachments.push(match file {
+                    PostFile::Held(held) => held.clone(),
+                    PostFile::Staged {
+                        mime_type,
+                        filename,
+                        ..
+                    } => {
+                        let u = uploaded_files
+                            .next()
+                            .ok_or("the upload answered too few objects")?;
+                        pin_manifest::AttachmentRef {
+                            url: u.item_url.clone(),
+                            mime_type: mime_type.clone(),
+                            filename: filename.clone(),
+                            byte_size: u.byte_size,
+                            content_hash: Some(u.content_hash.clone()),
+                            object_id: Some(u.id.clone()),
+                        }
+                    }
+                });
+            }
+            let item = pin_manifest::build_item_ref(
+                &pin_manifest::UploadedItem {
+                    id: words.id.clone(),
+                    item_url: words.item_url.clone(),
+                    byte_size: words.byte_size,
+                    content_hash: words.content_hash.clone(),
+                },
+                pin_manifest::ItemDraft {
+                    type_: Some(pin_manifest::ItemType::Text),
+                    summary: Some(body.clone()),
+                    mime_type: "text/markdown".into(),
+                    attachments: (!attachments.is_empty()).then_some(attachments),
+                    facets: facets.clone(),
+                    ..Default::default()
+                },
+                &published_at,
+            );
+            if let Work::PublishPost { item: slot, .. } = &mut pending.work {
+                *slot = Some(item.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            item
+        }
+    };
+
+    // 2. Commit. A channel's own manifest says whether it holds the post, so a commit that
+    // landed before a crash is not made again and nothing else needs recording.
+    let own_did = crate::own_did(&ctx.app_key);
+    for channel_id in &channel_ids {
+        let Some(owned) = settings
+            .own_channels
+            .iter()
+            .find(|c| &c.channel_id == channel_id)
+        else {
+            // Deleted since the post was accepted: nowhere to publish it there.
+            log::warn!("curator pending: {id}: {channel_id} is no longer this identity's");
+            continue;
+        };
+        let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+            .ok_or_else(|| format!("{channel_id}: not a channel key"))?;
+        let manifest = own_manifest(ctx, channel_id, &k)
+            .await
+            .ok_or_else(|| format!("{channel_id}: manifest will not open"))?;
+        if !manifest
+            .items
+            .iter()
+            .any(|i| i.published_at == item.published_at)
+        {
+            let next = pin_manifest::append_item(&manifest, item.clone(), now);
+            let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
+            ctx.publisher.commit(&k, &json).await?;
+        }
+        // A public channel's record names its author, so it can be followed back to the
+        // post; any other names nothing, or it would give the channel away.
+        let reference = (manifest.visibility == Some(pin_manifest::ChannelVisibility::Public))
+            .then_some(own_did.as_str());
+        crate::gesture::endorse(
+            &ctx.gestures(),
+            pin_engagement::KIND_PIN,
+            &crate::gesture::Endorsed::Post {
+                channel_id: channel_id.clone(),
+                published_at: item.published_at.clone(),
+                attachment: None,
+            },
+            item.content_hash.as_deref().unwrap_or_default(),
+            reference,
+            now,
+        )
+        .await?;
+    }
+
+    // 3. Release.
+    if let Some(here) = ctx.staging_of(device.as_deref()) {
+        for file in &files {
+            if let PostFile::Staged { staged_id, .. } = file {
+                here.remove(staged_id).await?;
+            }
         }
     }
     Ok(())
@@ -661,6 +923,12 @@ mod tests {
     struct Faked {
         commits: Vec<String>,
         deleted: Vec<String>,
+        /// Every upload, each the bytes of its objects in order.
+        uploads: Vec<Vec<Vec<u8>>>,
+        /// Uploads still to fail before one succeeds.
+        failing_uploads: usize,
+        /// A channel whose commits fail, while set.
+        failing_channel: Option<String>,
         /// Commits still to fail before one succeeds.
         failing_commits: usize,
         /// Objects whose delete fails.
@@ -668,11 +936,52 @@ mod tests {
     }
 
     impl Publisher for FakePublisher {
+        async fn upload(
+            &self,
+            readers: Vec<StagedReader>,
+        ) -> Result<Vec<pin_sia::Uploaded>, String> {
+            use tokio::io::AsyncReadExt;
+            if {
+                let mut s = self.state.lock().unwrap();
+                let fail = s.failing_uploads > 0;
+                s.failing_uploads = s.failing_uploads.saturating_sub(1);
+                fail
+            } {
+                return Err("Sia is not reachable".into());
+            }
+            let mut objects = Vec::new();
+            for mut reader in readers {
+                let mut bytes = Vec::new();
+                reader
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                objects.push(bytes);
+            }
+            let mut s = self.state.lock().unwrap();
+            let n = s.uploads.len();
+            let out = objects
+                .iter()
+                .enumerate()
+                .map(|(i, bytes)| pin_sia::Uploaded {
+                    id: format!("up{n}-{i}"),
+                    item_url: format!("sia://up{n}-{i}"),
+                    byte_size: bytes.len() as u64,
+                    content_hash: pin_crypto::content_hash(bytes),
+                })
+                .collect();
+            s.uploads.push(objects);
+            Ok(out)
+        }
+
         async fn commit(&self, channel_key: &[u8; 32], manifest_json: &str) -> Result<(), String> {
             {
                 let mut s = self.state.lock().unwrap();
                 if s.failing_commits > 0 {
                     s.failing_commits -= 1;
+                    return Err("Sia is not reachable".into());
+                }
+                if s.failing_channel.as_deref() == Some(&pin_crypto::channel_id(channel_key)) {
                     return Err("Sia is not reachable".into());
                 }
                 s.commits.push(pin_crypto::channel_id(channel_key));
@@ -836,6 +1145,7 @@ mod tests {
                 app_key: self.me.app_key,
                 asks: Default::default(),
                 publisher: self.publisher.clone(),
+                staging: None,
             }
         }
 
@@ -934,7 +1244,9 @@ mod tests {
     }
 
     fn recorded(pending: &Pending) -> Vec<String> {
-        let Work::DeletePost { removed, .. } = &pending.work;
+        let Work::DeletePost { removed, .. } = &pending.work else {
+            panic!("not a delete")
+        };
         removed.clone().expect("recorded").object_ids
     }
 
@@ -1198,6 +1510,424 @@ mod tests {
             _ = looping => unreachable!(),
             _ = driving => {}
         }
+    }
+
+    /// When every publish scenario is published.
+    const PUBLISHED_AT: &str = "2026-11-20T09:00:00.000Z";
+
+    fn publish(
+        channels: &[[u8; 32]],
+        body: &str,
+        files: Vec<PostFile>,
+        device: Option<&str>,
+    ) -> Work {
+        Work::PublishPost {
+            channel_ids: channels.iter().map(pin_crypto::channel_id).collect(),
+            body: body.into(),
+            facets: None,
+            files,
+            published_at: PUBLISHED_AT.into(),
+            device: device.map(str::to_string),
+            item: None,
+        }
+    }
+
+    impl Scene {
+        async fn accept_work(&self, id: &str, work: Work) {
+            let pending = Pending {
+                work,
+                at: NOW.into(),
+                last_error: None,
+            };
+            write_record(
+                &self.me.doc,
+                self.me.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &pin_derive::pending_rkey(id),
+                serde_json::to_vec(&pending).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+
+        fn ctx_with(&self, staging: &Arc<Staging>) -> PendingContext<FakePublisher> {
+            PendingContext {
+                staging: Some(staging.clone()),
+                ..self.ctx()
+            }
+        }
+
+        fn uploads(&self) -> Vec<Vec<Vec<u8>>> {
+            self.publisher.state.lock().unwrap().uploads.clone()
+        }
+
+        fn commits(&self) -> Vec<String> {
+            self.publisher.state.lock().unwrap().commits.clone()
+        }
+
+        /// The published post in a channel, if it is there.
+        async fn published_in(&self, k: &[u8; 32]) -> Option<pin_manifest::ItemRef> {
+            self.manifest_of(k)
+                .await
+                .items
+                .into_iter()
+                .find(|i| i.published_at == PUBLISHED_AT)
+        }
+    }
+
+    async fn staged(staging: &Staging, bytes: &[u8]) -> String {
+        let begun = staging.begin().await.unwrap();
+        staging.append(&begun.staged_id, bytes).await.unwrap();
+        staging.end(&begun.staged_id).await.unwrap();
+        begun.staged_id
+    }
+
+    fn staged_file(staged_id: &str, filename: &str) -> PostFile {
+        PostFile::Staged {
+            staged_id: staged_id.into(),
+            mime_type: "image/png".into(),
+            filename: Some(filename.into()),
+        }
+    }
+
+    async fn pass_with(
+        ctx: &PendingContext<FakePublisher>,
+        schedule: &mut HashMap<String, (u32, i64)>,
+        secs: i64,
+    ) -> PendingOutcome {
+        pending_once(ctx, schedule, secs, NOW).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_post_of_words_is_uploaded_committed_and_pinned_by_its_author() {
+        let s = Scene::new().await;
+        s.accept_work("p1", publish(&[s.main], "hello", vec![], None))
+            .await;
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+        assert_eq!(s.uploads(), vec![vec![b"hello".to_vec()]]);
+        let item = s.published_in(&s.main).await.expect("in its channel");
+        assert_eq!(item.summary.as_deref(), Some("hello"));
+        assert_eq!(item.id, "up0-0");
+        assert_eq!(item.content_hash, Some(pin_crypto::content_hash(b"hello")));
+        assert!(
+            s.endorsed(
+                pin_engagement::KIND_PIN,
+                &pin_crypto::engagement_subject(&s.main_id(), PUBLISHED_AT)
+            )
+            .await,
+            "the author is pin #1 on their own post"
+        );
+        assert!(s.pending().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_uploads_as_one_space_and_reads_as_empty() {
+        let s = Scene::new().await;
+        let staging = Arc::new(Staging::memory());
+        let photo = staged(&staging, b"photo").await;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "",
+                vec![staged_file(&photo, "a.png")],
+                Some(staging.device()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                .await
+                .finished,
+            1
+        );
+        assert_eq!(s.uploads()[0][1], b" ");
+        assert_eq!(
+            s.published_in(&s.main).await.unwrap().summary.as_deref(),
+            Some("")
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_files_upload_in_order_with_the_words_and_are_released() {
+        let s = Scene::new().await;
+        let staging = Arc::new(Staging::memory());
+        let first = staged(&staging, b"first file").await;
+        let second = staged(&staging, b"second").await;
+        let held = pin_manifest::AttachmentRef {
+            url: "sia://library".into(),
+            mime_type: "audio/mpeg".into(),
+            filename: Some("song.mp3".into()),
+            byte_size: 9,
+            content_hash: Some("hash-song".into()),
+            object_id: Some("library".into()),
+        };
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "with files",
+                vec![
+                    staged_file(&first, "one.png"),
+                    PostFile::Held(held.clone()),
+                    staged_file(&second, "two.png"),
+                ],
+                Some(staging.device()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                .await
+                .finished,
+            1
+        );
+
+        assert_eq!(
+            s.uploads(),
+            vec![vec![
+                b"first file".to_vec(),
+                b"second".to_vec(),
+                b"with files".to_vec()
+            ]],
+            "the files in order, the words last, the library item not uploaded"
+        );
+        let item = s.published_in(&s.main).await.unwrap();
+        let attachments = item.attachments.unwrap();
+        assert_eq!(
+            attachments
+                .iter()
+                .map(|a| a.url.as_str())
+                .collect::<Vec<_>>(),
+            ["sia://up0-0", "sia://library", "sia://up0-1"]
+        );
+        assert_eq!(attachments[0].filename.as_deref(), Some("one.png"));
+        assert_eq!(attachments[0].byte_size, 10);
+        assert_eq!(attachments[0].object_id.as_deref(), Some("up0-0"));
+        assert_eq!(attachments[1], held);
+        assert_eq!(item.id, "up0-2");
+        assert!(
+            staging.finished().await.unwrap().is_empty(),
+            "the staged files are released"
+        );
+    }
+
+    #[tokio::test]
+    async fn files_on_another_device_wait_for_it_and_it_finishes_them() {
+        let s = Scene::new().await;
+        let holder = Arc::new(Staging::memory());
+        let elsewhere = Arc::new(Staging::memory());
+        let photo = staged(&holder, b"photo").await;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "hi",
+                vec![staged_file(&photo, "a.png")],
+                Some(holder.device()),
+            ),
+        )
+        .await;
+
+        for ctx in [s.ctx(), s.ctx_with(&elsewhere)] {
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.failed, 1);
+        }
+        assert!(s.uploads().is_empty());
+        assert_eq!(
+            s.pending().await[0].1.last_error.as_deref(),
+            Some(WAITING_ON_DEVICE)
+        );
+
+        assert_eq!(
+            pass_with(&s.ctx_with(&holder), &mut HashMap::new(), 0)
+                .await
+                .finished,
+            1
+        );
+        assert!(s.published_in(&s.main).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn once_uploaded_any_device_finishes_and_nothing_is_uploaded_twice() {
+        let s = Scene::new().await;
+        let holder = Arc::new(Staging::memory());
+        let photo = staged(&holder, b"photo").await;
+        s.publisher.state.lock().unwrap().failing_commits = 1;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "hi",
+                vec![staged_file(&photo, "a.png")],
+                Some(holder.device()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            pass_with(&s.ctx_with(&holder), &mut HashMap::new(), 0)
+                .await
+                .failed,
+            1
+        );
+        assert_eq!(s.uploads().len(), 1);
+
+        // The holder went away; another instance finishes from the recorded upload.
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+        assert_eq!(s.uploads().len(), 1, "not uploaded again");
+        assert!(s.published_in(&s.main).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_upload_records_nothing_and_the_retry_uploads() {
+        let s = Scene::new().await;
+        s.publisher.state.lock().unwrap().failing_uploads = 1;
+        s.accept_work("p1", publish(&[s.main], "hi", vec![], None))
+            .await;
+        let mut schedule = HashMap::new();
+        assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+        let (_, held) = s.pending().await.remove(0);
+        assert!(matches!(held.work, Work::PublishPost { item: None, .. }));
+        assert_eq!(pass(&s, &mut schedule, 10_000).await.finished, 1);
+        assert_eq!(s.uploads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_channel_done_is_not_committed_again_when_the_next_fails() {
+        let s = Scene::new().await;
+        s.accept_work("p1", publish(&[s.main, s.other], "both", vec![], None))
+            .await;
+        let other = pin_crypto::channel_id(&s.other);
+        s.publisher.state.lock().unwrap().failing_channel = Some(other.clone());
+        let mut schedule = HashMap::new();
+        assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+        assert_eq!(s.commits(), [s.main_id()]);
+
+        s.publisher.state.lock().unwrap().failing_channel = None;
+        assert_eq!(pass(&s, &mut schedule, 10_000).await.finished, 1);
+        assert_eq!(
+            s.commits(),
+            [s.main_id(), pin_crypto::channel_id(&s.other)],
+            "main not committed again"
+        );
+        assert!(s.published_in(&s.other).await.is_some());
+    }
+
+    impl Scene {
+        fn gestures(&self) -> crate::GestureContext {
+            crate::GestureContext {
+                doc: self.me.doc.clone(),
+                blobs: self.me.blobs.clone(),
+                author_id: self.me.author_id,
+                app_key: self.me.app_key,
+                asks: Default::default(),
+            }
+        }
+
+        async fn call(&self, staging: &Staging, command: serde_json::Value) -> serde_json::Value {
+            let request = serde_json::json!({ "id": "p1", "command": command }).to_string();
+            serde_json::from_str(
+                &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+            )
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_is_refused_what_it_cannot_do_and_accepted_with_its_moment() {
+        let s = Scene::new().await;
+        let staging = Staging::memory();
+        let photo = staged(&staging, b"photo").await;
+        let file = |id: &str| serde_json::json!({ "from": "staged", "stagedID": id, "mimeType": "image/png" });
+
+        let refused = |answer: serde_json::Value, kind: &str| {
+            assert_eq!(answer["error"]["kind"], kind, "{answer}");
+        };
+        refused(
+            s.call(
+                &staging,
+                serde_json::json!({ "verb": "publish-post", "channelIDs": ["nope"], "body": "x" }),
+            )
+            .await,
+            "not-found",
+        );
+        refused(
+            s.call(
+                &staging,
+                serde_json::json!({ "verb": "publish-post", "channelIDs": [s.main_id()] }),
+            )
+            .await,
+            "invalid",
+        );
+        refused(
+            s.call(
+                &staging,
+                serde_json::json!({ "verb": "publish-post", "channelIDs": [s.main_id()], "files": [file(&"0".repeat(32))] }),
+            )
+            .await,
+            "not-found",
+        );
+        assert!(s.pending().await.is_empty(), "nothing refused was accepted");
+
+        let answer = s
+            .call(
+                &staging,
+                serde_json::json!({ "verb": "publish-post", "channelIDs": [s.main_id()], "body": "hi", "files": [file(&photo)] }),
+            )
+            .await;
+        assert_eq!(
+            answer["ok"],
+            serde_json::json!({ "publishedAt": NOW }),
+            "{answer}"
+        );
+        let (_, held) = s.pending().await.remove(0);
+        let Work::PublishPost {
+            device,
+            published_at,
+            ..
+        } = &held.work
+        else {
+            panic!("not a publish")
+        };
+        assert_eq!(device.as_deref(), Some(staging.device()));
+        assert_eq!(published_at, NOW);
+    }
+
+    #[tokio::test]
+    async fn a_publish_of_words_names_no_device() {
+        let s = Scene::new().await;
+        let staging = Staging::memory();
+        s.call(
+            &staging,
+            serde_json::json!({ "verb": "publish-post", "channelIDs": [s.main_id()], "body": "hi" }),
+        )
+        .await;
+        let Work::PublishPost { device, .. } = &s.pending().await[0].1.work else {
+            panic!("not a publish")
+        };
+        assert_eq!(device, &None, "any instance can upload it");
+    }
+
+    #[tokio::test]
+    async fn the_pending_read_says_whether_a_publish_is_uploaded_and_shows_no_item() {
+        let s = Scene::new().await;
+        s.publisher.state.lock().unwrap().failing_commits = 1;
+        s.accept_work("p1", publish(&[s.main], "hi", vec![], None))
+            .await;
+        let read = || async {
+            let answer: serde_json::Value = serde_json::from_str(
+                &crate::api::read(&s.gestures(), r#"{"read":"pending"}"#).await,
+            )
+            .unwrap();
+            answer["ok"][0].clone()
+        };
+        let before = read().await;
+        assert_eq!(before["uploaded"], false, "{before}");
+        assert_eq!(before["body"], "hi");
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+        let after = read().await;
+        assert_eq!(after["uploaded"], true, "{after}");
+        assert!(after.get("item").is_none(), "{after}");
     }
 
     #[test]
