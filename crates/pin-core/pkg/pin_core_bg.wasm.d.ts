@@ -1,14 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
-export const abandon_upload: (a: number, b: number) => any;
 export const access_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const access_deny: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const access_request: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
 export const activity_collections: () => [number, number];
 export const activity_mark_shown: (a: number, b: number) => any;
 export const activity_page: (a: number, b: number, c: number, d: number) => any;
-export const api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
+export const api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const ask_after_own_act: () => [number, number];
 export const channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -114,6 +113,7 @@ export const moderation_set: (a: number, b: number, c: number, d: number, e: num
 export const open: (a: number, b: number) => any;
 export const open_channel_doc: (a: number, b: number) => any;
 export const pending_cancelled: (a: number, b: number) => [number, number];
+export const pending_progress: () => [number, number];
 export const person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const person_tally_collection: () => [number, number];
 export const person_tally_rkey: () => [number, number];
@@ -163,7 +163,6 @@ export const sighting_collection: () => [number, number];
 export const sighting_person_rkey: (a: number, b: number) => [number, number];
 export const stage_append: (a: number, b: number, c: number, d: number) => any;
 export const stage_begin: () => any;
-export const stage_discard: (a: number, b: number) => any;
 export const stage_end: (a: number, b: number) => any;
 export const start_channel_doc_loop: (a: number, b: number, c: number, d: any) => any;
 export const start_channel_sync_loop: (a: number, b: number, c: number, d: number, e: any) => any;
@@ -185,7 +184,6 @@ export const tally_collection: () => [number, number];
 export const tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
 export const thread_collection: () => [number, number];
 export const thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
-export const upload_staged: (a: number, b: number, c: any) => any;
 export const visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const visit_person: (a: number, b: number, c: number, d: number) => any;
 export const withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;

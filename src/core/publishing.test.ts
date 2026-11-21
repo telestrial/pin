@@ -20,22 +20,23 @@ const held = {
 }
 
 describe('publishingEntries', () => {
-  it('is a row per channel it knows, with the words, the files on Sia, and a count of the rest', () => {
+  it('is a row per channel it knows, with the words and the files it names on Sia', () => {
     const [row, ...rest] = publishingEntries(
       [
         {
           id: 'p1',
           channelIDs: ['mine', 'unknown'],
           body: 'hello',
-          files: [{ from: 'staged' }, { from: 'held', ...held }],
+          files: [{ from: 'held', ...held }],
           publishedAt: AT,
+          uploaded: false,
         },
       ],
       { mine: MINE },
     )
     expect(rest).toEqual([])
     expect(row.channel).toBe(MINE)
-    expect(row.publishing).toEqual({ uploading: 1 })
+    expect(row.publishing).toBe(true)
     expect(row.item).toMatchObject({
       summary: 'hello',
       publishedAt: AT,
@@ -43,11 +44,38 @@ describe('publishingEntries', () => {
     })
     expect(row.item.attachments?.[0]).not.toHaveProperty('from')
   })
+
+  it('is no row while a picked file is still to upload, then shows what the upload made', () => {
+    const picked = { ...held, url: 'sia://picked', objectID: 'picked' }
+    const publish = {
+      id: 'p1',
+      channelIDs: ['mine'],
+      body: 'hello',
+      files: [{ from: 'staged' as const }, { from: 'held' as const, ...held }],
+      publishedAt: AT,
+    }
+    expect(
+      publishingEntries([{ ...publish, uploaded: false }], { mine: MINE }),
+    ).toEqual([])
+    const [row] = publishingEntries(
+      [{ ...publish, uploaded: true, attachments: [picked, held] }],
+      { mine: MINE },
+    )
+    expect(row.item.attachments).toEqual([picked, held])
+  })
 })
 
 describe('withPublishing', () => {
   const row = publishingEntries(
-    [{ id: 'p1', channelIDs: ['mine'], body: 'hi', publishedAt: AT }],
+    [
+      {
+        id: 'p1',
+        channelIDs: ['mine'],
+        body: 'hi',
+        publishedAt: AT,
+        uploaded: false,
+      },
+    ],
     { mine: MINE },
   )
   const posted = (channelID: string, publishedAt: string): FeedEntry => ({

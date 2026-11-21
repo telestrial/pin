@@ -177,10 +177,9 @@ export function FeedRow({
     )
   }
 
-  // On its way: shown from the press, with nothing to open or gesture at until its channel
+  // On its way: shown once its files are up, with nothing to open or gesture at until its channel
   // holds it — the gestures would name a post nobody else can read yet.
   if (entry.publishing) {
-    const { uploading } = entry.publishing
     return (
       <li>
         <PostRow
@@ -194,11 +193,7 @@ export function FeedRow({
             channelID={channel.channelID}
             onHandleClick={onHandleClick}
           />
-          <p className="text-xs text-neutral-500">
-            {uploading > 0
-              ? `Publishing — uploading ${uploading} ${uploading === 1 ? 'file' : 'files'}…`
-              : 'Publishing…'}
-          </p>
+          <p className="text-xs text-neutral-500">Publishing…</p>
         </PostRow>
       </li>
     )

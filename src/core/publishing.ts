@@ -1,10 +1,11 @@
 // A post being published, on screen before its channel holds it.
 //
 // Publishing is a Curator command: accepted at once with the post's `publishedAt`, then
-// uploaded and committed in the background (`pin_curator::pending`). Your own acts are
-// instant for you, so the post is a row from the press — built from the pending record,
-// with the words and any files already on Sia, and marked as publishing until the channel's
-// manifest holds it. Pure, so every list of posts takes it the same way.
+// uploaded and committed in the background (`pin_curator::pending`). A post with files
+// becomes a row only once they are up — until then it is the sidebar's, with its progress
+// — so a post is never on screen without its files. One with none is a row from the press.
+// The row is marked as publishing until the channel's manifest holds it. Pure, so every
+// list of posts takes it the same way.
 
 import type { FeedChannel, FeedEntry } from './feed'
 import type { AttachmentRef, Facet } from './types'
@@ -16,26 +17,30 @@ export type Publishing = {
   channelIDs: string[]
   body: string
   facets?: Facet[]
-  files?: (
-    | { from: 'staged' }
-    | ({ from: 'held' | 'uploaded' } & AttachmentRef)
-  )[]
+  files?: ({ from: 'staged' } | ({ from: 'held' } & AttachmentRef))[]
   publishedAt: string
+  /** Whether its files and words are on Sia. */
+  uploaded: boolean
+  /** Its files once uploaded, in order: the ones picked and the ones it named. */
+  attachments?: AttachmentRef[]
 }
 
-/** One row per channel a publish goes to, among `channels`. A file already on Sia — held,
- *  or uploaded before the post was made — is shown; one still to upload has no address yet,
- *  so it is counted rather than shown. */
+/** One row per channel a publish goes to, among `channels`, for each publish with no file
+ *  still to upload. */
 export function publishingEntries(
   publishes: readonly Publishing[],
   channels: Readonly<Record<string, FeedChannel>>,
 ): FeedEntry[] {
   return publishes.flatMap((p) => {
     const files = p.files ?? []
-    const held = files.flatMap((f) =>
-      f.from === 'staged' ? [] : [attachment(f)],
-    )
-    const uploading = files.length - held.length
+    if (!p.uploaded && files.some((f) => f.from === 'staged')) return []
+    const held =
+      p.attachments ??
+      files.flatMap((f) =>
+        f.from === 'held'
+          ? [attachment(f as { from: 'held' } & AttachmentRef)]
+          : [],
+      )
     return p.channelIDs.flatMap((channelID) => {
       const channel = channels[channelID]
       if (!channel) return []
@@ -54,7 +59,7 @@ export function publishingEntries(
             ...(p.facets?.length ? { facets: p.facets } : {}),
           },
           channel,
-          publishing: { uploading },
+          publishing: true,
         },
       ]
     })
@@ -64,7 +69,7 @@ export function publishingEntries(
 function attachment({
   from: _,
   ...ref
-}: { from: 'held' | 'uploaded' } & AttachmentRef): AttachmentRef {
+}: { from: 'held' } & AttachmentRef): AttachmentRef {
   return ref
 }
 

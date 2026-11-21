@@ -1,11 +1,11 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FeedChannel, FeedEntry } from '../../core/feed'
 import { publishingEntries } from '../../core/publishing'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
 import { useFeedStore } from '../../stores/feed'
 import { postKey, usePendingStore } from '../../stores/pending'
-import { read, readCollections } from '../api'
+import { pendingProgress, read, readCollections } from '../api'
 import { openDocs, subscribeDocChanges } from '../docs'
 
 // The commands the Curator has accepted and not finished, kept current from it — the same
@@ -105,4 +105,42 @@ export function usePublishing(): FeedEntry[] {
       channels,
     )
   }, [commands, myChannels, myDidDht, manifests])
+}
+
+/** How often the sidebar asks how far an upload has got. Often enough that a bar moves
+ *  smoothly at the ~3 MB/s a tab uploads at; asked only while something is uploading. */
+export const PROGRESS_EVERY_MS = 500
+
+/** How far each upload this device is running has got, by command id, asked of the
+ *  Curator while any publish is still uploading. Progress is memory only on the Curator's
+ *  side, so it cannot arrive with the doc's changes the way the commands do. */
+export function usePendingProgress(): Record<string, [number, number]> {
+  const uploading = usePendingStore((s) =>
+    s.commands.some(
+      (c) => c.verb === 'publish-post' && !c.uploaded && !c.cancelled,
+    ),
+  )
+  const [progress, setProgress] = useState<Record<string, [number, number]>>({})
+  useEffect(() => {
+    if (!uploading) {
+      setProgress({})
+      return
+    }
+    let stopped = false
+    const ask = async () => {
+      try {
+        const now = await pendingProgress()
+        if (!stopped) setProgress(now)
+      } catch (e) {
+        if (!stopped) console.warn('pending: could not read progress:', e)
+      }
+    }
+    void ask()
+    const timer = setInterval(() => void ask(), PROGRESS_EVERY_MS)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }, [uploading])
+  return progress
 }

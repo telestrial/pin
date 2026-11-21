@@ -37,11 +37,6 @@ export class IntoUnderlyingSource {
 }
 
 /**
- * Give up on an upload: what it made is deleted, now or when it lands.
- */
-export function abandon_upload(upload_id: string): Promise<void>;
-
-/**
  * Approve a standing request to read one of this identity's private channels, seating its
  * asker. Answers with the seating as JSON.
  */
@@ -81,11 +76,10 @@ export function activity_page(app_key_hex: string, offset: number, limit: number
 /**
  * A command planned over records handed in — `pin_curator::api::plan_over`, for the
  * integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
- * `device` and `staged` are what its stand-in staging store holds, `pending_json` the
- * pending record a cancel names, and `uploaded_json` its finished uploads as
- * `{uploadID: [attachment]}`.
+ * `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
+ * pending record a cancel names.
  */
-export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], pending_json: string | null | undefined, uploaded_json: string | null | undefined, now: string): string;
+export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], pending_json: string | null | undefined, now: string): string;
 
 /**
  * A read answered over records handed in — `pin_curator::api::read_over`.
@@ -794,6 +788,12 @@ export function open_channel_doc(ns_seed_hex: string): Promise<string>;
 export function pending_cancelled(record: string): string | undefined;
 
 /**
+ * How far each upload this tab is running has got, as JSON `{"<command id>": [sent,
+ * expected]}`. `expected` is an estimate and `sent` can pass it.
+ */
+export function pending_progress(): string;
+
+/**
  * The person sighting a profile visit leaves over the one held, as JSON, or `undefined`
  * when it would say nothing new. For the integration tier's fake visit.
  */
@@ -1049,11 +1049,6 @@ export function stage_append(staged_id: string, bytes: Uint8Array): Promise<numb
 export function stage_begin(): Promise<string>;
 
 /**
- * Let go of a staged file nothing will upload: a draft given up before its upload began.
- */
-export function stage_discard(staged_id: string): Promise<void>;
-
-/**
  * Finish a staged file. Answers its size.
  */
 export function stage_end(staged_id: string): Promise<number>;
@@ -1285,13 +1280,6 @@ export function thread_collection(): string;
 export function thread_rkey(channel_id: string, subject: string): string;
 
 /**
- * Upload staged files under the request's upload id: `{uploadID, files: [{stagedID,
- * mimeType, filename?}]}`. Calls `on_progress(sent, expected)` per shard sent; `expected`
- * is an estimate, and `sent` can pass it. Answers the attachments, in order, as JSON.
- */
-export function upload_staged(request: string, on_progress: Function): Promise<string>;
-
-/**
  * A page landing on a channel: read it now through the crawl's network, record the
  * sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
  * `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
@@ -1321,14 +1309,13 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly abandon_upload: (a: number, b: number) => any;
     readonly access_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly access_deny: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly access_request: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;
-    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
+    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -1434,6 +1421,7 @@ export interface InitOutput {
     readonly open: (a: number, b: number) => any;
     readonly open_channel_doc: (a: number, b: number) => any;
     readonly pending_cancelled: (a: number, b: number) => [number, number];
+    readonly pending_progress: () => [number, number];
     readonly person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly person_tally_collection: () => [number, number];
     readonly person_tally_rkey: () => [number, number];
@@ -1483,7 +1471,6 @@ export interface InitOutput {
     readonly sighting_person_rkey: (a: number, b: number) => [number, number];
     readonly stage_append: (a: number, b: number, c: number, d: number) => any;
     readonly stage_begin: () => any;
-    readonly stage_discard: (a: number, b: number) => any;
     readonly stage_end: (a: number, b: number) => any;
     readonly start_channel_doc_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_channel_sync_loop: (a: number, b: number, c: number, d: number, e: any) => any;
@@ -1505,7 +1492,6 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly upload_staged: (a: number, b: number, c: any) => any;
     readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly visit_person: (a: number, b: number, c: number, d: number) => any;
     readonly withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;

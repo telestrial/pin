@@ -758,7 +758,7 @@ fn gesture_ctx(
 }
 
 /// The running engine's context, acting as the identity it was opened with.
-pub(crate) fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
+fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
     let engine = current_engine(state)?;
     Ok(pin_curator::GestureContext {
         doc: engine.doc.clone(),
@@ -776,7 +776,6 @@ pub async fn curator_call(
     app: tauri::AppHandle,
     state: tauri::State<'_, CuratorState>,
     staging: tauri::State<'_, crate::staging::StagingState>,
-    uploads: tauri::State<'_, crate::staging::UploadsState>,
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
@@ -788,11 +787,7 @@ pub async fn curator_call(
         .inspect_err(|e| log::warn!("curator staging: {e}"))
         .ok();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let here = pin_curator::api::Here {
-        staging: staging.as_deref(),
-        uploads: Some(&uploads.0),
-    };
-    Ok(pin_curator::api::call_here(&ctx, here, &request, &now).await)
+    Ok(pin_curator::api::call_staged(&ctx, staging.as_deref(), &request, &now).await)
 }
 
 /// Answer a read from the Curator's API.
@@ -1270,6 +1265,7 @@ pub async fn curator_start_pending(
     curator: tauri::State<'_, CuratorState>,
     sia: tauri::State<'_, crate::sia::SiaState>,
     staging: tauri::State<'_, crate::staging::StagingState>,
+    progress: tauri::State<'_, ProgressState>,
     app_key_hex: String,
 ) -> Result<(), String> {
     let engine = current_engine(&curator)?;
@@ -1297,6 +1293,7 @@ pub async fn curator_start_pending(
             .await
             .inspect_err(|e| log::warn!("curator staging: {e}"))
             .ok(),
+        progress: progress.0.clone(),
     };
     let loop_handle = sia.detach(async move {
         pin_curator::run_pending_loop(
@@ -2717,4 +2714,16 @@ async fn curator_loop(
         let mut d = diag.lock().unwrap();
         *d = Diag::off();
     }
+}
+
+/// How far this process's uploads have got (`pin_curator::UploadProgress`), shared by the
+/// pending loop and the command that reads it.
+#[derive(Default)]
+pub struct ProgressState(pub std::sync::Arc<pin_curator::UploadProgress>);
+
+/// How far each upload this device is running has got, as JSON `{"<command id>": [sent,
+/// expected]}`. `expected` is an estimate and `sent` can pass it.
+#[tauri::command]
+pub fn curator_pending_progress(progress: tauri::State<'_, ProgressState>) -> String {
+    progress.0.json()
 }

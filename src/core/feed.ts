@@ -49,8 +49,8 @@ export type FeedEntry = {
    *  `ResolvedPortalEntry` is: core stays clear of the network layer. */
   comment?: CirculatedComment
   /** Present while this is a post being published — on screen from the press, before its
-   *  channel holds it (`core/publishing`). How many of its files are still uploading. */
-  publishing?: { uploading: number }
+   *  channel holds it (`core/publishing`). */
+  publishing?: true
 }
 
 /** A comment as a feed row shows it: everything the thread shows, so a remark reads the

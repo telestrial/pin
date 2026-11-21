@@ -4,6 +4,7 @@ import type { ItemRef } from '../../core/types'
 import { call, type PendingCommand } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useFadeCancelUnpin } from '../../lib/hooks/useFadeCancelUnpin'
+import { usePendingProgress } from '../../lib/hooks/usePending'
 import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
@@ -16,7 +17,14 @@ import { PinIcon } from './PinIcon'
 
 /** A command the Curator has accepted and not finished. A publish can be cancelled until it
  *  is: the Curator gives back what it uploaded. */
-function PendingRow({ command: c }: { command: PendingCommand }) {
+function PendingRow({
+  command: c,
+  progress,
+}: {
+  command: PendingCommand
+  /** Shards sent and expected, while this device uploads it. */
+  progress?: [number, number]
+}) {
   const addToast = useToastStore((s) => s.addToast)
   const title =
     c.verb === 'publish-post' ? 'Publishing a post' : 'Deleting a post'
@@ -29,7 +37,9 @@ function PendingRow({ command: c }: { command: PendingCommand }) {
         : c.verb === 'publish-post'
           ? c.uploaded
             ? 'Adding it to its channel…'
-            : 'Uploading…'
+            : progress
+              ? `Uploading ${percentOf(progress)}%`
+              : 'Uploading…'
           : 'Taking it down everywhere…'
   const failing =
     !c.cancelled && !!c.lastError && c.lastError !== WAITING_ON_DEVICE
@@ -74,8 +84,27 @@ function PendingRow({ command: c }: { command: PendingCommand }) {
           </button>
         )}
       </div>
+      {progress && !c.cancelled && (
+        <div
+          role="progressbar"
+          aria-label={title}
+          aria-valuenow={percentOf(progress)}
+          className="h-1 rounded-full bg-neutral-200 overflow-hidden"
+        >
+          <div
+            className="h-full bg-green-600 transition-[width] duration-200"
+            style={{ width: `${Math.max(2, percentOf(progress))}%` }}
+          />
+        </div>
+      )}
     </li>
   )
+}
+
+/** Shards sent of those expected as a whole percentage, held under 100 until the upload
+ *  answers: the count expected is an estimate and can be passed. */
+function percentOf([sent, expected]: [number, number]): number {
+  return Math.min(99, Math.floor((sent / Math.max(expected, 1)) * 100))
 }
 
 function itemTitle(item: ItemRef): string {
@@ -136,6 +165,7 @@ export function PinSidebar({
   // Commands the Curator is finishing, from any device of this identity. It retries them
   // itself, so a row has nothing to offer but what is happening and, while failing, why.
   const pendingCommands = usePendingStore((s) => s.commands)
+  const uploadProgress = usePendingProgress()
   const retryTask = useActionStore((s) => s.retry)
   const removeTask = useActionStore((s) => s.remove)
   const feedEntries = useFeedStore((s) => s.entries)
@@ -406,7 +436,11 @@ export function PinSidebar({
           </h2>
           <ul aria-label="Upload queue">
             {pendingCommands.map((c) => (
-              <PendingRow key={c.id} command={c} />
+              <PendingRow
+                key={c.id}
+                command={c}
+                progress={uploadProgress[c.id]}
+              />
             ))}
             {inFlight.map((task) => {
               const stateColor =
