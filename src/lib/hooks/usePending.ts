@@ -98,7 +98,10 @@ export function usePublishing(): FeedEntry[] {
       }
     }
     return publishingEntries(
-      commands.flatMap((c) => (c.verb === 'publish-post' ? [c] : [])),
+      // A cancelled publish leaves the feed at once, as a delete does.
+      commands.flatMap((c) =>
+        c.verb === 'publish-post' && !c.cancelled ? [c] : [],
+      ),
       channels,
     )
   }, [commands, myChannels, myDidDht, manifests])

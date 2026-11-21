@@ -71,6 +71,9 @@ export type Command =
       facets?: Facet[]
       files?: PostFile[]
     }
+  /** Stop a publish that has not finished; the Curator gives back what it uploaded. A post
+   *  that reached a channel first stays published. A delete cannot be cancelled. */
+  | { verb: 'cancel'; commandID: string }
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
  *  `pin_curator::pending::PostFile`. */
@@ -143,6 +146,8 @@ export type PendingCommand = (
   id: string
   at: string
   lastError?: string
+  /** Cancelled, and being given back. */
+  cancelled?: boolean
 }
 
 /** What each read answers with. */

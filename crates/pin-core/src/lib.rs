@@ -478,7 +478,8 @@ pub fn curator_read_collections(request: String) -> Result<Vec<String>, JsValue>
 
 /// A command planned over records handed in — `pin_curator::api::plan_over`, for the
 /// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
-/// `device` and `staged` are what its stand-in staging store holds.
+/// `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
+/// pending record a cancel names.
 #[wasm_bindgen]
 pub fn api_plan_over(
     app_key_hex: String,
@@ -487,6 +488,7 @@ pub fn api_plan_over(
     restored: bool,
     device: Option<String>,
     staged: Vec<String>,
+    pending_json: Option<String>,
     now: String,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(&app_key_hex)
@@ -495,10 +497,19 @@ pub fn api_plan_over(
     let local = pin_curator::api::Local {
         device,
         staged: staged.into_iter().collect(),
+        pending: pending_json.and_then(|j| serde_json::from_str(&j).ok()),
     };
     Ok(pin_curator::api::plan_over(
         &app_key, &request, entries, restored, local, &now,
     ))
+}
+
+/// A pending record marked cancelled — what a `cancel` write does, for the integration
+/// tier's map. `None` when the record does not read.
+#[wasm_bindgen]
+pub fn pending_cancelled(record: String) -> Option<String> {
+    pin_curator::pending::cancelled_record(record.as_bytes())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// A read answered over records handed in — `pin_curator::api::read_over`.

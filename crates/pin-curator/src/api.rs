@@ -158,16 +158,27 @@ pub enum Command {
         #[serde(default)]
         files: Vec<crate::pending::PostFile>,
     },
+
+    /// Stop a publish that has not finished: the Curator gives back what it uploaded and
+    /// drops it. A post that reaches a channel first stays published. A delete cannot be
+    /// cancelled — once it has begun, the post is out of its channel. Cancelling something
+    /// already finished changes nothing.
+    Cancel {
+        #[serde(rename = "commandID")]
+        command_id: String,
+    },
 }
 
 /// What only the device running a command can say: the staged files it holds, and which
 /// store holds them. Gathered before planning, so the plan stays pure.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Local {
     /// This device's staging store (`Staging::device`), where it has one.
     pub device: Option<String>,
     /// The finished staged files it holds, among those the command names.
     pub staged: std::collections::HashSet<String>,
+    /// The pending record a cancel names, as the doc holds it.
+    pub pending: Option<crate::pending::Pending>,
 }
 
 /// A command and the id the client chose for it.
@@ -244,6 +255,13 @@ pub enum Write {
         collection: String,
         rkey: String,
         value: String,
+    },
+    /// Mark the pending record there cancelled, as it is when applied: the loop may have
+    /// recorded progress since the command was planned, and that progress is what it gives
+    /// back. Nothing when no record is held.
+    Cancel {
+        collection: String,
+        rkey: String,
     },
 }
 
@@ -699,6 +717,7 @@ pub fn plan(
                 work: crate::pending::Work::delete_post(channel_id, published_at),
                 at: now.into(),
                 last_error: None,
+                cancelled: false,
             };
             Ok(changed(
                 vec![Write::Create {
@@ -763,6 +782,7 @@ pub fn plan(
                 work,
                 at: now.into(),
                 last_error: None,
+                cancelled: false,
             };
             Ok(Planned {
                 ok: serde_json::json!({ "publishedAt": now }),
@@ -774,6 +794,22 @@ pub fn plan(
                 asks: vec![Ask::Pending],
             })
         }
+
+        Command::Cancel { command_id } => match &local.pending {
+            None => Ok(unchanged()),
+            Some(held) if held.cancelled => Ok(unchanged()),
+            Some(crate::pending::Pending {
+                work: crate::pending::Work::DeletePost { .. },
+                ..
+            }) => Err(invalid("a delete cannot be cancelled")),
+            Some(_) => Ok(changed(
+                vec![Write::Cancel {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(command_id),
+                }],
+                vec![Ask::Pending],
+            )),
+        },
 
         Command::DismissInvitation {
             channel_id,
@@ -860,7 +896,7 @@ async fn run(
     } else {
         None
     };
-    let local = local_for(staging, command).await?;
+    let local = local_for(ctx, staging, command).await?;
     let planned = plan(&ctx.app_key, id, command, settings.as_ref(), &local, now)?;
     for write in planned.writes {
         match write {
@@ -880,6 +916,21 @@ async fn run(
             }
             Write::Delete { collection, rkey } => {
                 crate::delete_record(&ctx.doc, ctx.author_id, &collection, &rkey).await
+            }
+            Write::Cancel { collection, rkey } => {
+                match crate::read_record(&ctx.doc, &ctx.blobs, ctx.author_id, &collection, &rkey)
+                    .await
+                {
+                    Ok(Some(raw)) => match crate::pending::cancelled_record(&raw) {
+                        Some(marked) => {
+                            crate::write_record(&ctx.doc, ctx.author_id, &collection, &rkey, marked)
+                                .await
+                        }
+                        None => Err(format!("{collection}/{rkey} will not read")),
+                    },
+                    Ok(None) => Ok(()),
+                    Err(e) => Err(e),
+                }
             }
             Write::Create {
                 collection,
@@ -918,11 +969,30 @@ async fn run(
 
 /// What this device holds of what a command names.
 async fn local_for(
+    ctx: &GestureContext,
     staging: Option<&crate::staging::Staging>,
     command: &Command,
 ) -> Result<Local, ApiError> {
+    let pending = match command {
+        Command::Cancel { command_id } if pin_derive::valid_command_id(command_id) => {
+            crate::read_record(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &pin_derive::pending_rkey(command_id),
+            )
+            .await
+            .map_err(|e| ApiError::new(ErrorKind::Failed, e))?
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+        }
+        _ => None,
+    };
     let Some(staging) = staging else {
-        return Ok(Local::default());
+        return Ok(Local {
+            pending,
+            ..Local::default()
+        });
     };
     let mut staged = std::collections::HashSet::new();
     if let Command::PublishPost { files, .. } = command {
@@ -941,6 +1011,7 @@ async fn local_for(
     Ok(Local {
         device: Some(staging.device().to_string()),
         staged,
+        pending,
     })
 }
 
@@ -1059,6 +1130,9 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 o.insert("at".into(), p.at.into());
                 if let Some(e) = p.last_error {
                     o.insert("lastError".into(), e.into());
+                }
+                if p.cancelled {
+                    o.insert("cancelled".into(), true.into());
                 }
                 v
             })

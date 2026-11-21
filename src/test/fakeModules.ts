@@ -48,6 +48,7 @@ import {
   ladder_decide,
   manifest_stamp_conversations,
   membership_collection,
+  pending_cancelled,
   person_sighting_after,
   pkarr_chunk_txt,
   pkarr_public_key,
@@ -1137,6 +1138,12 @@ export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
     const held = await heldSettings()
+    // The record a cancel names, as `api::local_for` reads it.
+    const named = (command as { verb?: string; commandID?: string }).commandID
+    const pending =
+      (command as { verb?: string }).verb === 'cancel' && named
+        ? fakeDocStore.get(`pending/${named};`)
+        : undefined
     const planned = JSON.parse(
       api_plan_over(
         fakeAppKey(),
@@ -1145,6 +1152,7 @@ export function fakeApiModule() {
         held.restored,
         FAKE_STAGING_DEVICE,
         [...fakeStaged.keys()],
+        pending ? new TextDecoder().decode(pending) : undefined,
         new Date().toISOString(),
       ),
     ) as {
@@ -1153,11 +1161,24 @@ export function fakeApiModule() {
         | { op: 'put'; collection: string; rkey: string; value: string }
         | { op: 'create'; collection: string; rkey: string; value: string }
         | { op: 'delete'; collection: string; rkey: string }
+        | { op: 'cancel'; collection: string; rkey: string }
       )[]
     }
     for (const w of planned.writes) {
       if (w.op === 'delete') {
         await docs.deleteRecord(w.collection, w.rkey)
+        continue
+      }
+      if (w.op === 'cancel') {
+        // Marked as it is when applied, by the Curator's own rule.
+        const raw = fakeDocStore.get(`${w.collection}/${w.rkey}`)
+        const marked = raw && pending_cancelled(new TextDecoder().decode(raw))
+        if (marked)
+          await docs.putRecord(
+            w.collection,
+            w.rkey,
+            new TextEncoder().encode(marked),
+          )
         continue
       }
       // `create` writes only where nothing is held, as `api::run` does.

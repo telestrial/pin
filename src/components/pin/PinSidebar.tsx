@@ -1,6 +1,7 @@
 import { Box, CheckCircle2, HardDrive, RotateCw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ItemRef } from '../../core/types'
+import { call, type PendingCommand } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useFadeCancelUnpin } from '../../lib/hooks/useFadeCancelUnpin'
 import { type Action, useActionStore } from '../../stores/actionQueue'
@@ -10,7 +11,72 @@ import { useFeedStore } from '../../stores/feed'
 import { usePendingStore, WAITING_ON_DEVICE } from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 import { useStorageActivityStore } from '../../stores/storageActivity'
+import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
+
+/** A command the Curator has accepted and not finished. A publish can be cancelled until it
+ *  is: the Curator gives back what it uploaded. */
+function PendingRow({ command: c }: { command: PendingCommand }) {
+  const addToast = useToastStore((s) => s.addToast)
+  const title =
+    c.verb === 'publish-post' ? 'Publishing a post' : 'Deleting a post'
+  const status = c.cancelled
+    ? 'Cancelling…'
+    : c.lastError === WAITING_ON_DEVICE
+      ? 'Waiting on the device that has its files'
+      : c.lastError
+        ? `Retrying — ${c.lastError}`
+        : c.verb === 'publish-post'
+          ? c.uploaded
+            ? 'Adding it to its channel…'
+            : 'Uploading…'
+          : 'Taking it down everywhere…'
+  const failing =
+    !c.cancelled && !!c.lastError && c.lastError !== WAITING_ON_DEVICE
+
+  async function cancel() {
+    const answer = await call({ verb: 'cancel', commandID: c.id })
+    if (answer.error) {
+      addToast(`Couldn't cancel: ${answer.error.message}`)
+      return
+    }
+    // Gone from the feed on the press, ahead of the read that will say the same.
+    const pending = usePendingStore.getState()
+    pending.apply(
+      pending.commands.map((p) =>
+        p.id === c.id ? { ...p, cancelled: true } : p,
+      ),
+    )
+  }
+
+  return (
+    <li className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60">
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium text-neutral-900 truncate">
+            {title}
+          </p>
+          <p
+            className={`text-[10px] truncate ${failing ? 'text-red-600' : 'text-neutral-500'}`}
+          >
+            {status}
+          </p>
+        </div>
+        {c.verb === 'publish-post' && !c.cancelled && (
+          <button
+            type="button"
+            onClick={() => void cancel()}
+            title="Cancel"
+            aria-label={`Cancel ${title.toLowerCase()}`}
+            className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 shrink-0"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
 
 function itemTitle(item: ItemRef): string {
   if (item.title) return item.title
@@ -340,33 +406,7 @@ export function PinSidebar({
           </h2>
           <ul aria-label="Upload queue">
             {pendingCommands.map((c) => (
-              <li
-                key={c.id}
-                className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60"
-              >
-                <p className="text-xs font-medium text-neutral-900 truncate">
-                  {c.verb === 'publish-post'
-                    ? 'Publishing a post'
-                    : 'Deleting a post'}
-                </p>
-                {c.lastError === WAITING_ON_DEVICE ? (
-                  <p className="text-[10px] truncate text-neutral-500">
-                    Waiting on the device that has its files
-                  </p>
-                ) : (
-                  <p
-                    className={`text-[10px] truncate ${c.lastError ? 'text-red-600' : 'text-neutral-500'}`}
-                  >
-                    {c.lastError
-                      ? `Retrying — ${c.lastError}`
-                      : c.verb === 'publish-post'
-                        ? c.uploaded
-                          ? 'Adding it to its channel…'
-                          : 'Uploading…'
-                        : 'Taking it down everywhere…'}
-                  </p>
-                )}
-              </li>
+              <PendingRow key={c.id} command={c} />
             ))}
             {inFlight.map((task) => {
               const stateColor =

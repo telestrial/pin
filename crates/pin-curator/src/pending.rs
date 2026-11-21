@@ -47,6 +47,10 @@ pub struct Pending {
     /// snapshot upload — per retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Set by a `cancel`. The loop then gives back what the command made and drops it, and
+    /// no later write of the record unsets it (`write_pending`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// The work a pending command stands for. Tagged `verb`, as the command that made it is.
@@ -264,12 +268,18 @@ async fn read_pending(doc: &Doc, blobs: &Store, author_id: AuthorId, id: &str) -
     }
 }
 
+/// Write a pending record back, keeping a cancel that landed since it was read: a pass that
+/// read the record before the cancel and writes its progress after must not undo it.
 async fn write_pending<P: Publisher>(
     ctx: &PendingContext<P>,
     id: &str,
     pending: &Pending,
 ) -> Result<(), String> {
-    let json = serde_json::to_vec(pending).map_err(|e| format!("encode pending: {e}"))?;
+    let mut pending = pending.clone();
+    if !pending.cancelled {
+        pending.cancelled = cancelled_now(ctx, id).await;
+    }
+    let json = serde_json::to_vec(&pending).map_err(|e| format!("encode pending: {e}"))?;
     write_record(
         &ctx.doc,
         ctx.author_id,
@@ -287,9 +297,13 @@ pub async fn finish<P: Publisher>(
     pending: Pending,
     now: &str,
 ) -> Result<(), String> {
-    match &pending.work {
-        Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
-        Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
+    if pending.cancelled {
+        cancel(ctx, &pending).await?;
+    } else {
+        match &pending.work {
+            Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
+            Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
+        }
     }
     delete_record(
         &ctx.doc,
@@ -567,6 +581,91 @@ async fn delete_post<P: Publisher>(
     Ok(())
 }
 
+/// A pending record's bytes with `cancelled` set, or `None` when they do not read as one.
+/// What `cancel` writes, here so the integration tier's map applies the same rule.
+pub fn cancelled_record(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut pending: Pending = serde_json::from_slice(raw).ok()?;
+    pending.cancelled = true;
+    serde_json::to_vec(&pending).ok()
+}
+
+/// Whether the command's record says it has been cancelled since it was read.
+async fn cancelled_now<P: Publisher>(ctx: &PendingContext<P>, id: &str) -> bool {
+    read_pending(&ctx.doc, &ctx.blobs, ctx.author_id, id)
+        .await
+        .is_some_and(|p| p.cancelled)
+}
+
+/// Give back what a cancelled command made. A publish: the objects its upload made — the
+/// words and the picked files, never a library item it named — unless its post reached a
+/// channel before the cancel did, in which case it stays published and the cancel is only
+/// dropped (deleting it is a delete). Its staged files are released here when they are
+/// here, and otherwise by their device once nothing names them (`Staging::unused`).
+/// A delete is refused a cancel when asked, so one here has nothing to give back.
+async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Result<(), String> {
+    let Work::PublishPost {
+        channel_ids,
+        files,
+        published_at,
+        device,
+        item,
+        ..
+    } = &pending.work
+    else {
+        return Ok(());
+    };
+    if let Some(here) = ctx.staging_of(device.as_deref()) {
+        for file in files {
+            if let PostFile::Staged { staged_id, .. } = file {
+                here.remove(staged_id).await?;
+            }
+        }
+    }
+    let Some(item) = item else {
+        return Ok(());
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    for owned in settings
+        .own_channels
+        .iter()
+        .filter(|c| channel_ids.contains(&c.channel_id))
+    {
+        let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+            .ok_or_else(|| format!("{}: not a channel key", owned.channel_id))?;
+        let manifest = own_manifest(ctx, &owned.channel_id, &k)
+            .await
+            .ok_or_else(|| format!("{}: manifest will not open", owned.channel_id))?;
+        if manifest
+            .items
+            .iter()
+            .any(|i| &i.published_at == published_at)
+        {
+            log::info!(
+                "curator pending: a cancelled post reached {} first; it stays published",
+                owned.channel_id
+            );
+            return Ok(());
+        }
+    }
+    let mut made = vec![item.id.clone()];
+    for (file, attachment) in files.iter().zip(item.attachments.iter().flatten()) {
+        if let (PostFile::Staged { .. }, Some(object)) = (file, &attachment.object_id) {
+            made.push(object.clone());
+        }
+    }
+    let failed = ctx.publisher.delete_objects(made).await;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} uploaded object(s) not deleted yet",
+            failed.len()
+        ))
+    }
+}
+
 /// What a waiting command says while the device holding its files is not this one.
 pub const WAITING_ON_DEVICE: &str = "waiting on the device that holds its files";
 
@@ -674,9 +773,18 @@ async fn publish_post<P: Publisher>(
     };
 
     // 2. Commit. A channel's own manifest says whether it holds the post, so a commit that
-    // landed before a crash is not made again and nothing else needs recording.
+    // landed before a crash is not made again and nothing else needs recording. A cancel
+    // that has landed meanwhile is honoured before every commit.
     let own_did = crate::own_did(&ctx.app_key);
     for channel_id in &channel_ids {
+        if cancelled_now(ctx, id).await {
+            let mut cancelled = pending.clone();
+            cancelled.cancelled = true;
+            if let Work::PublishPost { item: slot, .. } = &mut cancelled.work {
+                *slot = Some(item.clone());
+            }
+            return cancel(ctx, &cancelled).await;
+        }
         let Some(owned) = settings
             .own_channels
             .iter()
@@ -769,6 +877,29 @@ pub async fn pending_once<P: Publisher>(
 ) -> Result<PendingOutcome, String> {
     let mut out = PendingOutcome::default();
     let listed = list_pending(&ctx.doc, &ctx.blobs, ctx.author_id).await?;
+    if let Some(staging) = &ctx.staging {
+        let named: HashSet<String> = listed
+            .iter()
+            .flat_map(|(_, p)| p.work.staged())
+            .map(str::to_string)
+            .collect();
+        match staging.unused(&named).await {
+            Ok(unused) => {
+                for staged_id in &unused {
+                    if let Err(e) = staging.remove(staged_id).await {
+                        log::warn!("curator pending: staged file {staged_id} not removed: {e}");
+                    }
+                }
+                if !unused.is_empty() {
+                    log::info!(
+                        "curator pending: released {} unused staged file(s)",
+                        unused.len()
+                    );
+                }
+            }
+            Err(e) => log::warn!("curator pending: staged files not listed: {e}"),
+        }
+    }
     let live: HashSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
     // A command finished or withdrawn elsewhere has no retry left here.
     schedule.retain(|id, _| live.contains(id.as_str()));
@@ -914,6 +1045,7 @@ mod tests {
     #[derive(Clone)]
     struct FakePublisher {
         doc: Doc,
+        blobs: Store,
         author_id: AuthorId,
         app_key: [u8; 32],
         state: Arc<Mutex<Faked>>,
@@ -929,6 +1061,8 @@ mod tests {
         failing_uploads: usize,
         /// A channel whose commits fail, while set.
         failing_channel: Option<String>,
+        /// A command to cancel as soon as one commit lands: a cancel arriving mid-pass.
+        cancel_after_commit: Option<String>,
         /// Commits still to fail before one succeeds.
         failing_commits: usize,
         /// Objects whose delete fails.
@@ -994,6 +1128,29 @@ mod tests {
                 manifest_json,
             )
             .await;
+            let cancel = self.state.lock().unwrap().cancel_after_commit.take();
+            if let Some(id) = cancel {
+                let rkey = pin_derive::pending_rkey(&id);
+                let raw = read_record(
+                    &self.doc,
+                    &self.blobs,
+                    self.author_id,
+                    pin_derive::PENDING_COLLECTION,
+                    &rkey,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                write_record(
+                    &self.doc,
+                    self.author_id,
+                    pin_derive::PENDING_COLLECTION,
+                    &rkey,
+                    cancelled_record(&raw).unwrap(),
+                )
+                .await
+                .unwrap();
+            }
             Ok(())
         }
 
@@ -1125,6 +1282,7 @@ mod tests {
             .await;
             let publisher = FakePublisher {
                 doc: me.doc.clone(),
+                blobs: me.blobs.clone(),
                 author_id: me.author_id,
                 app_key: me.app_key,
                 state: Default::default(),
@@ -1159,6 +1317,7 @@ mod tests {
                 work: Work::delete_post(&self.main_id(), POST_AT),
                 at: NOW.into(),
                 last_error: None,
+                cancelled: false,
             };
             write_record(
                 &self.me.doc,
@@ -1538,6 +1697,7 @@ mod tests {
                 work,
                 at: NOW.into(),
                 last_error: None,
+                cancelled: false,
             };
             write_record(
                 &self.me.doc,
@@ -1928,6 +2088,185 @@ mod tests {
         let after = read().await;
         assert_eq!(after["uploaded"], true, "{after}");
         assert!(after.get("item").is_none(), "{after}");
+    }
+
+    impl Scene {
+        async fn cancel(&self, id: &str) -> serde_json::Value {
+            let request = serde_json::json!({
+                "id": "x1",
+                "command": { "verb": "cancel", "commandID": id },
+            })
+            .to_string();
+            serde_json::from_str(&crate::api::call(&self.gestures(), &request, NOW).await).unwrap()
+        }
+
+        fn deletes(&self) -> Vec<String> {
+            self.deleted()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_cancelled_before_its_upload_uploads_nothing_and_releases_its_files() {
+        let s = Scene::new().await;
+        let holder = Arc::new(Staging::memory());
+        let photo = staged(&holder, b"photo").await;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "hi",
+                vec![staged_file(&photo, "a.png")],
+                Some(holder.device()),
+            ),
+        )
+        .await;
+        assert_eq!(s.cancel("p1").await["ok"], serde_json::Value::Null);
+        assert_eq!(
+            pass_with(&s.ctx_with(&holder), &mut HashMap::new(), 0)
+                .await
+                .finished,
+            1
+        );
+        assert!(s.uploads().is_empty());
+        assert!(holder.finished().await.unwrap().is_empty(), "released");
+        assert!(s.pending().await.is_empty());
+        assert!(s.published_in(&s.main).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_publish_cancelled_after_its_upload_deletes_what_it_uploaded_and_nothing_held() {
+        let s = Scene::new().await;
+        let holder = Arc::new(Staging::memory());
+        let photo = staged(&holder, b"photo").await;
+        let held = pin_manifest::AttachmentRef {
+            url: "sia://library".into(),
+            mime_type: "audio/mpeg".into(),
+            filename: None,
+            byte_size: 9,
+            content_hash: None,
+            object_id: Some("library".into()),
+        };
+        s.publisher.state.lock().unwrap().failing_commits = 1;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "hi",
+                vec![staged_file(&photo, "a.png"), PostFile::Held(held)],
+                Some(holder.device()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            pass_with(&s.ctx_with(&holder), &mut HashMap::new(), 0)
+                .await
+                .failed,
+            1
+        );
+        assert_eq!(s.uploads().len(), 1);
+
+        s.cancel("p1").await;
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+        assert_eq!(
+            s.deletes(),
+            ["up0-0", "up0-1"],
+            "the picked file and the words"
+        );
+        assert!(s.published_in(&s.main).await.is_none());
+        assert!(s.pending().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_after_the_post_reached_a_channel_keeps_it_published() {
+        let s = Scene::new().await;
+        s.accept_work("p1", publish(&[s.main, s.other], "both", vec![], None))
+            .await;
+        let other = pin_crypto::channel_id(&s.other);
+        s.publisher.state.lock().unwrap().failing_channel = Some(other);
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+        assert!(s.published_in(&s.main).await.is_some());
+
+        // Too late for main: the post stays there, nothing is deleted, and the cancel ends it.
+        s.cancel("p1").await;
+        s.publisher.state.lock().unwrap().failing_channel = None;
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+        assert!(s.published_in(&s.main).await.is_some());
+        assert!(
+            s.published_in(&s.other).await.is_none(),
+            "never committed after the cancel"
+        );
+        assert!(s.deletes().is_empty());
+        assert!(s.pending().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_arriving_during_a_pass_stops_it_before_its_next_commit() {
+        let s = Scene::new().await;
+        s.accept_work("p1", publish(&[s.main, s.other], "both", vec![], None))
+            .await;
+        s.publisher.state.lock().unwrap().cancel_after_commit = Some("p1".into());
+        assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+        assert_eq!(
+            s.commits(),
+            [s.main_id()],
+            "the commit after the cancel not made"
+        );
+        assert!(
+            s.published_in(&s.main).await.is_some(),
+            "the one before it stays"
+        );
+        assert!(s.pending().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_delete_cannot_be_cancelled_and_a_finished_command_is_left_alone() {
+        let s = Scene::new().await;
+        s.accept("d1").await;
+        assert_eq!(s.cancel("d1").await["error"]["kind"], "invalid");
+        assert!(!s.pending().await[0].1.cancelled);
+        assert_eq!(s.cancel("gone").await["ok"], serde_json::Value::Null);
+        assert_eq!(s.pending().await.len(), 1, "nothing written for it");
+    }
+
+    #[tokio::test]
+    async fn progress_written_after_a_cancel_keeps_the_cancel() {
+        let s = Scene::new().await;
+        s.accept_work("p1", publish(&[s.main], "hi", vec![], None))
+            .await;
+        let (_, stale) = s.pending().await.remove(0);
+        s.cancel("p1").await;
+        write_pending(&s.ctx(), "p1", &stale).await.unwrap();
+        assert!(s.pending().await[0].1.cancelled);
+    }
+
+    #[tokio::test]
+    async fn staged_files_an_earlier_run_left_are_released_unless_a_command_names_them() {
+        let s = Scene::new().await;
+        let mut name = [0u8; 8];
+        pin_crypto::fill_random(&mut name).unwrap();
+        let dir = std::env::temp_dir().join(format!("pin-pending-staging-{name:02x?}"));
+        let earlier = Staging::native(dir.clone()).await.unwrap();
+        let named = staged(&earlier, b"named").await;
+        let left = staged(&earlier, b"left behind").await;
+        let device = earlier.device().to_string();
+        drop(earlier);
+        s.publisher.state.lock().unwrap().failing_uploads = 1;
+        s.accept_work(
+            "p1",
+            publish(
+                &[s.main],
+                "hi",
+                vec![staged_file(&named, "n.png")],
+                Some(&device),
+            ),
+        )
+        .await;
+
+        let now = Arc::new(Staging::native(dir.clone()).await.unwrap());
+        pass_with(&s.ctx_with(&now), &mut HashMap::new(), 0).await;
+        assert_eq!(now.finished().await.unwrap(), vec![named]);
+        assert!(!now.finished().await.unwrap().contains(&left));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

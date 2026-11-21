@@ -76,9 +76,10 @@ export function activity_page(app_key_hex: string, offset: number, limit: number
 /**
  * A command planned over records handed in — `pin_curator::api::plan_over`, for the
  * integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
- * `device` and `staged` are what its stand-in staging store holds.
+ * `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
+ * pending record a cancel names.
  */
-export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], now: string): string;
+export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], pending_json: string | null | undefined, now: string): string;
 
 /**
  * A read answered over records handed in — `pin_curator::api::read_over`.
@@ -781,6 +782,12 @@ export function open(app_key_hex: string): Promise<string>;
 export function open_channel_doc(ns_seed_hex: string): Promise<string>;
 
 /**
+ * A pending record marked cancelled — what a `cancel` write does, for the integration
+ * tier's map. `None` when the record does not read.
+ */
+export function pending_cancelled(record: string): string | undefined;
+
+/**
  * The person sighting a profile visit leaves over the one held, as JSON, or `undefined`
  * when it would say nothing new. For the integration tier's fake visit.
  */
@@ -1302,7 +1309,7 @@ export interface InitOutput {
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;
-    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
+    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -1407,6 +1414,7 @@ export interface InitOutput {
     readonly moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly open: (a: number, b: number) => any;
     readonly open_channel_doc: (a: number, b: number) => any;
+    readonly pending_cancelled: (a: number, b: number) => [number, number];
     readonly person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly person_tally_collection: () => [number, number];
     readonly person_tally_rkey: () => [number, number];

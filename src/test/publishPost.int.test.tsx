@@ -29,6 +29,7 @@ vi.mock('../lib/people', () => ({ mentionCandidates: async () => [] }))
 
 import { Compose } from '../components/Compose'
 import { HomeFeed } from '../components/HomeFeed'
+import { PinSidebar } from '../components/pin/PinSidebar'
 import { appendItemToChannel, buildItemRef } from '../core/channels'
 import { commitChannelManifest } from '../lib/channelLocator'
 import { followOwnManifests } from '../lib/hooks/useOwnManifests'
@@ -182,6 +183,36 @@ describe('integration: publishing a post', () => {
     await waitFor(() => expect(screen.queryByText(/^Publishing/)).toBeNull())
     expect(screen.getAllByText(BODY)).toHaveLength(1)
     expect(pendingRecords()).toHaveLength(1)
+  })
+
+  it('a publish cancelled from the sidebar leaves the feed and is marked for the Curator', async () => {
+    const myChannels = useAuthStore.getState().myChannels
+    render(
+      <>
+        <Compose channels={myChannels} />
+        <HomeFeed
+          onItemClick={() => {}}
+          onChannelClick={() => {}}
+          onHandleClick={() => {}}
+        />
+        <PinSidebar />
+      </>,
+    )
+    const user = userEvent.setup()
+    const box = await screen.findByPlaceholderText(
+      'What are you thinking about?',
+    )
+    await user.click(box)
+    await user.type(box, BODY)
+    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    expect(await screen.findByText(BODY)).toBeInTheDocument()
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Cancel publishing a post' }),
+    )
+    await waitFor(() => expect(screen.queryByText(BODY)).toBeNull())
+    expect(screen.getByText('Cancelling…')).toBeInTheDocument()
+    expect(pendingRecords()[0].value.cancelled).toBe(true)
   })
 
   it('a refused publish keeps the draft', async () => {

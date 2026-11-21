@@ -46,6 +46,9 @@ const DONE: &str = ".done";
 pub struct Staging {
     place: Place,
     open: Mutex<HashMap<String, Open>>,
+    /// Every file this process began. None of them is anybody else's to clear: a file
+    /// staged a moment ago is waiting for the command that will name it.
+    begun_here: Mutex<std::collections::HashSet<String>>,
     device: String,
 }
 
@@ -125,6 +128,7 @@ impl Staging {
         Ok(Staging {
             place: Place::Disk(dir),
             open: Mutex::new(HashMap::new()),
+            begun_here: Mutex::new(std::collections::HashSet::new()),
             device,
         })
     }
@@ -135,6 +139,7 @@ impl Staging {
         Staging {
             place: Place::Memory(Mutex::new(HashMap::new())),
             open: Mutex::new(HashMap::new()),
+            begun_here: Mutex::new(std::collections::HashSet::new()),
             device: mint().unwrap_or_else(|_| "0".repeat(32)),
         }
     }
@@ -243,6 +248,7 @@ impl Staging {
             Place::Memory(_) => Open::Memory(Vec::new()),
         };
         self.open.lock().await.insert(id.clone(), open);
+        self.begun_here.lock().await.insert(id.clone());
         Ok(Begun {
             staged_id: id,
             durable: self.durable(),
@@ -415,6 +421,23 @@ impl Staging {
                 Ok(ids)
             }
         }
+    }
+
+    /// The finished files nothing needs: not in `named` (what pending commands still have to
+    /// upload) and not begun by this process. A file staged by an earlier run that no command
+    /// names was abandoned — the app closed before the command was sent, or the command was
+    /// finished or cancelled by another device — and only this device can clear it.
+    pub async fn unused(
+        &self,
+        named: &std::collections::HashSet<String>,
+    ) -> Result<Vec<String>, String> {
+        let begun = self.begun_here.lock().await.clone();
+        Ok(self
+            .finished()
+            .await?
+            .into_iter()
+            .filter(|id| !named.contains(id) && !begun.contains(id))
+            .collect())
     }
 
     /// Remove every file that was never finished. Run where nothing can be writing — when
@@ -672,6 +695,26 @@ mod tests {
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_unused_only_when_nothing_names_it_and_an_earlier_run_staged_it() {
+        let dir = temp_dir();
+        let earlier = Staging::native(dir.clone()).await.unwrap();
+        let named = stage(&earlier, b"named", 2).await;
+        let abandoned = stage(&earlier, b"abandoned", 2).await;
+        let keep: std::collections::HashSet<String> = [named.clone()].into();
+        assert!(
+            earlier.unused(&keep).await.unwrap().is_empty(),
+            "what this process staged is never unused"
+        );
+        drop(earlier);
+
+        let now = Staging::native(dir.clone()).await.unwrap();
+        let fresh = stage(&now, b"just now", 2).await;
+        assert_eq!(now.unused(&keep).await.unwrap(), vec![abandoned]);
+        assert!(!now.unused(&keep).await.unwrap().contains(&fresh));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
