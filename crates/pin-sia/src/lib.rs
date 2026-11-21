@@ -115,6 +115,17 @@ fn upload_options(on_shard: Option<ShardCallback>) -> UploadOptions {
     }
 }
 
+/// How many shards a packed upload of `total_bytes` sends, so a count of shard callbacks
+/// can be shown as a fraction. Read from the SDK's own defaults, which are what every
+/// upload here uses. An estimate: packing can share a slab with nothing else in the upload,
+/// and a shard is reported again when its slab has to be uploaded again.
+pub fn packed_upload_shards(total_bytes: u64) -> u64 {
+    let options = PackedUploadOptions::default();
+    let per_slab = options.optimal_data_size() as u64;
+    let slabs = total_bytes.div_ceil(per_slab).max(1);
+    slabs * (u64::from(options.data_shards) + u64::from(options.parity_shards))
+}
+
 /// The packed upload's own options type, which carries the callback as a field rather
 /// than through a builder — so the two cannot share one constructor even though they
 /// mean the same thing to a caller.
@@ -912,6 +923,16 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_packed_upload_sends_thirty_shards_per_slab_begun() {
+        let slab = 40 * 1024 * 1024;
+        assert_eq!(super::packed_upload_shards(0), 30);
+        assert_eq!(super::packed_upload_shards(1), 30);
+        assert_eq!(super::packed_upload_shards(slab), 30);
+        assert_eq!(super::packed_upload_shards(slab + 1), 60);
+        assert_eq!(super::packed_upload_shards(750 * 1024 * 1024), 19 * 30);
+    }
 
     #[test]
     fn a_hashing_reader_reports_the_size_and_hash_of_what_passed() {
