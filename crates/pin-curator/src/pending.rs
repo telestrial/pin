@@ -96,6 +96,33 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<pin_manifest::ItemRef>,
     },
+    /// Replace one of this identity's posts with a new version: new words, files kept,
+    /// dropped or added. The post keeps its identity — its channel and the moment it was
+    /// published — so it keeps its place and everything said about it.
+    EditPost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+        /// The words, as typed. May be empty when there are files.
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facets: Option<Vec<pin_manifest::Facet>>,
+        /// The new version's files, in the order they show: a file the post already had is
+        /// held, one picked for the edit is staged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PostFile>,
+        /// As for a publish: the store holding the picked files while any are to upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The new version as uploaded, recorded before the channel is committed to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<pin_manifest::ItemRef>,
+        /// What replacing the old version frees, recorded BEFORE the commit that replaces it
+        /// — once it is replaced, the manifest no longer says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Removed>,
+    },
     /// Take one of this identity's channels down: marked deleted, its posts' endorsements
     /// withdrawn, reposts of them out of this identity's other channels, its records cleared
     /// and the bytes nothing else references freed. Its settings entries go when the command
@@ -192,6 +219,9 @@ impl Work {
     pub fn staged(&self) -> Vec<&str> {
         match self {
             Work::PublishPost {
+                files, item: None, ..
+            }
+            | Work::EditPost {
                 files, item: None, ..
             } => files
                 .iter()
@@ -405,6 +435,7 @@ pub async fn finish<P: Publisher>(
         match &pending.work {
             Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
             Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
+            Work::EditPost { .. } => edit_post(ctx, id, pending, now).await?,
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
         }
     }
@@ -640,8 +671,17 @@ async fn withdraw_own<P: Publisher>(
             .iter()
             .map(|hash| pin_crypto::attachment_subject(channel_id, published_at, hash)),
     );
+    withdraw_subjects(ctx, &subjects).await
+}
+
+/// Withdraw every endorsement of this identity's on these subjects. Answers whether any was
+/// held.
+async fn withdraw_subjects<P: Publisher>(
+    ctx: &PendingContext<P>,
+    subjects: &[String],
+) -> Result<bool, String> {
     let mut withdrew = false;
-    for subject in &subjects {
+    for subject in subjects {
         for kind in [
             pin_engagement::KIND_PIN,
             pin_engagement::KIND_LIKE,
@@ -914,31 +954,46 @@ async fn cancelled_now<P: Publisher>(ctx: &PendingContext<P>, id: &str) -> bool 
         .is_some_and(|p| p.cancelled)
 }
 
-/// Give back what a cancelled command made. A publish: the objects its upload made — the
-/// words and the picked files, never a library item it named — unless its post reached a
-/// channel before the cancel did, in which case it stays published and the cancel is only
-/// dropped (deleting it is a delete). Its staged files are released here when they are
-/// here, and otherwise by their device once nothing names them (`Staging::unused`).
-/// A delete is refused a cancel when asked, so one here has nothing to give back.
+/// Give back what a cancelled command made. A publish or an edit: the objects its upload
+/// made — the words and the picked files, never a held file it named — unless the post (or
+/// the edited version) reached a channel before the cancel did, in which case it stays and
+/// the cancel is only dropped (taking it back down is a delete, or another edit). Its staged
+/// files are released here when they are here, and otherwise by their device once nothing
+/// names them (`Staging::unused`). A delete is refused a cancel when asked, so one here has
+/// nothing to give back.
 async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Result<(), String> {
-    let Work::PublishPost {
-        channel_ids,
-        files,
-        published_at,
-        device,
-        item,
-        ..
-    } = &pending.work
-    else {
-        return Ok(());
-    };
-    if let Some(here) = ctx.staging_of(device.as_deref()) {
-        for file in files {
-            if let PostFile::Staged { staged_id, .. } = file {
-                here.remove(staged_id).await?;
-            }
-        }
-    }
+    let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
+        match &pending.work {
+            Work::PublishPost {
+                channel_ids,
+                files,
+                published_at,
+                device,
+                item,
+                ..
+            } => (
+                channel_ids.clone(),
+                files,
+                device,
+                item,
+                Reached::Post(published_at.clone()),
+            ),
+            Work::EditPost {
+                channel_id,
+                files,
+                device,
+                item,
+                ..
+            } => (
+                vec![channel_id.clone()],
+                files,
+                device,
+                item,
+                Reached::Version(item.as_ref().map(|i| i.id.clone())),
+            ),
+            _ => return Ok(()),
+        };
+    release_staged(ctx, files, device.as_deref()).await?;
     let Some(item) = item else {
         return Ok(());
     };
@@ -955,25 +1010,43 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
         let manifest = own_manifest(ctx, &owned.channel_id, &k)
             .await
             .ok_or_else(|| format!("{}: manifest will not open", owned.channel_id))?;
-        if manifest
-            .items
-            .iter()
-            .any(|i| &i.published_at == published_at)
-        {
+        if manifest.items.iter().any(|i| reached.is(i)) {
             log::info!(
-                "curator pending: a cancelled post reached {} first; it stays published",
+                "curator pending: a cancelled post reached {} first; it stays",
                 owned.channel_id
             );
             return Ok(());
         }
     }
-    let mut made = vec![item.id.clone()];
-    for (file, attachment) in files.iter().zip(item.attachments.iter().flatten()) {
-        if let (PostFile::Staged { .. }, Some(object)) = (file, &attachment.object_id) {
-            made.push(object.clone());
+    give_back(ctx, files, item).await
+}
+
+/// What tells a cancel its command's work reached a channel: a post published at that
+/// moment, or the item an edit uploaded.
+enum Reached {
+    Post(String),
+    Version(Option<String>),
+}
+
+impl Reached {
+    fn is(&self, item: &pin_manifest::ItemRef) -> bool {
+        match self {
+            Reached::Post(published_at) => &item.published_at == published_at,
+            Reached::Version(id) => id.as_deref() == Some(item.id.as_str()),
         }
     }
-    let failed = ctx.publisher.delete_objects(made).await;
+}
+
+/// Delete what an upload made for a post that will not be published.
+async fn give_back<P: Publisher>(
+    ctx: &PendingContext<P>,
+    files: &[PostFile],
+    item: &pin_manifest::ItemRef,
+) -> Result<(), String> {
+    let failed = ctx
+        .publisher
+        .delete_objects(made_by_upload(files, item))
+        .await;
     if failed.is_empty() {
         Ok(())
     } else {
@@ -1022,75 +1095,23 @@ async fn publish_post<P: Publisher>(
     let item = match item {
         Some(item) => item,
         None => {
-            let staged = pending.work.staged();
-            let mut readers = Vec::with_capacity(files.len() + 1);
-            let mut total = 0;
-            if !staged.is_empty() {
-                let here = ctx.staging_of(device.as_deref()).ok_or(WAITING_ON_DEVICE)?;
-                for staged_id in staged {
-                    total += here.size(staged_id).await?.unwrap_or(0);
-                    readers.push(here.reader(staged_id).await?);
-                }
-            }
-            // An empty body uploads as one space: Sia refuses an empty object (the day-0
-            // probe), and a reader reads the words from `summary`, never from here.
-            let words = if body.is_empty() {
-                b" ".to_vec()
-            } else {
-                body.clone().into_bytes()
-            };
-            total += words.len() as u64;
-            readers.push(StagedReader::from_bytes(words));
-            ctx.progress.start(id, pin_sia::packed_upload_shards(total));
-            let progress = ctx.progress.clone();
-            let shard_of = id.to_string();
-            let on_shard: pin_sia::ShardCallback = Arc::new(move || progress.sent(&shard_of));
-            let uploaded = ctx.publisher.upload(readers, Some(on_shard)).await;
-            ctx.progress.end(id);
-            let uploaded = uploaded?;
-            let (words, uploaded_files) =
-                uploaded.split_last().ok_or("the upload answered nothing")?;
-            let mut uploaded_files = uploaded_files.iter();
-            let mut attachments = Vec::with_capacity(files.len());
-            for file in &files {
-                attachments.push(match file {
-                    PostFile::Held(held) => held.clone(),
-                    PostFile::Staged {
-                        mime_type,
-                        filename,
-                        ..
-                    } => {
-                        let u = uploaded_files
-                            .next()
-                            .ok_or("the upload answered too few objects")?;
-                        pin_manifest::AttachmentRef {
-                            url: u.item_url.clone(),
-                            mime_type: mime_type.clone(),
-                            filename: filename.clone(),
-                            byte_size: u.byte_size,
-                            content_hash: Some(u.content_hash.clone()),
-                            object_id: Some(u.id.clone()),
-                        }
-                    }
-                });
-            }
-            let item = pin_manifest::build_item_ref(
-                &pin_manifest::UploadedItem {
-                    id: words.id.clone(),
-                    item_url: words.item_url.clone(),
-                    byte_size: words.byte_size,
-                    content_hash: words.content_hash.clone(),
-                },
-                pin_manifest::ItemDraft {
-                    type_: Some(pin_manifest::ItemType::Text),
-                    summary: Some(body.clone()),
-                    mime_type: "text/markdown".into(),
-                    attachments: (!attachments.is_empty()).then_some(attachments),
-                    facets: facets.clone(),
-                    ..Default::default()
-                },
+            let staged: Vec<String> = pending
+                .work
+                .staged()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let item = upload_post(
+                ctx,
+                id,
+                &body,
+                facets.clone(),
+                &files,
+                &staged,
+                device.as_deref(),
                 &published_at,
-            );
+            )
+            .await?;
             if let Work::PublishPost { item: slot, .. } = &mut pending.work {
                 *slot = Some(item.clone());
             }
@@ -1155,8 +1176,311 @@ async fn publish_post<P: Publisher>(
     }
 
     // 3. Release.
-    if let Some(here) = ctx.staging_of(device.as_deref()) {
-        for file in &files {
+    release_staged(ctx, &files, device.as_deref()).await
+}
+
+/// The steps of an edit, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the new version, as a publish does, and record it — stamped edited now.
+/// 2. RECORD what replacing the old version frees: its words, and each file the new version
+///    drops, with the dropped files' content hashes, whose subjects carry endorsements.
+/// 3. COMMIT the channel's manifest with the new version in the old one's place, and write
+///    this identity's own pin against the new version. A manifest already holding the new
+///    version is not committed again.
+/// 4. WITHDRAW this identity's endorsements on the dropped files.
+/// 5. DELETE what step 2 recorded, less anything referenced now. What fails stays recorded.
+/// 6. RELEASE the staged files.
+///
+/// A post gone before its edit lands — deleted, or its channel no longer this identity's —
+/// has nothing to edit: what the upload made is given back.
+async fn edit_post<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::EditPost {
+        channel_id,
+        published_at,
+        body,
+        facets,
+        files,
+        device,
+        item,
+        removed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let owned = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id);
+    let k = owned
+        .map(|o| {
+            pin_crypto::channel_key_from_base64(&o.record.channel_key)
+                .ok_or_else(|| format!("{channel_id}: not a channel key"))
+        })
+        .transpose()?;
+    let manifest = match &k {
+        Some(k) => Some(
+            own_manifest(ctx, &channel_id, k)
+                .await
+                .ok_or_else(|| format!("{channel_id}: manifest will not open"))?,
+        ),
+        None => None,
+    };
+    let old = manifest
+        .as_ref()
+        .and_then(|m| m.items.iter().find(|i| i.published_at == published_at))
+        .cloned();
+    let (Some(k), Some(manifest), Some(old)) = (k, manifest, old) else {
+        log::warn!("curator pending: {id}: the post in {channel_id} is gone; nothing to edit");
+        if let Some(item) = &item {
+            give_back(ctx, &files, item).await?;
+        }
+        if let Some(removed) = &removed {
+            free(ctx, &settings, &removed.object_ids).await?;
+        }
+        return release_staged(ctx, &files, device.as_deref()).await;
+    };
+
+    // 1. Upload.
+    let item = match item {
+        Some(item) => item,
+        None => {
+            let staged: Vec<String> = pending
+                .work
+                .staged()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let mut item = upload_post(
+                ctx,
+                id,
+                &body,
+                facets.clone(),
+                &files,
+                &staged,
+                device.as_deref(),
+                &published_at,
+            )
+            .await?;
+            item.edited_at = Some(now.into());
+            if let Work::EditPost { item: slot, .. } = &mut pending.work {
+                *slot = Some(item.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            item
+        }
+    };
+    let committed = old.id == item.id;
+
+    // 2. Record.
+    let removed = match removed {
+        Some(removed) => removed,
+        None => {
+            let kept = item.attachments.iter().flatten();
+            let kept_objects: HashSet<&str> = kept
+                .clone()
+                .filter_map(|a| a.object_id.as_deref())
+                .collect();
+            let kept_hashes: HashSet<&str> =
+                kept.filter_map(|a| a.content_hash.as_deref()).collect();
+            let mut object_ids = Vec::new();
+            if !committed {
+                object_ids.push(old.id.clone());
+            }
+            let mut attachments = Vec::new();
+            for a in old.attachments.iter().flatten() {
+                if let Some(object) = &a.object_id {
+                    if !kept_objects.contains(object.as_str()) {
+                        object_ids.push(object.clone());
+                    }
+                }
+                if let Some(hash) = &a.content_hash {
+                    if !kept_hashes.contains(hash.as_str()) {
+                        attachments.push(hash.clone());
+                    }
+                }
+            }
+            let removed = Removed {
+                object_ids,
+                attachments,
+            };
+            if let Work::EditPost { removed: slot, .. } = &mut pending.work {
+                *slot = Some(removed.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            removed
+        }
+    };
+
+    // 3. Commit.
+    if !committed {
+        if cancelled_now(ctx, id).await {
+            let mut cancelled = pending.clone();
+            cancelled.cancelled = true;
+            return cancel(ctx, &cancelled).await;
+        }
+        let next = pin_manifest::edit_item(&manifest, &old.id, item.clone(), &[], now)?.manifest;
+        let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
+        ctx.publisher.commit(&k, &json).await?;
+    }
+    let own_did = crate::own_did(&ctx.app_key);
+    let reference = (manifest.visibility == Some(pin_manifest::ChannelVisibility::Public))
+        .then_some(own_did.as_str());
+    crate::gesture::endorse(
+        &ctx.gestures(),
+        pin_engagement::KIND_PIN,
+        &crate::gesture::Endorsed::Post {
+            channel_id: channel_id.clone(),
+            published_at: published_at.clone(),
+            attachment: None,
+        },
+        item.content_hash.as_deref().unwrap_or_default(),
+        reference,
+        now,
+    )
+    .await?;
+
+    // 4. Withdraw.
+    let dropped: Vec<String> = removed
+        .attachments
+        .iter()
+        .map(|hash| pin_crypto::attachment_subject(&channel_id, &published_at, hash))
+        .collect();
+    if withdraw_subjects(ctx, &dropped).await? {
+        ctx.asks.deliver();
+        ctx.asks.publish_directory();
+        ctx.asks.engage();
+    }
+
+    // 5. Delete.
+    if !removed.object_ids.is_empty() {
+        let failed = free(ctx, &settings, &removed.object_ids).await?;
+        if !failed.is_empty() {
+            if let Work::EditPost { removed: slot, .. } = &mut pending.work {
+                *slot = Some(Removed {
+                    object_ids: failed.clone(),
+                    attachments: removed.attachments,
+                });
+            }
+            write_pending(ctx, id, &pending).await?;
+            return Err(format!("{} object(s) not deleted yet", failed.len()));
+        }
+    }
+
+    // 6. Release.
+    release_staged(ctx, &files, device.as_deref()).await
+}
+
+/// Upload a post's words and picked files in one packed upload and build its item, dated
+/// `published_at`. Staged files are read on the device holding them; elsewhere this answers
+/// `WAITING_ON_DEVICE`. Reports progress under the command's id while it runs.
+#[allow(clippy::too_many_arguments)]
+async fn upload_post<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    body: &str,
+    facets: Option<Vec<pin_manifest::Facet>>,
+    files: &[PostFile],
+    staged: &[String],
+    device: Option<&str>,
+    published_at: &str,
+) -> Result<pin_manifest::ItemRef, String> {
+    let mut readers = Vec::with_capacity(files.len() + 1);
+    let mut total = 0;
+    if !staged.is_empty() {
+        let here = ctx.staging_of(device).ok_or(WAITING_ON_DEVICE)?;
+        for staged_id in staged {
+            total += here.size(staged_id).await?.unwrap_or(0);
+            readers.push(here.reader(staged_id).await?);
+        }
+    }
+    // An empty body uploads as one space: Sia refuses an empty object (the day-0
+    // probe), and a reader reads the words from `summary`, never from here.
+    let words = if body.is_empty() {
+        b" ".to_vec()
+    } else {
+        body.as_bytes().to_vec()
+    };
+    total += words.len() as u64;
+    readers.push(StagedReader::from_bytes(words));
+    ctx.progress.start(id, pin_sia::packed_upload_shards(total));
+    let progress = ctx.progress.clone();
+    let shard_of = id.to_string();
+    let on_shard: pin_sia::ShardCallback = Arc::new(move || progress.sent(&shard_of));
+    let uploaded = ctx.publisher.upload(readers, Some(on_shard)).await;
+    ctx.progress.end(id);
+    let uploaded = uploaded?;
+    let (words, uploaded_files) = uploaded.split_last().ok_or("the upload answered nothing")?;
+    let mut uploaded_files = uploaded_files.iter();
+    let mut attachments = Vec::with_capacity(files.len());
+    for file in files {
+        attachments.push(match file {
+            PostFile::Held(held) => held.clone(),
+            PostFile::Staged {
+                mime_type,
+                filename,
+                ..
+            } => {
+                let u = uploaded_files
+                    .next()
+                    .ok_or("the upload answered too few objects")?;
+                pin_manifest::AttachmentRef {
+                    url: u.item_url.clone(),
+                    mime_type: mime_type.clone(),
+                    filename: filename.clone(),
+                    byte_size: u.byte_size,
+                    content_hash: Some(u.content_hash.clone()),
+                    object_id: Some(u.id.clone()),
+                }
+            }
+        });
+    }
+    Ok(pin_manifest::build_item_ref(
+        &pin_manifest::UploadedItem {
+            id: words.id.clone(),
+            item_url: words.item_url.clone(),
+            byte_size: words.byte_size,
+            content_hash: words.content_hash.clone(),
+        },
+        pin_manifest::ItemDraft {
+            type_: Some(pin_manifest::ItemType::Text),
+            summary: Some(body.to_string()),
+            mime_type: "text/markdown".into(),
+            attachments: (!attachments.is_empty()).then_some(attachments),
+            facets,
+            ..Default::default()
+        },
+        published_at,
+    ))
+}
+
+/// The objects an upload made for a post — its words and the files picked for it, never a
+/// held file it only names. What giving the upload back deletes.
+fn made_by_upload(files: &[PostFile], item: &pin_manifest::ItemRef) -> Vec<String> {
+    let mut made = vec![item.id.clone()];
+    for (file, attachment) in files.iter().zip(item.attachments.iter().flatten()) {
+        if let (PostFile::Staged { .. }, Some(object)) = (file, &attachment.object_id) {
+            made.push(object.clone());
+        }
+    }
+    made
+}
+
+/// Release a command's staged files, when the device holding them is this one.
+async fn release_staged<P: Publisher>(
+    ctx: &PendingContext<P>,
+    files: &[PostFile],
+    device: Option<&str>,
+) -> Result<(), String> {
+    if let Some(here) = ctx.staging_of(device) {
+        for file in files {
             if let PostFile::Staged { staged_id, .. } = file {
                 here.remove(staged_id).await?;
             }
@@ -2911,5 +3235,350 @@ mod tests {
         assert_eq!(retry_after(4), RETRY_FIRST * 8);
         assert_eq!(retry_after(7), RETRY_CAP);
         assert_eq!(retry_after(u32::MAX), RETRY_CAP);
+    }
+
+    mod edit_post {
+        use super::*;
+
+        /// The scene's post's photo, as the post holds it.
+        fn photo() -> pin_manifest::AttachmentRef {
+            pin_manifest::AttachmentRef {
+                url: "sia://photo".into(),
+                mime_type: "image/png".into(),
+                filename: None,
+                byte_size: 64,
+                content_hash: Some("hash-photo".into()),
+                object_id: Some("photo".into()),
+            }
+        }
+
+        fn edit(
+            s: &Scene,
+            published_at: &str,
+            body: &str,
+            files: Vec<PostFile>,
+            device: Option<&str>,
+        ) -> Work {
+            Work::EditPost {
+                channel_id: s.main_id(),
+                published_at: published_at.into(),
+                body: body.into(),
+                facets: None,
+                files,
+                device: device.map(str::to_string),
+                item: None,
+                removed: None,
+            }
+        }
+
+        fn post_subject(s: &Scene) -> String {
+            pin_crypto::engagement_subject(&s.main_id(), POST_AT)
+        }
+
+        fn photo_subject(s: &Scene) -> String {
+            pin_crypto::attachment_subject(&s.main_id(), POST_AT, "hash-photo")
+        }
+
+        async fn edited(s: &Scene) -> pin_manifest::ItemRef {
+            s.manifest_of(&s.main)
+                .await
+                .items
+                .into_iter()
+                .find(|i| i.published_at == POST_AT)
+                .expect("the post is still there")
+        }
+
+        #[tokio::test]
+        async fn an_edit_replaces_the_post_in_place_and_frees_what_it_drops() {
+            let s = Scene::new().await;
+            s.endorse(pin_engagement::KIND_PIN, &photo_subject(&s))
+                .await;
+            s.endorse(pin_engagement::KIND_LIKE, &post_subject(&s))
+                .await;
+            let staging = Arc::new(Staging::memory());
+            let new = staged(&staging, b"new file").await;
+            s.accept_work(
+                "e1",
+                edit(
+                    &s,
+                    POST_AT,
+                    "edited",
+                    vec![staged_file(&new, "n.png")],
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            assert_eq!(
+                pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                    .await
+                    .finished,
+                1
+            );
+
+            let manifest = s.manifest_of(&s.main).await;
+            let order: Vec<&str> = manifest.items.iter().map(|i| i.id.as_str()).collect();
+            assert_eq!(order, ["kept", "up0-1"], "replaced where it stood");
+            let item = edited(&s).await;
+            assert_eq!(item.summary.as_deref(), Some("edited"));
+            assert_eq!(item.edited_at.as_deref(), Some(NOW));
+            let files: Vec<_> = item
+                .attachments
+                .iter()
+                .flatten()
+                .filter_map(|a| a.object_id.clone())
+                .collect();
+            assert_eq!(files, ["up0-0"]);
+            assert_eq!(s.commits(), [s.main_id()], "only its own channel");
+            assert_eq!(
+                s.deleted(),
+                ["body", "photo"],
+                "the old words and the dropped file"
+            );
+            assert!(
+                !s.endorsed(pin_engagement::KIND_PIN, &photo_subject(&s))
+                    .await
+            );
+            assert!(
+                s.endorsed(pin_engagement::KIND_LIKE, &post_subject(&s))
+                    .await
+            );
+            let pin: pin_engagement::Endorsement = serde_json::from_slice(
+                &read_record(
+                    &s.me.doc,
+                    &s.me.blobs,
+                    s.me.author_id,
+                    pin_derive::ENDORSE_COLLECTION,
+                    &pin_derive::endorse_rkey(pin_engagement::KIND_PIN, &post_subject(&s)),
+                )
+                .await
+                .unwrap()
+                .expect("the author's own pin"),
+            )
+            .unwrap();
+            assert_eq!(
+                Some(pin.version),
+                item.content_hash,
+                "the own pin stands against the new version"
+            );
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_file_the_edit_keeps_is_neither_freed_nor_unpinned() {
+            let s = Scene::new().await;
+            s.endorse(pin_engagement::KIND_PIN, &photo_subject(&s))
+                .await;
+            s.accept_work(
+                "e1",
+                edit(&s, POST_AT, "edited", vec![PostFile::Held(photo())], None),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(
+                s.uploads(),
+                vec![vec![b"edited".to_vec()]],
+                "only the words"
+            );
+            assert_eq!(edited(&s).await.attachments, Some(vec![photo()]));
+            assert_eq!(s.deleted(), ["body"]);
+            assert!(
+                s.endorsed(pin_engagement::KIND_PIN, &photo_subject(&s))
+                    .await
+            );
+        }
+
+        #[tokio::test]
+        async fn what_a_pin_references_is_not_freed_by_an_edit() {
+            let s = Scene::new().await;
+            s.pin("photo").await;
+            s.accept_work("e1", edit(&s, POST_AT, "edited", vec![], None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted(), ["body"]);
+        }
+
+        #[tokio::test]
+        async fn a_failed_commit_keeps_the_upload_and_the_retry_does_not_upload_again() {
+            let s = Scene::new().await;
+            s.publisher.state.lock().unwrap().failing_commits = 1;
+            s.accept_work("e1", edit(&s, POST_AT, "edited", vec![], None))
+                .await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            let Work::EditPost { item, removed, .. } = &s.pending().await[0].1.work else {
+                panic!("not an edit")
+            };
+            assert!(item.is_some(), "the upload is recorded");
+            assert_eq!(
+                removed.as_ref().map(|r| r.object_ids.clone()),
+                Some(vec!["body".to_string(), "photo".to_string()]),
+                "what it frees is recorded before the commit"
+            );
+            assert!(s.deleted().is_empty(), "nothing freed before the commit");
+
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(s.uploads().len(), 1);
+            assert_eq!(edited(&s).await.summary.as_deref(), Some("edited"));
+            assert_eq!(s.deleted(), ["body", "photo"]);
+        }
+
+        #[tokio::test]
+        async fn a_landed_edit_is_not_committed_again_when_its_delete_is_retried() {
+            let s = Scene::new().await;
+            s.publisher.state.lock().unwrap().failing_deletes =
+                HashSet::from(["photo".to_string()]);
+            s.accept_work("e1", edit(&s, POST_AT, "edited", vec![], None))
+                .await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            let Work::EditPost { removed, .. } = &s.pending().await[0].1.work else {
+                panic!("not an edit")
+            };
+            assert_eq!(
+                removed.as_ref().map(|r| r.object_ids.clone()),
+                Some(vec!["photo".to_string()]),
+                "only what failed stays recorded"
+            );
+            s.publisher.state.lock().unwrap().failing_deletes.clear();
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(s.commits(), [s.main_id()], "committed once");
+            assert_eq!(s.uploads().len(), 1);
+            assert_eq!(s.deleted(), ["body", "photo"]);
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_a_post_that_is_gone_uploads_nothing_and_releases_its_files() {
+            let s = Scene::new().await;
+            let staging = Arc::new(Staging::memory());
+            let new = staged(&staging, b"new file").await;
+            s.accept_work(
+                "e1",
+                edit(
+                    &s,
+                    "2026-01-01T00:00:00.000Z",
+                    "edited",
+                    vec![staged_file(&new, "n.png")],
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            assert_eq!(
+                pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                    .await
+                    .finished,
+                1
+            );
+            assert!(s.uploads().is_empty());
+            assert!(s.commits().is_empty());
+            assert!(s.deleted().is_empty());
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+        }
+
+        #[tokio::test]
+        async fn an_edit_cancelled_after_its_upload_gives_it_back_and_keeps_the_old_version() {
+            let s = Scene::new().await;
+            s.publisher.state.lock().unwrap().failing_commits = 1;
+            s.accept_work(
+                "e1",
+                edit(&s, POST_AT, "edited", vec![PostFile::Held(photo())], None),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            assert_eq!(s.cancel("e1").await["ok"], serde_json::Value::Null);
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(
+                s.deleted(),
+                ["up0-0"],
+                "the new words, never the file it held"
+            );
+            assert_eq!(edited(&s).await.id, "body", "the old version stays");
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_after_the_edit_landed_keeps_it() {
+            let s = Scene::new().await;
+            {
+                let mut state = s.publisher.state.lock().unwrap();
+                state.cancel_after_commit = Some("e1".into());
+                state.failing_deletes = HashSet::from(["body".to_string()]);
+            }
+            s.accept_work("e1", edit(&s, POST_AT, "edited", vec![], None))
+                .await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(edited(&s).await.summary.as_deref(), Some("edited"));
+            assert!(
+                !s.deleted().contains(&"up0-0".to_string()),
+                "the new version is kept"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_edit_is_refused_what_it_cannot_do_and_shows_while_it_uploads() {
+            let s = Scene::new().await;
+            let staging = Staging::memory();
+            let refused = |answer: serde_json::Value, kind: &str| {
+                assert_eq!(answer["error"]["kind"], kind, "{answer}");
+            };
+            refused(
+                s.call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-post", "channelID": "nope", "publishedAt": POST_AT, "body": "x",
+                    }),
+                )
+                .await,
+                "not-found",
+            );
+            refused(
+                s.call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-post", "channelID": s.main_id(), "publishedAt": POST_AT,
+                    }),
+                )
+                .await,
+                "invalid",
+            );
+            refused(
+                s.call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-post", "channelID": s.main_id(), "publishedAt": POST_AT,
+                        "files": [{ "from": "staged", "stagedID": "missing", "mimeType": "image/png" }],
+                    }),
+                )
+                .await,
+                "not-found",
+            );
+            let photo = staged(&staging, b"photo").await;
+            let answer = s
+                .call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-post", "channelID": s.main_id(), "publishedAt": POST_AT,
+                        "body": "edited",
+                        "files": [{ "from": "staged", "stagedID": photo, "mimeType": "image/png" }],
+                    }),
+                )
+                .await;
+            assert!(answer.get("error").is_none(), "{answer}");
+            let Work::EditPost { device, .. } = &s.pending().await[0].1.work else {
+                panic!("not an edit")
+            };
+            assert_eq!(device.as_deref(), Some(staging.device()));
+            let read: serde_json::Value = serde_json::from_str(
+                &crate::api::read(&s.gestures(), r#"{"read":"pending"}"#).await,
+            )
+            .unwrap();
+            assert_eq!(read["ok"][0]["verb"], "edit-post", "{read}");
+            assert_eq!(read["ok"][0]["uploaded"], false, "{read}");
+            assert!(read["ok"][0].get("removed").is_none(), "{read}");
+        }
     }
 }

@@ -67,9 +67,6 @@ export type AttachmentDraft =
       byteSize: number
       contentHash?: string
       objectID?: string
-      /** True when this came from the thing being edited rather than from the library, so
-       *  removing it is a removal of something already published and needs cleanup. */
-      original?: boolean
     }
 
 /** What a caller gets when the button is pressed. Already trimmed, and the facets already
@@ -79,10 +76,6 @@ export type ComposerSubmission = {
   body: string
   facets: Facet[]
   attachments: AttachmentDraft[]
-  /** Object ids that were on the thing being edited and are no longer on the draft. Only
-   *  ever non-empty in an edit; a chip you added and removed in one sitting was never
-   *  published, so there is nothing to clean up. */
-  removedOriginalObjectIDs: string[]
 }
 
 /** What the counter counts, which is the one thing the two composers genuinely disagree
@@ -158,9 +151,6 @@ export function Composer({
   const [attachments, setAttachments] = useState<AttachmentDraft[]>(
     () => initialAttachments?.() ?? [],
   )
-  const [removedOriginalObjectIDs, setRemovedOriginalObjectIDs] = useState<
-    string[]
-  >([])
   const [isDragging, setIsDragging] = useState(false)
   const [expanded, setExpanded] = useState(startExpanded)
   const [capError, setCapError] = useState<string | null>(null)
@@ -266,13 +256,6 @@ export function Composer({
     setAttachments((prev) => {
       const target = prev.find((a) => a.tempID === tempID)
       if (target?.source === 'file') URL.revokeObjectURL(target.blobURL)
-      // Only something that was ALREADY published needs giving back. A chip added and
-      // removed in one sitting never landed anywhere, and an armed library item is still
-      // referenced by the library, so neither is reclaimable.
-      if (target?.source === 'url' && target.original && target.objectID) {
-        const oid = target.objectID
-        setRemovedOriginalObjectIDs((r) => (r.includes(oid) ? r : [...r, oid]))
-      }
       return prev.filter((a) => a.tempID !== tempID)
     })
   }
@@ -350,7 +333,6 @@ export function Composer({
         // than left pointing at nothing.
         facets: buildMentionFacets(trimmed, mentionBox.mentions),
         attachments,
-        removedOriginalObjectIDs,
       })
     } catch {
       // Kept, not cleared. Nothing was published, so nothing should be lost — the caller
@@ -360,7 +342,6 @@ export function Composer({
     releaseBlobURLs()
     setBody('')
     setAttachments([])
-    setRemovedOriginalObjectIDs([])
     mentionBox.clear()
     setExpanded(startExpanded)
   }

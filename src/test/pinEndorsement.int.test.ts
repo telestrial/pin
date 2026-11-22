@@ -138,34 +138,6 @@ describe('integration: a pin is recorded as an endorsement too', () => {
     expect(JSON.stringify(held)).not.toContain(channel.channelID)
   })
 
-  it('keeps one endorsement across an edit, moved to the new version', async () => {
-    const { alice, channel } = await author()
-    const item = await post(alice, channel)
-    await settle(() => endorsements().length > 0)
-    const before = record(endorsements()[0])
-
-    const bytes = new TextEncoder().encode('hello, fixed')
-    const uploaded = await alice.client.uploadItem(bytes)
-    const edited = await buildItemRef(uploaded, {
-      type: 'text',
-      title: '',
-      summary: 'hello, fixed',
-      mimeType: 'text/markdown',
-      bytes,
-    })
-    const { editPublishedItem } = await import('../lib/channelWrites')
-    await editPublishedItem(channel, item.id, {
-      ...edited,
-      publishedAt: item.publishedAt,
-    })
-
-    await settle(() => record(endorsements()[0]).version !== before.version)
-    // One record still: the subject is (channelID, publishedAt), which an edit preserves
-    // on purpose, so an endorsement doesn't evaporate because the author fixed a typo.
-    expect(endorsements()).toHaveLength(1)
-    expect(record(endorsements()[0]).version).toBe(edited.contentHash)
-  })
-
   it('endorses a pin of somebody else’s post, alongside the private pin record', async () => {
     const { alice, channel } = await author()
     const item = await post(alice, channel)

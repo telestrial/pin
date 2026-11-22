@@ -15,8 +15,8 @@ import { useStorageActivityStore } from '../../stores/storageActivity'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
-/** A command the Curator has accepted and not finished. A publish can be cancelled until it
- *  is: the Curator gives back what it uploaded. */
+/** A command the Curator has accepted and not finished. A publish or an edit can be
+ *  cancelled until it is: the Curator gives back what it uploaded. */
 function PendingRow({
   command: c,
   progress,
@@ -26,21 +26,26 @@ function PendingRow({
   progress?: [number, number]
 }) {
   const addToast = useToastStore((s) => s.addToast)
+  const uploads = c.verb === 'publish-post' || c.verb === 'edit-post'
   const title =
     c.verb === 'publish-post'
       ? 'Publishing a post'
-      : c.verb === 'delete-channel'
-        ? 'Deleting a channel'
-        : 'Deleting a post'
+      : c.verb === 'edit-post'
+        ? 'Saving a post'
+        : c.verb === 'delete-channel'
+          ? 'Deleting a channel'
+          : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
       ? 'Waiting on the device that has its files'
       : c.lastError
         ? `Retrying — ${c.lastError}`
-        : c.verb === 'publish-post'
+        : uploads
           ? c.uploaded
-            ? 'Adding it to its channel…'
+            ? c.verb === 'edit-post'
+              ? 'Updating its channel…'
+              : 'Adding it to its channel…'
             : progress
               ? `Uploading ${percentOf(progress)}%`
               : 'Uploading…'
@@ -76,7 +81,7 @@ function PendingRow({
             {status}
           </p>
         </div>
-        {c.verb === 'publish-post' && !c.cancelled && (
+        {uploads && !c.cancelled && (
           <button
             type="button"
             onClick={() => void cancel()}

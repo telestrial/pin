@@ -14,7 +14,6 @@ import {
   createChannel,
   type EditChannelPatch,
   editChannel,
-  editItem,
   removeAttachmentFromItem,
   removeRepostFromChannel,
   repostToChannel,
@@ -148,31 +147,6 @@ export async function publishItemToChannel(
   reflectInFeed(channel.channelID, manifest)
   await endorseOwn(channel.channelID, manifest, itemRef)
   return manifest
-}
-
-export async function editPublishedItem(
-  channel: Channel,
-  oldItemID: string,
-  newItem: ItemRef,
-  removedAttachmentObjectIDs?: string[],
-): Promise<{
-  manifest: ChannelManifest
-  item: ItemRef
-  orphanedObjectIDs: string[]
-}> {
-  const current = await loadCurrentManifest(channel)
-  const result = await editItem(
-    current,
-    oldItemID,
-    newItem,
-    removedAttachmentObjectIDs,
-  )
-  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
-  reflectInFeed(channel.channelID, result.manifest)
-  // An edit keeps the item's `publishedAt`, so the endorsement's subject is unchanged and
-  // the same record is rewritten with the version it now stands against.
-  await endorseOwn(channel.channelID, result.manifest, result.item)
-  return result
 }
 
 export async function removeAttachment(

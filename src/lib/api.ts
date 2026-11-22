@@ -75,8 +75,19 @@ export type Command =
       facets?: Facet[]
       files?: PostFile[]
     }
-  /** Stop a publish that has not finished; the Curator gives back what it uploaded. A post
-   *  that reached a channel first stays published. A delete cannot be cancelled. */
+  /** Replace a post with a new version: the files it keeps are held, new ones staged. The
+   *  Curator works out what the old version drops. Accepted at once; the old version shows
+   *  until the new one is committed. */
+  | {
+      verb: 'edit-post'
+      channelID: string
+      publishedAt: string
+      body?: string
+      facets?: Facet[]
+      files?: PostFile[]
+    }
+  /** Stop a publish or an edit that has not finished; the Curator gives back what it
+   *  uploaded. One that reached its channel first stays. A delete cannot be cancelled. */
   | { verb: 'cancel'; commandID: string }
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
@@ -147,6 +158,17 @@ export type PendingCommand = (
       /** Whether its files and words are on Sia, so any device can finish it. */
       uploaded: boolean
       /** Once uploaded, the files it made and named, in order. */
+      attachments?: AttachmentRef[]
+    }
+  | {
+      verb: 'edit-post'
+      channelID: string
+      publishedAt: string
+      body: string
+      facets?: Facet[]
+      files?: PostFile[]
+      device?: string
+      uploaded: boolean
       attachments?: AttachmentRef[]
     }
 ) & {

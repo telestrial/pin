@@ -163,6 +163,24 @@ pub enum Command {
         files: Vec<crate::pending::PostFile>,
     },
 
+    /// Replace one of this identity's posts with a new version: the words as now typed and
+    /// the files in the order they now show — a file the post already had is held, one
+    /// picked for the edit is staged. The Curator works out what the old version had that
+    /// the new one drops. ACCEPTED here and finished by the pending loop; the post keeps its
+    /// place, and the old version shows until the new one is committed.
+    EditPost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        facets: Option<Vec<pin_manifest::Facet>>,
+        #[serde(default)]
+        files: Vec<crate::pending::PostFile>,
+    },
+
     /// Stop a publish that has not finished: the Curator gives back what it uploaded and
     /// drops it. A post that reaches a channel first stays published. A delete cannot be
     /// cancelled — once it has begun, the post is out of its channel. Cancelling something
@@ -777,35 +795,14 @@ pub fn plan(
                     format!("{stranger} is not a channel this identity owns"),
                 ));
             }
-            if body.is_empty() && files.is_empty() {
-                return Err(invalid("a post is words, files, or both"));
-            }
-            let staged: Vec<&String> = files
-                .iter()
-                .filter_map(|f| match f {
-                    crate::pending::PostFile::Staged { staged_id, .. } => Some(staged_id),
-                    crate::pending::PostFile::Held(_) => None,
-                })
-                .collect();
-            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
-                return Err(ApiError::new(
-                    ErrorKind::NotFound,
-                    format!("no staged file {missing} on this device"),
-                ));
-            }
+            let device = post_files(body, files, local)?;
             let work = crate::pending::Work::PublishPost {
                 channel_ids: channel_ids.clone(),
                 body: body.clone(),
                 facets: facets.clone().filter(|f| !f.is_empty()),
                 files: files.clone(),
                 published_at: now.into(),
-                // The files are here until they are uploaded; a post with none can be
-                // uploaded by any instance.
-                device: if staged.is_empty() {
-                    None
-                } else {
-                    local.device.clone()
-                },
+                device,
                 item: None,
             };
             let pending = crate::pending::Pending {
@@ -823,6 +820,49 @@ pub fn plan(
                 }],
                 asks: vec![Ask::Pending],
             })
+        }
+
+        Command::EditPost {
+            channel_id,
+            published_at,
+            body,
+            facets,
+            files,
+        } => {
+            if !held
+                .own_channels
+                .iter()
+                .any(|c| &c.channel_id == channel_id)
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{channel_id} is not a channel this identity owns"),
+                ));
+            }
+            let device = post_files(body, files, local)?;
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::EditPost {
+                    channel_id: channel_id.clone(),
+                    published_at: published_at.clone(),
+                    body: body.clone(),
+                    facets: facets.clone().filter(|f| !f.is_empty()),
+                    files: files.clone(),
+                    device,
+                    item: None,
+                    removed: None,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
+            };
+            Ok(changed(
+                vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                vec![Ask::Pending],
+            ))
         }
 
         Command::Cancel { command_id } => match &local.pending {
@@ -1026,7 +1066,7 @@ async fn local_for(
         });
     };
     let mut staged = std::collections::HashSet::new();
-    if let Command::PublishPost { files, .. } = command {
+    if let Command::PublishPost { files, .. } | Command::EditPost { files, .. } = command {
         for file in files {
             if let crate::pending::PostFile::Staged { staged_id, .. } = file {
                 let held = staging
@@ -1043,6 +1083,38 @@ async fn local_for(
         device: Some(staging.device().to_string()),
         staged,
         pending,
+    })
+}
+
+/// Check a post's words and files, as a publish or an edit names them: words, files or both,
+/// and every staged file held on this device. Answers the device holding the staged files —
+/// they are here until they are uploaded — or `None` when there are none, so any instance
+/// can upload it.
+fn post_files(
+    body: &str,
+    files: &[crate::pending::PostFile],
+    local: &Local,
+) -> Result<Option<String>, ApiError> {
+    if body.is_empty() && files.is_empty() {
+        return Err(invalid("a post is words, files, or both"));
+    }
+    let staged: Vec<&String> = files
+        .iter()
+        .filter_map(|f| match f {
+            crate::pending::PostFile::Staged { staged_id, .. } => Some(staged_id),
+            crate::pending::PostFile::Held(_) => None,
+        })
+        .collect();
+    if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
+        return Err(ApiError::new(
+            ErrorKind::NotFound,
+            format!("no staged file {missing} on this device"),
+        ));
+    }
+    Ok(if staged.is_empty() {
+        None
+    } else {
+        local.device.clone()
     })
 }
 
@@ -1155,7 +1227,11 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 // made, which a row can show.
                 o.remove("removed");
                 o.remove("channelKey");
-                if o.contains_key("publishedAt") && o.contains_key("channelIDs") {
+                if matches!(
+                    p.work,
+                    crate::pending::Work::PublishPost { .. }
+                        | crate::pending::Work::EditPost { .. }
+                ) {
                     o.insert("uploaded".into(), o.contains_key("item").into());
                 }
                 if let Some(attachments) = o.get("item").and_then(|i| i.get("attachments")).cloned()

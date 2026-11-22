@@ -32,13 +32,6 @@ export type PublishIntent = {
   payload: ItemPayload
   channelIDs: string[]
   destination: UploadDestination
-  // When set, replace the item with this ID in the target channel instead of
-  // appending a new one. publishedAt is preserved from the original; editedAt
-  // is stamped by the handler.
-  editingItemID?: string
-  // Attachment objectIDs that existed on the item but were removed in the
-  // edit. Deleted after the manifest swap lands.
-  removedAttachmentObjectIDs?: string[]
 }
 
 export type PublishLedger = {
@@ -317,7 +310,6 @@ function publishLabels(intent: PublishIntent): {
 } {
   if (intent.destination === 'library')
     return { successLabel: 'Pinned', failLabel: 'Pin' }
-  if (intent.editingItemID) return { successLabel: 'Saved', failLabel: 'Save' }
   return { successLabel: 'Published', failLabel: 'Publish' }
 }
 
@@ -401,8 +393,6 @@ type ActionQueueState = {
     payload: ItemPayload
     channelIDs: string[]
     destination?: UploadDestination
-    editingItemID?: string
-    removedAttachmentObjectIDs?: string[]
   }) => string
   // Enqueue a background byte-reclaim. No-ops (returns '') if nothing to do.
   enqueueDeleteObjects: (input: {
@@ -459,20 +449,12 @@ type ActionQueueState = {
 
 export const useActionStore = create<ActionQueueState>()((set) => ({
   actions: [],
-  enqueuePublish: ({
-    payload,
-    channelIDs,
-    destination = 'channel',
-    editingItemID,
-    removedAttachmentObjectIDs,
-  }) => {
+  enqueuePublish: ({ payload, channelIDs, destination = 'channel' }) => {
     const id = newId()
     const intent: PublishIntent = {
       payload,
       channelIDs,
       destination,
-      editingItemID,
-      removedAttachmentObjectIDs,
     }
     const { successLabel, failLabel } = publishLabels(intent)
     const action: PublishAction = {

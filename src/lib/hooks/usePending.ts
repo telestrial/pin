@@ -112,12 +112,15 @@ export function usePublishing(): FeedEntry[] {
 export const PROGRESS_EVERY_MS = 500
 
 /** How far each upload this device is running has got, by command id, asked of the
- *  Curator while any publish is still uploading. Progress is memory only on the Curator's
+ *  Curator while any publish or edit is still uploading. Progress is memory only on the Curator's
  *  side, so it cannot arrive with the doc's changes the way the commands do. */
 export function usePendingProgress(): Record<string, [number, number]> {
   const uploading = usePendingStore((s) =>
     s.commands.some(
-      (c) => c.verb === 'publish-post' && !c.uploaded && !c.cancelled,
+      (c) =>
+        (c.verb === 'publish-post' || c.verb === 'edit-post') &&
+        !c.uploaded &&
+        !c.cancelled,
     ),
   )
   const [progress, setProgress] = useState<Record<string, [number, number]>>({})

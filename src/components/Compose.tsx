@@ -1,6 +1,5 @@
 import { Check } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { AttachmentSource } from '../core/channels'
 import {
   type ItemRef,
   isValidAttachment,
@@ -9,8 +8,6 @@ import {
 import { type Command, call, type PostFile, stage } from '../lib/api'
 import { NOTE_CHAR_LIMIT } from '../lib/constants'
 import { byteToChar, type DraftMention } from '../lib/facets'
-import { useActionStore } from '../stores/actionQueue'
-import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { usePendingStore } from '../stores/pending'
 import { useToastStore } from '../stores/toast'
@@ -28,24 +25,23 @@ import { ChannelAvatar } from './channel/ChannelAvatar'
 // the comment composer. What is here is only what is true of a POST: which voice you are
 // publishing as, editing one that already exists, and handing the bytes to a channel.
 //
-// A new post is a Curator command: its picked files are handed to the Curator on this
-// device (staged), then `publish-post` names them, and the Curator uploads and commits in
-// the background — the sidebar's In flight shows how far along, and the post joins the feed
-// once its files are up. The composer waits only for the handing over. An edit still goes
-// through the frontend's journal.
+// A post and an edit are both Curator commands: picked files are handed to the Curator on
+// this device (staged), then `publish-post` or `edit-post` names them, and the Curator
+// uploads and commits in the background — the sidebar's In flight shows how far along. A
+// new post joins the feed once its files are up; an edited one shows its old version until
+// the new one is committed. The composer waits only for the handing over.
 
 /** `done` of `of` as a whole percentage, held under 100 until the work answers. */
 function percent(done: number, of: number): string {
   return `${Math.min(99, Math.floor((done / Math.max(of, 1)) * 100))}%`
 }
 
-/** Publish a new post as a Curator command. `report` hears how far the handing over has
- *  got. Throws, keeping the draft, when it is refused or a file cannot be staged. */
-async function publishPost(
-  channelID: string,
+/** Hand a submission's picked files to the Curator, naming the ones already on Sia as
+ *  held. `report` hears how far it has got. Throws when a file cannot be staged. */
+async function stageFiles(
   submission: ComposerSubmission,
   report: (status: string) => void,
-): Promise<void> {
+): Promise<PostFile[]> {
   const total =
     submission.attachments.reduce(
       (n, a) => n + (a.source === 'file' ? a.file.size : 0),
@@ -78,13 +74,31 @@ async function publishPost(
       filename: a.filename,
     })
   }
+  return files
+}
+
+/** The words, mentions and files every post command carries. */
+function postFields(submission: ComposerSubmission, files: PostFile[]) {
+  return {
+    body: submission.body,
+    ...(submission.facets.length > 0 ? { facets: submission.facets } : {}),
+    ...(files.length > 0 ? { files } : {}),
+  }
+}
+
+/** Publish a new post as a Curator command. Throws, keeping the draft, when it is refused
+ *  or a file cannot be staged. */
+async function publishPost(
+  channelID: string,
+  submission: ComposerSubmission,
+  report: (status: string) => void,
+): Promise<void> {
+  const files = await stageFiles(submission, report)
   const id = crypto.randomUUID()
   const command: Extract<Command, { verb: 'publish-post' }> = {
     verb: 'publish-post',
     channelIDs: [channelID],
-    body: submission.body,
-    ...(submission.facets.length > 0 ? { facets: submission.facets } : {}),
-    ...(files.length > 0 ? { files } : {}),
+    ...postFields(submission, files),
   }
   const answer = await call(command, id)
   if (answer.error) throw new Error(answer.error.message)
@@ -106,6 +120,24 @@ async function publishPost(
   }
 }
 
+/** Replace a post with what the composer now holds, as a Curator command. Throws, keeping
+ *  the draft, when it is refused or a file cannot be staged. */
+async function editPost(
+  item: ItemRef,
+  channelID: string,
+  submission: ComposerSubmission,
+  report: (status: string) => void,
+): Promise<void> {
+  const files = await stageFiles(submission, report)
+  const answer = await call({
+    verb: 'edit-post',
+    channelID,
+    publishedAt: item.publishedAt,
+    ...postFields(submission, files),
+  })
+  if (answer.error) throw new Error(answer.error.message)
+}
+
 export type ComposeEditMode = {
   item: ItemRef
   channelID: string
@@ -119,8 +151,6 @@ export function Compose({
   channels: OwnedChannel[]
   editing?: ComposeEditMode
 }) {
-  const client = useAuthStore((s) => s.client)
-  const enqueue = useActionStore((s) => s.enqueuePublish)
   const addToast = useToastStore((s) => s.addToast)
   const manifests = useFeedStore((s) => s.manifests)
 
@@ -163,66 +193,22 @@ export function Compose({
 
   async function handleSubmit(submission: ComposerSubmission) {
     // Thrown rather than returned, so the composer keeps the draft. Returning quietly would
-    // clear a post that was never queued.
+    // clear a post that was never sent.
     if (!channel) throw new Error('No channel to publish to')
-    if (!editing) {
-      try {
+    try {
+      if (editing) {
+        await editPost(editing.item, channel.channelID, submission, setProgress)
+      } else {
         await publishPost(channel.channelID, submission, setProgress)
-      } catch (e) {
-        addToast(`Couldn't publish: ${e instanceof Error ? e.message : e}`)
-        throw e
-      } finally {
-        setProgress(null)
       }
-      return
+    } catch (e) {
+      const what = editing ? 'save' : 'publish'
+      addToast(`Couldn't ${what}: ${e instanceof Error ? e.message : e}`)
+      throw e
+    } finally {
+      setProgress(null)
     }
-    if (!client) throw new Error('Not connected to Sia yet')
-    // The journal keeps the bytes themselves, since a File would not survive the reload it
-    // exists for.
-    const attachmentSources: AttachmentSource[] = await Promise.all(
-      submission.attachments.map(
-        async (a): Promise<AttachmentSource> =>
-          a.source === 'url'
-            ? {
-                kind: 'url',
-                url: a.url,
-                mimeType: a.mimeType,
-                filename: a.filename,
-                byteSize: a.byteSize,
-                contentHash: a.contentHash,
-                objectID: a.objectID,
-              }
-            : {
-                kind: 'bytes',
-                bytes: new Uint8Array(await a.file.arrayBuffer()),
-                mimeType: a.mimeType,
-                filename: a.filename,
-              },
-      ),
-    )
-    // sdk.upload rejects 0-byte uploads (verified day-0). For attachment-only posts, encode
-    // a single space so the body object is valid; the renderer reads summary (which stays
-    // as the empty trimmed string).
-    const bodyBytes = submission.body
-      ? new TextEncoder().encode(submission.body)
-      : new Uint8Array([0x20])
-    enqueue({
-      payload: {
-        type: 'text',
-        title: '',
-        summary: submission.body,
-        mimeType: 'text/markdown',
-        bytes: bodyBytes,
-        attachmentSources:
-          attachmentSources.length > 0 ? attachmentSources : undefined,
-        facets: submission.facets.length > 0 ? submission.facets : undefined,
-      },
-      channelIDs: [channel.channelID],
-      editingItemID: editing.item.id,
-      removedAttachmentObjectIDs: submission.removedOriginalObjectIDs,
-    })
-    addToast('Queued for save')
-    editing.onCancel()
+    editing?.onCancel()
   }
 
   return (
@@ -320,11 +306,6 @@ export function Compose({
               byteSize: a.byteSize,
               contentHash: a.contentHash,
               objectID: a.objectID,
-              // Already published, so removing it is a removal that needs cleanup —
-              // unlike an armed library item, whose bytes the library still references.
-              // Legacy attachments lacking objectID can't be tracked; the orphan sweep
-              // is the safety net.
-              original: true,
             }
           })
       }}

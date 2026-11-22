@@ -297,4 +297,72 @@ describe('integration: publishing a post', () => {
     expect(pendingRecords()).toHaveLength(0)
     expect(box).toHaveValue(BODY)
   })
+
+  it('an edit names the files it keeps and stages the new ones, and is in flight as a save', async () => {
+    const kept = {
+      url: 'sia://kept',
+      mimeType: 'image/png',
+      filename: 'kept.png',
+      byteSize: 4,
+      contentHash: 'hash-kept',
+      objectID: 'kept',
+    }
+    const item = {
+      id: 'body',
+      itemURL: 'sia://body',
+      type: 'text' as const,
+      title: '',
+      summary: BODY,
+      mimeType: 'text/markdown',
+      byteSize: BODY.length,
+      publishedAt: '2026-11-01T00:00:00.000Z',
+      attachments: [kept],
+    }
+    const onCancel = vi.fn()
+    render(
+      <>
+        <Compose
+          channels={useAuthStore.getState().myChannels}
+          editing={{ item, channelID: channel.channelID, onCancel }}
+        />
+        <PinSidebar />
+      </>,
+    )
+    const user = userEvent.setup()
+    const box = await screen.findByDisplayValue(BODY)
+    await user.type(box, ', fixed')
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['new bytes'], 'new.png', { type: 'image/png' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(pendingRecords()).toHaveLength(1))
+    const { work } = pendingRecords()[0].value as {
+      work: Record<string, unknown> & {
+        files: { from: string; stagedID?: string }[]
+      }
+    }
+    expect(work).toMatchObject({
+      verb: 'edit-post',
+      channelID: channel.channelID,
+      publishedAt: item.publishedAt,
+      body: `${BODY}, fixed`,
+      device: FAKE_STAGING_DEVICE,
+    })
+    expect(work.files).toEqual([
+      { from: 'held', ...kept },
+      expect.objectContaining({ from: 'staged', filename: 'new.png' }),
+    ])
+    expect(
+      new TextDecoder().decode(
+        fakeStaged.get(work.files[1].stagedID as string),
+      ),
+    ).toBe('new bytes')
+    expect(onCancel).toHaveBeenCalled()
+    expect(await screen.findByText('Saving a post')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Cancel saving a post' }),
+    ).toBeInTheDocument()
+  })
 })
