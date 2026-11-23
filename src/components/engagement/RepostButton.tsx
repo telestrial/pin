@@ -1,17 +1,12 @@
 import { Check, Recycle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { portalKey } from '../../core/feed'
-import type { RepostRef } from '../../core/types'
-import { repostInChannel, unrepostFromChannel } from '../../lib/channelWrites'
-import {
-  deleteEndorsement,
-  type EndorsedItem,
-  referenceAuthorFor,
-  writeEndorsement,
-} from '../../lib/engagement'
+import { call, type PendingCommand } from '../../lib/api'
+import { usePendingReposts } from '../../lib/hooks/usePending'
 import type { PortalTarget } from '../../lib/repost'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
+import { usePendingStore } from '../../stores/pending'
 import { useToastStore } from '../../stores/toast'
 import { ChannelAvatar } from '../channel/ChannelAvatar'
 
@@ -23,14 +18,16 @@ import { ChannelAvatar } from '../channel/ChannelAvatar'
 // this makes a REFERENCE where Tumblr makes a copy, so the post stays the author's and
 // stays revocable by them.
 //
-// Each checkmark is a genuine publish: a new Sia object for the channel's manifest and a
-// new DHT pointer. So a toggle spins while it lands and says so when it doesn't — unlike
-// a like, which is a local record a background loop delivers later.
+// Each checkmark is a command to the Curator (`repost` / `unrepost`), which commits the
+// channel and keeps this identity's repost endorsement standing while any of its channels
+// carries the post. The check moves on the press — the pending command is what it shows
+// until the channel's record says the same — and a failing one is in the sidebar's In flight.
 
 /** The channels this identity could circulate a post through, and which already do. */
 function useOwnChannels(target: PortalTarget | null) {
   const myChannels = useAuthStore((s) => s.myChannels)
   const manifests = useFeedStore((s) => s.manifests)
+  const pending = usePendingReposts()
 
   const key = target ? portalKey(target) : ''
   return myChannels
@@ -42,10 +39,13 @@ function useOwnChannels(target: PortalTarget | null) {
         channelKey: c.channelKey,
         name: manifest?.name ?? c.name,
         avatar: manifest?.avatar,
+        // A pending press says what will be true; otherwise the manifest says what is.
         // Absent manifest reads as "not carrying it", which is the safe direction: the
-        // worst case is a channel that already has it offering to add it again, and the
-        // transform is idempotent, so a repeat is a no-op.
-        carries: (manifest?.reposts ?? []).some((r) => portalKey(r) === key),
+        // worst case is a channel that already has it offering to add it again, and a
+        // repost of what is carried commits nothing.
+        carries:
+          pending.get(c.channelID)?.get(key) ??
+          (manifest?.reposts ?? []).some((r) => portalKey(r) === key),
       }
     })
 }
@@ -61,15 +61,13 @@ export function RepostButton({
   /** The source channel's name, cached on the portal so a row renders before it
    *  resolves. */
   sourceName?: string
-  /** The version this endorsement stands against, for the record's `version` field. */
+  /** The version circulated, for the repost endorsement's `version` field. */
   contentHash?: string
   /** How many identities circulate it, from the author's published tally — the same
    *  number the heart and the pin show, and NOT how many of your own channels carry it.
    *  Those are the checkmarks in the menu. */
   count: number
 }) {
-  const client = useAuthStore((s) => s.client)
-  const appKeyHex = useAuthStore((s) => s.storedKeyHex)
   const addToast = useToastStore((s) => s.addToast)
   const channels = useOwnChannels(target)
   const [open, setOpen] = useState(false)
@@ -100,85 +98,48 @@ export function RepostButton({
   const carrying = channels.filter((c) => c.carries).length
   const ownsAny = useAuthStore.getState().myChannels.length > 0
 
-  // How many of this identity's channels will carry the post once `c` is toggled. Read
-  // from what was on screen rather than re-read afterwards, so the answer is about the
-  // change just made rather than about whatever else has since synced in.
-  const carriedAfter = (c: (typeof channels)[number]) =>
-    carrying + (c.carries ? -1 : 1)
-
-  // For a comment portal the endorsement is about the COMMENT, not about the post it sits
-  // under — so it folds into the host's tally for that comment, which is where a count of
-  // it belongs and the only surface it has.
-  const item: EndorsedItem = {
-    channelID: target.channelID,
-    publishedAt: target.publishedAt,
-    contentHash,
-    comment: target.comment,
-  }
-
-  // Assert or withdraw this identity's repost of the post. Which side of zero the channel
-  // count lands on is the whole condition — writing is already idempotent, since
-  // `writeEndorsement` skips a record that says exactly this, so a second channel needs no
-  // special case here. Only the withdrawal does, and it gets one by being the other branch.
-  //
-  // Best-effort and after the publish: the portal is already live, so a doc write that
-  // fails costs a count rather than the repost, and the next toggle rewrites it.
-  //
-  // The reference comes from the shared rule every gesture uses. Deriving it from the
-  // target instead would be MORE navigable for a portal-sourced post — provably public,
-  // author named — and would also be a second rule: two endorsements of one item
-  // disagreeing about the reference each read the other as stale and rewrite it, forever.
-  const syncEndorsement = async (carried: number) => {
-    if (!appKeyHex) return
-    try {
-      if (carried > 0) {
-        await writeEndorsement(
-          appKeyHex,
-          'repost',
-          item,
-          await referenceAuthorFor(item.channelID),
-        )
-      } else {
-        await deleteEndorsement(appKeyHex, 'repost', item)
-      }
-    } catch (e) {
-      console.warn('repost endorsement write failed:', e)
-    }
-  }
-
   const toggle = async (c: (typeof channels)[number]) => {
-    // The button is disabled without a client, so this is belt: publishing needs Sia.
-    if (busy || !client) return
+    if (busy) return
     setBusy(c.channelID)
-    try {
-      if (c.carries) {
-        await unrepostFromChannel(c, target)
-      } else {
-        const repost: RepostRef = {
-          ...target,
-          repostedAt: new Date().toISOString(),
+    const id = crypto.randomUUID()
+    const command = c.carries
+      ? ({ verb: 'unrepost', channelID: c.channelID, target } as const)
+      : ({
+          verb: 'repost',
+          channelID: c.channelID,
+          target,
           cachedName: sourceName,
-        }
-        await repostInChannel(c, repost)
-      }
-      // The endorsement is about this IDENTITY, not about the channel, so it turns on the
-      // first of your channels to carry the post and off with the last. Reposting into
-      // three of them is one reposter.
-      //
-      // After the publish rather than beside it: a count is worth less than the post, and
-      // the store is only right about which channels carry it once the manifest has
-      // landed.
-      await syncEndorsement(carriedAfter(c))
-    } catch (e) {
-      // A publish that didn't land has to say so. The menu reads its state from the
-      // manifest, so it corrects itself — what a reader would otherwise be left with is
-      // a checkbox that quietly went back.
-      addToast(
-        `Could not update ${c.name}: ${e instanceof Error ? e.message : String(e)}`,
-      )
-    } finally {
-      setBusy(null)
+          contentHash,
+        } as const)
+    const answer = await call(command, id)
+    if (answer.error) {
+      addToast(`Could not update ${c.name}: ${answer.error.message}`)
+    } else {
+      // The check moves on the press, ahead of the read that will say the same — and, as
+      // the Curator does, this press replaces one still pending for the same pair.
+      const key = portalKey(target)
+      const pending = usePendingStore.getState()
+      pending.apply([
+        ...pending.commands.filter(
+          (p) =>
+            p.id !== id &&
+            !(
+              (p.verb === 'repost' || p.verb === 'unrepost') &&
+              p.channelID === c.channelID &&
+              portalKey(p.target) === key
+            ),
+        ),
+        {
+          ...command,
+          id,
+          at: new Date().toISOString(),
+          ...(command.verb === 'repost'
+            ? { repostedAt: new Date().toISOString() }
+            : {}),
+        } as PendingCommand,
+      ])
     }
+    setBusy(null)
   }
 
   return (
@@ -209,7 +170,6 @@ export function RepostButton({
             ? 'text-green-700 opacity-50 hover:opacity-100 hover:text-green-600'
             : 'text-neutral-400 hover:text-green-600'
         }`}
-        disabled={!client}
       >
         <Recycle className="size-5" strokeWidth={1.5} aria-hidden="true" />
       </button>

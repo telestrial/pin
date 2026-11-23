@@ -1,9 +1,10 @@
 import { Recycle } from 'lucide-react'
 import { useState } from 'react'
+import { portalKey } from '../../core/feed'
 import type { RepostRef } from '../../core/types'
-import { unrepostFromChannel } from '../../lib/channelWrites'
+import { call } from '../../lib/api'
+import { usePendingReposts } from '../../lib/hooks/usePending'
 import { type PortalOutcome, targetOf } from '../../lib/repost'
-import { useAuthStore } from '../../stores/auth'
 import { useToastStore } from '../../stores/toast'
 
 // A portal in your own channel with nothing at the other end.
@@ -66,25 +67,28 @@ export function DeadRepost({
   repost: RepostRef
   state: PortalOutcome['state']
 }) {
-  const client = useAuthStore((s) => s.client)
   const addToast = useToastStore((s) => s.addToast)
   const [busy, setBusy] = useState(false)
+  // Dismissed: the Curator is taking the portal out, and the row goes on the press.
+  const dropping =
+    usePendingReposts().get(channel.channelID)?.get(portalKey(repost)) === false
 
   const said = describe(state)
-  if (!said || !client) return null
+  if (!said || dropping) return null
 
   const dismiss = async () => {
     if (busy) return
     setBusy(true)
-    try {
-      await unrepostFromChannel(channel, targetOf(repost))
-    } catch (e) {
-      addToast(
-        `Could not remove it: ${e instanceof Error ? e.message : String(e)}`,
-      )
+    const answer = await call({
+      verb: 'unrepost',
+      channelID: channel.channelID,
+      target: targetOf(repost),
+    })
+    if (answer.error) {
+      addToast(`Could not remove it: ${answer.error.message}`)
       setBusy(false)
     }
-    // No success branch: the row goes with the portal it was describing.
+    // No success branch: the row goes with the command that takes its portal out.
   }
 
   return (

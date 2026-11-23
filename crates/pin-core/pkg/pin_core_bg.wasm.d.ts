@@ -87,7 +87,6 @@ export const ladder_decide: (a: number, b: number, c: number, d: number, e: numb
 export const list_all: () => any;
 export const list_records: (a: number, b: number) => any;
 export const look_up_person: (a: number, b: number, c: number, d: number) => any;
-export const manifest_add_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_append_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_build_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_create_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -95,7 +94,6 @@ export const manifest_delete_item: (a: number, b: number, c: number, d: number, 
 export const manifest_edit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_edit_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const manifest_remove_attachment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
-export const manifest_remove_repost: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const manifest_stamp_conversations: (a: number, b: number, c: number) => [number, number, number, number];
 export const max_comment_attachments: () => number;
 export const max_comment_bytes: () => number;

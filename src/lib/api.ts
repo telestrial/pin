@@ -23,6 +23,7 @@ import {
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
+import type { PortalTarget } from './repost'
 
 /** What the person did. Mirrors `pin_curator::api::Command`. */
 export type Command =
@@ -86,8 +87,23 @@ export type Command =
       facets?: Facet[]
       files?: PostFile[]
     }
+  /** Circulate a post, or a comment under one, in one of this identity's channels: a
+   *  portal, no bytes. Accepted at once and finished by the pending loop; a newer repost or
+   *  unrepost of the same target in the same channel replaces it while it is pending. */
+  | {
+      verb: 'repost'
+      channelID: string
+      target: PortalTarget
+      /** The source channel's name, cached on the portal. */
+      cachedName?: string
+      /** The version circulated, as shown. */
+      contentHash?: string
+    }
+  /** Stop circulating it in one of this identity's channels. As `repost`. */
+  | { verb: 'unrepost'; channelID: string; target: PortalTarget }
   /** Stop a publish or an edit that has not finished; the Curator gives back what it
-   *  uploaded. One that reached its channel first stays. A delete cannot be cancelled. */
+   *  uploaded. One that reached its channel first stays. A delete cannot be cancelled, and
+   *  neither can a repost, which the opposite press undoes. */
   | { verb: 'cancel'; commandID: string }
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
@@ -171,6 +187,15 @@ export type PendingCommand = (
       uploaded: boolean
       attachments?: AttachmentRef[]
     }
+  | {
+      verb: 'repost'
+      channelID: string
+      target: PortalTarget
+      repostedAt: string
+      cachedName?: string
+      contentHash?: string
+    }
+  | { verb: 'unrepost'; channelID: string; target: PortalTarget }
 ) & {
   id: string
   at: string

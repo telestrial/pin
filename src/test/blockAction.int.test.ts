@@ -68,7 +68,6 @@ import { type BlockContext, runBlock, runUnblock } from '../lib/actions/block'
 import { command } from '../lib/api'
 import { undoFor } from '../lib/blockUndo'
 import { resolveChannelViaLocator } from '../lib/channelLocator'
-import { repostInChannel } from '../lib/channelWrites'
 import { endorsementRkey, writeEndorsement } from '../lib/engagement'
 import type { BlockAction, UnblockAction } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
@@ -77,9 +76,11 @@ import { usePinStore } from '../stores/pin'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
+  circulateInChannel,
   createFakeApp,
   heldSettings,
   mountAs,
+  pendingWork,
   resetAllStores,
   restoredAs,
 } from './setupFakeApp'
@@ -116,6 +117,13 @@ describe('integration: blocking and unblocking', () => {
     })
     // Followed as the Curator holds it, and as the screen the block was pressed on saw it.
     await restoredAs(me)
+    await command({
+      verb: 'record-own-channel',
+      channelKey: mine.channelKey,
+      name: 'Mine',
+      visibility: 'public',
+      showOnProfile: true,
+    })
     await command({ verb: 'follow-person', did: dave.didDht })
     await command({
       verb: 'follow-channel',
@@ -139,7 +147,7 @@ describe('integration: blocking and unblocking', () => {
       publishedAt: POSTED,
       repostedAt: POSTED,
     }
-    const withRepost = await repostInChannel(mine, repost)
+    const withRepost = await circulateInChannel(me, mine, repost)
     // A post of his this identity keeps, and the pin record that counts it.
     const davesManifest = await resolveChannelViaLocator(
       daves.channelKey,
@@ -226,19 +234,28 @@ describe('integration: blocking and unblocking', () => {
     await runBlock(block, ctx)
 
     const likeKey = `endorse/${await endorsementRkey('like', post)}`
-    const reposts = async () =>
-      (await resolveChannelViaLocator(mine.channelKey, me.didDht))?.reposts ??
-      []
+    // The repost is the Curator's to take down and put back (`pin_curator::pending`); what
+    // the block owes is the command, and a later press replaces one still pending.
+    const target = {
+      didDht: dave.didDht,
+      channelID: daves.channelID,
+      publishedAt: POSTED,
+    }
     expect(curator.blocked, 'the record first, with what it took').toEqual([
       { did: dave.didDht, undo },
     ])
     const blocked = await heldSettings()
     expect(blocked.followedPeople).toEqual([])
-    expect(blocked.followedChannels).toEqual([])
+    // Only his: a public channel of this identity's own follows itself.
+    expect(blocked.followedChannels.map((c) => c.channelID)).toEqual([
+      mine.channelID,
+    ])
     expect(docStore.has(likeKey), 'the like is taken back').toBe(false)
     expect(docStore.has(pinKey), 'the pin is no longer counted').toBe(false)
     expect(usePinStore.getState().pinned, 'and still kept').toHaveLength(1)
-    expect(await reposts(), 'the repost is taken down').toEqual([])
+    expect(pendingWork(), 'the repost is taken down').toEqual([
+      { verb: 'unrepost', channelID: mine.channelID, target },
+    ])
     expect(curator.removed).toEqual([
       { channelID: mine.channelID, did: dave.didDht },
     ])
@@ -262,21 +279,24 @@ describe('integration: blocking and unblocking', () => {
     expect(curator.unblocked).toEqual([dave.didDht])
     const unblocked = await heldSettings()
     expect(unblocked.followedPeople.map((p) => p.did)).toEqual([dave.didDht])
-    expect(unblocked.followedChannels).toEqual([
+    expect(unblocked.followedChannels).toContainEqual(
       expect.objectContaining({
         author: dave.didDht,
         channelID: daves.channelID,
       }),
-    ])
+    )
     expect(docStore.has(likeKey), 'the like is back').toBe(true)
     expect(
       JSON.parse(new TextDecoder().decode(docStore.get(likeKey))).version,
       'as the version it was',
     ).toBe('bafkreidave')
-    expect(
-      (await reposts()).map((r) => r.publishedAt),
-      'the repost is back',
-    ).toEqual([POSTED])
+    expect(pendingWork(), 'the repost is back').toEqual([
+      expect.objectContaining({
+        verb: 'repost',
+        channelID: mine.channelID,
+        target,
+      }),
+    ])
     expect(
       curator.removed,
       'a removed member is offered back, never put back',

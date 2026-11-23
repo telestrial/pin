@@ -5,7 +5,6 @@ import { useFeedStore } from '../../stores/feed'
 import { endorsedItemFor, usePinStore } from '../../stores/pin'
 import { requestAccess } from '../access'
 import { command } from '../api'
-import { repostInChannel, unrepostFromChannel } from '../channelWrites'
 import {
   deleteEndorsement,
   referenceAuthorFor,
@@ -102,25 +101,17 @@ export async function runBlock(
         }
       },
     },
+    // The Curator takes each portal out and withdraws the repost endorsement once no
+    // channel of this identity's carries it.
     ...undo.reposts.map((r, i) => ({
       name: `repost:${i}`,
       phase: 'Taking down reposts',
       run: async () => {
-        await unrepostFromChannel(channelOf(r.channelID), targetOf(r.repost))
-        // Withdrawn once no channel of this identity's carries it any more.
-        const stillCarried = undo.reposts.some(
-          (other, j) =>
-            j > i &&
-            other.repost.channelID === r.repost.channelID &&
-            other.repost.publishedAt === r.repost.publishedAt,
-        )
-        if (!stillCarried) {
-          await deleteEndorsement(hex, 'repost', {
-            channelID: r.repost.channelID,
-            publishedAt: r.repost.publishedAt,
-            comment: r.repost.comment,
-          })
-        }
+        await command({
+          verb: 'unrepost',
+          channelID: channelOf(r.channelID).channelID,
+          target: targetOf(r.repost),
+        })
       },
     })),
     ...undo.members.map((channelID) => ({
@@ -194,24 +185,18 @@ export async function runUnblock(
         }
       },
     },
+    // The Curator puts each portal back, circulated now, and endorses it again.
     ...undo.reposts.map((r, i) => ({
       name: `repost:${i}`,
       phase: 'Reposting again',
       run: async () => {
-        await repostInChannel(channelOf(r.channelID), r.repost)
-        await writeEndorsement(
-          hex,
-          'repost',
-          {
-            channelID: r.repost.channelID,
-            publishedAt: r.repost.publishedAt,
-            contentHash: r.contentHash,
-            comment: r.repost.comment,
-          },
-          // The rule RepostButton uses, never one derived from the target: two rules for one
-          // endorsement would each read the other's record as stale and rewrite it forever.
-          await referenceAuthorFor(r.repost.channelID),
-        )
+        await command({
+          verb: 'repost',
+          channelID: channelOf(r.channelID).channelID,
+          target: targetOf(r.repost),
+          cachedName: r.repost.cachedName,
+          contentHash: r.contentHash,
+        })
       },
     })),
   ])

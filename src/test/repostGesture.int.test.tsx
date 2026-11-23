@@ -1,13 +1,14 @@
 // The repost gesture, driven through the real button.
 //
-// What a hook test cannot see, and what these lock: that a checkmark reaches the channel's
-// PUBLISHED manifest rather than only local state, that unchecking takes it back out, that
-// the menu offers the channels it should and hides the ones it must, and that a portal
-// carries no bytes — which is the property the whole reference model rests on.
+// A checkmark is a command to the Curator (`repost` / `unrepost`), which commits the channel
+// and keeps the repost endorsement standing while any channel carries the post — both tested
+// in `pin_curator::pending`. What this tier owns is the screen's half: the command each press
+// sends, the check moving on the press, a second press replacing the first, and the menu
+// offering the channels it should and hiding the ones it must.
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/pkarr', async () =>
   (await import('./fakeModules')).fakePkarrModule(),
@@ -21,25 +22,32 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import {
-  endorsement_verify,
   engagement_subject,
   tally_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { EngagementRow } from '../components/engagement/EngagementRow'
 import type { FeedEntry } from '../core/feed'
+import { command } from '../lib/api'
 import { resolveChannelViaLocator } from '../lib/channelLocator'
+import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
   createFakeApp,
   type FakeAccount,
   mountAs,
+  pendingWork,
   publishTextPost,
   resetAllStores,
+  restoredAs,
 } from './setupFakeApp'
 
 const SOURCE = 'did:dht:sourceauthor'
@@ -67,6 +75,39 @@ function theirPost(): FeedEntry {
       name: 'Their channel',
     },
   }
+}
+
+const TARGET = { didDht: SOURCE, channelID: SRC_CHANNEL, publishedAt: POST_AT }
+
+const stops: (() => void)[] = []
+
+/** The channels as the Curator holds them, so a command naming one is accepted, and the
+ *  pending commands read back as the app reads them. */
+async function curatorOwns(
+  me: FakeAccount,
+  channels: { channelKey: string; name: string }[],
+) {
+  await restoredAs(me)
+  for (const c of channels)
+    await command({
+      verb: 'record-own-channel',
+      channelKey: c.channelKey,
+      name: c.name,
+      visibility: 'public',
+      showOnProfile: true,
+    })
+  stops.push(keepPendingCurrent(me.appKeyHex))
+}
+
+function resetAll() {
+  resetAllStores()
+  usePendingStore.setState({ commands: [] })
+  docStore.clear()
+}
+
+function stopAll() {
+  for (const stop of stops.splice(0)) stop()
+  cleanup()
 }
 
 const INPUT = {
@@ -105,6 +146,7 @@ async function withOwnChannel(app: ReturnType<typeof createFakeApp>) {
     ],
   })
   useFeedStore.getState().setManifest(mine.channelID, mine.manifest)
+  await curatorOwns(me, [{ channelKey: mine.channelKey, name: 'My channel' }])
   return { me, mine }
 }
 
@@ -117,69 +159,49 @@ describe('integration: the repost gesture', () => {
   let app: ReturnType<typeof createFakeApp>
 
   beforeEach(() => {
-    resetAllStores()
-    docStore.clear()
+    resetAll()
     app = createFakeApp()
   })
 
-  it('publishes a portal into the channel the reader picks', async () => {
+  afterEach(stopAll)
+
+  it('asks the Curator to circulate it in the channel the reader picks', async () => {
     const { mine } = await withOwnChannel(app)
     knowSourceIsPublic()
 
     render(<EngagementRow input={INPUT} entry={theirPost()} />)
     await userEvent.click(repostButton())
-    await userEvent.click(
-      screen.getByRole('menuitemcheckbox', { name: /My channel/ }),
-    )
+    await pickOne(/My channel/)
 
-    // The published manifest, read back off the locator the way a subscriber would.
-    await waitFor(async () => {
-      const published = await resolveChannelViaLocator(
-        mine.channelKey,
-        useAuthStore.getState().myDidDht ?? '',
-      )
-      expect(published?.reposts).toHaveLength(1)
-    })
-    const published = await resolveChannelViaLocator(
-      mine.channelKey,
-      useAuthStore.getState().myDidDht ?? '',
+    await waitFor(() =>
+      expect(pendingWork()).toEqual([
+        expect.objectContaining({
+          verb: 'repost',
+          channelID: mine.channelID,
+          target: TARGET,
+          cachedName: 'Their channel',
+        }),
+      ]),
     )
-    expect(published?.reposts?.[0]).toMatchObject({
-      didDht: SOURCE,
-      channelID: SRC_CHANNEL,
-      publishedAt: POST_AT,
-    })
   })
 
-  it('carries no bytes into the channel that circulates it', async () => {
-    // The whole reference model: a repost adds an address, never a copy. If it moved
-    // bytes, the author could not take it back and an edit could not show through.
-    const { mine } = await withOwnChannel(app)
+  it('checks the channel and lights the gesture on the press', async () => {
+    await withOwnChannel(app)
     knowSourceIsPublic()
-    const before = app.world.objects.size
 
     render(<EngagementRow input={INPUT} entry={theirPost()} />)
+    expect(repostButton()).toHaveAttribute('aria-pressed', 'false')
     await userEvent.click(repostButton())
-    await userEvent.click(
-      screen.getByRole('menuitemcheckbox', { name: /My channel/ }),
-    )
-    await waitFor(async () => {
-      expect(
-        (
-          await resolveChannelViaLocator(
-            mine.channelKey,
-            useAuthStore.getState().myDidDht ?? '',
-          )
-        )?.reposts,
-      ).toHaveLength(1)
-    })
+    await pickOne(/My channel/)
 
-    // One new object, and it is the channel's own rewritten manifest — nothing of the
-    // post itself was copied.
-    expect(app.world.objects.size - before).toBe(1)
+    // Nothing has committed — no pending loop runs here — and the check is already on.
+    expect(
+      screen.getByRole('menuitemcheckbox', { name: /My channel/ }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(repostButton()).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('takes the portal back out when unchecked', async () => {
+  it('unchecking replaces the repost still pending, so the last press lands', async () => {
     const { mine } = await withOwnChannel(app)
     knowSourceIsPublic()
 
@@ -191,38 +213,12 @@ describe('integration: the repost gesture', () => {
     await waitFor(() => expect(row()).toHaveAttribute('aria-checked', 'true'))
 
     await userEvent.click(row())
-    await waitFor(async () => {
-      const published = await resolveChannelViaLocator(
-        mine.channelKey,
-        useAuthStore.getState().myDidDht ?? '',
-      )
-      expect(published?.reposts).toBeUndefined()
-    })
-  })
-
-  it('marks the gesture as pressed once any channel carries it', async () => {
-    // The semantic half of the icon lighting up. The colour is a class string and not
-    // worth asserting; this is the part a screen reader depends on and the part that
-    // would silently stop being true.
-    const { mine } = await withOwnChannel(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    expect(repostButton()).toHaveAttribute('aria-pressed', 'false')
-
-    await userEvent.click(repostButton())
-    await pickOne(/My channel/)
-    await waitFor(async () => {
-      expect(
-        (
-          await resolveChannelViaLocator(
-            mine.channelKey,
-            useAuthStore.getState().myDidDht ?? '',
-          )
-        )?.reposts,
-      ).toHaveLength(1)
-    })
-    expect(repostButton()).toHaveAttribute('aria-pressed', 'true')
+    expect(row()).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() =>
+      expect(pendingWork()).toEqual([
+        { verb: 'unrepost', channelID: mine.channelID, target: TARGET },
+      ]),
+    )
   })
 
   it('shows which of your channels already carry it', async () => {
@@ -325,16 +321,6 @@ describe('integration: the repost gesture', () => {
   })
 })
 
-// --- the endorsement behind the count ----------------------------------------------
-//
-// A repost is ONE endorsement however many of your channels carry the post, because an
-// endorsement is per actor: the number a reader sees is reposters, not reposts. So it
-// turns on with the first channel and off with the last, and the two channels in between
-// change nothing about it.
-
-const repostRecords = () =>
-  [...docStore.keys()].filter((k) => k.startsWith('endorse/repost:'))
-
 /** Sign in with two channels, so "first" and "last" are distinguishable. */
 async function withTwoChannels(app: ReturnType<typeof createFakeApp>) {
   const me = app.createAccount({ did: 'did:plc:me', handle: 'me.test' })
@@ -356,105 +342,15 @@ async function withTwoChannels(app: ReturnType<typeof createFakeApp>) {
   })
   useFeedStore.getState().setManifest(first.channelID, first.manifest)
   useFeedStore.getState().setManifest(second.channelID, second.manifest)
+  await curatorOwns(me, [
+    { channelKey: first.channelKey, name: 'First channel' },
+    { channelKey: second.channelKey, name: 'Second channel' },
+  ])
   return { me, first, second }
 }
 
 const pick = (name: RegExp) =>
   userEvent.click(screen.getByRole('menuitemcheckbox', { name }))
-
-describe('integration: the endorsement behind a repost count', () => {
-  let app: ReturnType<typeof createFakeApp>
-
-  beforeEach(() => {
-    resetAllStores()
-    docStore.clear()
-    app = createFakeApp()
-  })
-
-  it('records one endorsement for the first channel to carry it', async () => {
-    await withTwoChannels(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    await userEvent.click(repostButton())
-    await pick(/First channel/)
-
-    await waitFor(() => expect(repostRecords()).toHaveLength(1))
-  })
-
-  it('records no second endorsement for a second channel', async () => {
-    // Reposting into three of your own channels is still one reposter.
-    await withTwoChannels(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    await userEvent.click(repostButton())
-    await pick(/First channel/)
-    await waitFor(() => expect(repostRecords()).toHaveLength(1))
-    await pick(/Second channel/)
-    await waitFor(() =>
-      expect(
-        screen.getByRole('menuitemcheckbox', { name: /Second channel/ }),
-      ).toHaveAttribute('aria-checked', 'true'),
-    )
-
-    expect(repostRecords()).toHaveLength(1)
-  })
-
-  it('keeps the endorsement while any channel still carries it', async () => {
-    await withTwoChannels(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    await userEvent.click(repostButton())
-    await pick(/First channel/)
-    await pick(/Second channel/)
-    await waitFor(() =>
-      expect(
-        screen.getByRole('menuitemcheckbox', { name: /Second channel/ }),
-      ).toHaveAttribute('aria-checked', 'true'),
-    )
-
-    await pick(/First channel/)
-    await waitFor(() =>
-      expect(
-        screen.getByRole('menuitemcheckbox', { name: /First channel/ }),
-      ).toHaveAttribute('aria-checked', 'false'),
-    )
-    expect(repostRecords()).toHaveLength(1)
-  })
-
-  it('withdraws the endorsement with the last channel', async () => {
-    await withTwoChannels(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    await userEvent.click(repostButton())
-    await pick(/First channel/)
-    await waitFor(() => expect(repostRecords()).toHaveLength(1))
-
-    await pick(/First channel/)
-    await waitFor(() => expect(repostRecords()).toHaveLength(0))
-  })
-
-  it('signs a record a fold would count', async () => {
-    // The same bar as a like: the fold verifies every record it counts, so one this
-    // identity cannot be shown to have made is one that will never appear in a tally.
-    await withTwoChannels(app)
-    knowSourceIsPublic()
-
-    render(<EngagementRow input={INPUT} entry={theirPost()} />)
-    await userEvent.click(repostButton())
-    await pick(/First channel/)
-    await waitFor(() => expect(repostRecords()).toHaveLength(1))
-
-    const stored = docStore.get(repostRecords()[0])
-    if (!stored) throw new Error('no record')
-    const record = new TextDecoder().decode(stored)
-    expect(JSON.parse(record).kind).toBe('repost')
-    expect(() => endorsement_verify(record)).not.toThrow()
-  })
-})
 
 // --- what the number beside the recycle means -------------------------------------
 
@@ -476,10 +372,11 @@ describe('integration: the repost count', () => {
   let app: ReturnType<typeof createFakeApp>
 
   beforeEach(() => {
-    resetAllStores()
-    docStore.clear()
+    resetAll()
     app = createFakeApp()
   })
+
+  afterEach(stopAll)
 
   it('shows how many identities circulate it, not how many of your channels do', async () => {
     // The distinction the whole actor-keyed model rests on. Your own channels are the
@@ -519,10 +416,11 @@ describe('integration: circulating your own post', () => {
   let app: ReturnType<typeof createFakeApp>
 
   beforeEach(() => {
-    resetAllStores()
-    docStore.clear()
+    resetAll()
     app = createFakeApp()
   })
+
+  afterEach(stopAll)
 
   it('offers your other channels for a post in one of them', async () => {
     // Posting to one voice and circulating through another is a headline use of
@@ -569,12 +467,18 @@ describe('integration: circulating your own post', () => {
     ).toBeNull()
 
     await pick(/Second channel/)
-    await waitFor(async () => {
-      const after = await resolveChannelViaLocator(
-        second.channelKey,
-        useAuthStore.getState().myDidDht ?? '',
-      )
-      expect(after?.reposts).toHaveLength(1)
-    })
+    await waitFor(() =>
+      expect(pendingWork()).toEqual([
+        expect.objectContaining({
+          verb: 'repost',
+          channelID: second.channelID,
+          target: {
+            didDht: 'did:dht:me',
+            channelID: first.channelID,
+            publishedAt: published.items[0].publishedAt,
+          },
+        }),
+      ]),
+    )
   })
 })

@@ -510,6 +510,7 @@ pub fn api_plan_over(
         device,
         staged: staged.into_iter().collect(),
         pending: pending_json.and_then(|j| serde_json::from_str(&j).ok()),
+        superseded: Vec::new(),
     };
     Ok(pin_curator::api::plan_over(
         &app_key, &request, entries, restored, local, &now,
@@ -2519,42 +2520,6 @@ pub fn manifest_append_item(
     let manifest =
         pin_manifest::append_item(&manifest_in(manifest_json)?, item_in(item_json)?, now);
     out(&manifest)
-}
-
-/// Circulate somebody else's post in this channel, as a reference to it.
-#[wasm_bindgen]
-pub fn manifest_add_repost(
-    manifest_json: &str,
-    repost_json: &str,
-    now: &str,
-) -> Result<String, JsValue> {
-    let repost: pin_manifest::RepostRef = serde_json::from_str(repost_json)
-        .map_err(|e| JsValue::from_str(&format!("repost is not readable: {e}")))?;
-    out(&pin_manifest::add_repost(
-        &manifest_in(manifest_json)?,
-        repost,
-        now,
-    ))
-}
-
-/// Stop circulating something here. Nothing to reclaim: a portal never held bytes.
-///
-/// Takes the whole address as JSON rather than its parts as arguments, because the address
-/// now has an optional part — which comment, if it is a comment — and a signature that grows
-/// an argument per tier is one every call site has to be revisited for.
-#[wasm_bindgen]
-pub fn manifest_remove_repost(
-    manifest_json: &str,
-    address_json: &str,
-    now: &str,
-) -> Result<String, JsValue> {
-    let address: pin_manifest::PortalAddress = serde_json::from_str(address_json)
-        .map_err(|e| JsValue::from_str(&format!("portal address is not readable: {e}")))?;
-    out(&pin_manifest::remove_repost(
-        &manifest_in(manifest_json)?,
-        &address,
-        now,
-    ))
 }
 
 /// Retract one item, returning the next manifest and the bytes nothing else references.

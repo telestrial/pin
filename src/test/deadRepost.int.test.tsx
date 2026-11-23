@@ -2,12 +2,12 @@
 //
 // Three things worth locking, and each of them is a distinction that would be easy to
 // flatten: that a reader is told nothing, that an unreachable read is not reported as
-// somebody's decision, and that dismissing it takes the portal out of the PUBLISHED
-// manifest rather than only out of the view.
+// somebody's decision, and that dismissing it asks the Curator to take the portal out of the
+// PUBLISHED manifest (`unrepost`, finished by its pending loop) rather than only hiding it.
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/pkarr', async () =>
   (await import('./fakeModules')).fakePkarrModule(),
@@ -21,18 +21,24 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { DeadRepost } from '../components/channel/DeadRepost'
 import type { RepostRef } from '../core/types'
-import { resolveChannelViaLocator } from '../lib/channelLocator'
-import { repostInChannel } from '../lib/channelWrites'
-import { useAuthStore } from '../stores/auth'
+import { command } from '../lib/api'
+import { keepPendingCurrent } from '../lib/hooks/usePending'
+import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
+  circulateInChannel,
   createFakeApp,
   mountAs,
+  pendingWork,
   resetAllStores,
+  restoredAs,
 } from './setupFakeApp'
 
 const SOURCE = 'did:dht:sourceauthor'
@@ -58,17 +64,34 @@ async function withACirculatedPost(app: ReturnType<typeof createFakeApp>) {
       },
     ],
   })
-  await repostInChannel(mine, REPOST)
+  await restoredAs(me)
+  await command({
+    verb: 'record-own-channel',
+    channelKey: mine.channelKey,
+    name: 'My channel',
+    visibility: 'public',
+    showOnProfile: true,
+  })
+  await circulateInChannel(me, mine, REPOST)
+  stops.push(keepPendingCurrent(me.appKeyHex))
   return mine
 }
+
+const stops: (() => void)[] = []
 
 describe('integration: a dead portal in your own channel', () => {
   let app: ReturnType<typeof createFakeApp>
 
   beforeEach(() => {
     resetAllStores()
+    usePendingStore.setState({ commands: [] })
     docStore.clear()
     app = createFakeApp()
+  })
+
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop()
+    cleanup()
   })
 
   it('says the author deleted it, and that it will not come back', async () => {
@@ -100,26 +123,24 @@ describe('integration: a dead portal in your own channel', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('takes the portal out of the published manifest when dismissed', async () => {
+  it('asks the Curator to take the portal out when dismissed, and goes on the press', async () => {
     const mine = await withACirculatedPost(app)
-    expect(
-      (
-        await resolveChannelViaLocator(
-          mine.channelKey,
-          useAuthStore.getState().myDidDht ?? '',
-        )
-      )?.reposts,
-    ).toHaveLength(1)
-
     render(<DeadRepost channel={mine} repost={REPOST} state="deleted" />)
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
 
-    await waitFor(async () => {
-      const published = await resolveChannelViaLocator(
-        mine.channelKey,
-        useAuthStore.getState().myDidDht ?? '',
-      )
-      expect(published?.reposts).toBeUndefined()
-    })
+    expect(pendingWork()).toEqual([
+      {
+        verb: 'unrepost',
+        channelID: mine.channelID,
+        target: {
+          didDht: REPOST.didDht,
+          channelID: REPOST.channelID,
+          publishedAt: REPOST.publishedAt,
+        },
+      },
+    ])
+    await waitFor(() =>
+      expect(screen.queryByText(/deleted this post/)).toBeNull(),
+    )
   })
 })

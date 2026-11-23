@@ -15,16 +15,13 @@ import {
   type EditChannelPatch,
   editChannel,
   removeAttachmentFromItem,
-  removeRepostFromChannel,
-  repostToChannel,
 } from '../core/channels'
 import type { SiaClient } from '../core/siaClient'
-import type { ChannelManifest, ItemRef, RepostRef } from '../core/types'
+import type { ChannelManifest, ItemRef } from '../core/types'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { commitChannelManifest, resolveChannelBytes } from './channelLocator'
 import { deriveDidDht } from './pkarr'
-import type { PortalTarget } from './repost'
 
 type Channel = { channelID: string; channelKey: string }
 
@@ -169,38 +166,4 @@ export async function removeAttachment(
   await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
   reflectInFeed(channel.channelID, result.manifest)
   return result
-}
-
-// Circulate somebody else's post in one of this identity's channels.
-//
-// Awaited to the same bar as any other channel write: when this resolves, the Sia object
-// and the DHT pointer are both live and a subscriber can read it. A repost is a publish,
-// and the gesture that makes one is entitled to fail visibly rather than to look like it
-// worked.
-//
-// No bytes move. The portal is an address, and the post it names stays where its author
-// put it — which is what lets their edit show through, their retraction show through as a
-// gap, and their un-advertising take it back down.
-export async function repostInChannel(
-  channel: Channel,
-  repost: RepostRef,
-): Promise<ChannelManifest> {
-  const current = await loadCurrentManifest(channel)
-  const manifest = await repostToChannel(current, repost)
-  await commitChannelManifest(appKey(), channel.channelKey, manifest)
-  reflectInFeed(channel.channelID, manifest)
-  return manifest
-}
-
-// Stop circulating a post here. Nothing to reclaim — a portal never held bytes, so unlike
-// every other removal on a channel this frees nothing and journals nothing.
-export async function unrepostFromChannel(
-  channel: Channel,
-  target: PortalTarget,
-): Promise<ChannelManifest> {
-  const current = await loadCurrentManifest(channel)
-  const manifest = await removeRepostFromChannel(current, target)
-  await commitChannelManifest(appKey(), channel.channelKey, manifest)
-  reflectInFeed(channel.channelID, manifest)
-  return manifest
 }

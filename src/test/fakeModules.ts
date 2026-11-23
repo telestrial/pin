@@ -1154,7 +1154,8 @@ export const fakeProgress: Record<string, [number, number]> = {}
 export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
-    const held = await heldSettings()
+    // Pending records too: a repost replaces one still pending (`api::superseded`).
+    const held = await heldSettings(['pending'])
     // The record a cancel names, as `api::local_for` reads it.
     const named = (command as { verb?: string; commandID?: string }).commandID
     const pending =

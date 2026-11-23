@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { FeedChannel, FeedEntry } from '../../core/feed'
+import { type FeedChannel, type FeedEntry, portalKey } from '../../core/feed'
 import { publishingEntries } from '../../core/publishing'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
@@ -61,6 +61,27 @@ export function usePending() {
     if (!client || !storedKeyHex || !docRestored) return
     return keepPendingCurrent(storedKeyHex)
   }, [client, storedKeyHex, docRestored])
+}
+
+/** What each pending repost or unrepost will make true, keyed by channel and then by
+ *  `portalKey`: true to carry, false to drop. A repost menu shows it on the press, ahead of
+ *  the commit — your own acts are instant for you. A newer press replaces an older one in
+ *  the Curator, so there is one per pair. */
+export function usePendingReposts(): ReadonlyMap<
+  string,
+  ReadonlyMap<string, boolean>
+> {
+  const commands = usePendingStore((s) => s.commands)
+  return useMemo(() => {
+    const out = new Map<string, Map<string, boolean>>()
+    for (const c of commands) {
+      if (c.verb !== 'repost' && c.verb !== 'unrepost') continue
+      const inChannel = out.get(c.channelID) ?? new Map<string, boolean>()
+      inChannel.set(portalKey(c.target), c.verb === 'repost')
+      out.set(c.channelID, inChannel)
+    }
+    return out
+  }, [commands])
 }
 
 /** The posts this identity is deleting, keyed by `postKey`. A feed leaves them out from

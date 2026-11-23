@@ -181,10 +181,36 @@ pub enum Command {
         files: Vec<crate::pending::PostFile>,
     },
 
+    /// Circulate a post — or, with `comment` in the target, something said under it — in one
+    /// of this identity's channels. No bytes: a portal in the channel's manifest. This
+    /// identity's repost endorsement stands while any of its channels carries it. ACCEPTED
+    /// here and finished by the pending loop; a newer repost or unrepost of the same target
+    /// in the same channel replaces this one while it is still pending.
+    Repost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        target: pin_manifest::PortalAddress,
+        /// The source channel's name, cached on the portal.
+        #[serde(rename = "cachedName", default)]
+        cached_name: Option<String>,
+        /// The version circulated, as the screen showed it.
+        #[serde(rename = "contentHash", default)]
+        content_hash: Option<String>,
+    },
+
+    /// Stop circulating it in one of this identity's channels. As a repost is, accepted
+    /// here, finished by the pending loop, and replaced by a newer press while pending.
+    Unrepost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        target: pin_manifest::PortalAddress,
+    },
+
     /// Stop a publish that has not finished: the Curator gives back what it uploaded and
     /// drops it. A post that reaches a channel first stays published. A delete cannot be
-    /// cancelled — once it has begun, the post is out of its channel. Cancelling something
-    /// already finished changes nothing.
+    /// cancelled — once it has begun, the post is out of its channel — and neither can a
+    /// repost, which the opposite press undoes. Cancelling something already finished
+    /// changes nothing.
     Cancel {
         #[serde(rename = "commandID")]
         command_id: String,
@@ -201,6 +227,9 @@ pub struct Local {
     pub staged: std::collections::HashSet<String>,
     /// The pending record a cancel names, as the doc holds it.
     pub pending: Option<crate::pending::Pending>,
+    /// The pending reposts and unreposts a repost or unrepost replaces: the same target in
+    /// the same channel, by command id.
+    pub superseded: Vec<String>,
 }
 
 /// A command and the id the client chose for it.
@@ -865,6 +894,36 @@ pub fn plan(
             ))
         }
 
+        Command::Repost {
+            channel_id,
+            target,
+            cached_name,
+            content_hash,
+        } => portal_command(
+            held,
+            id,
+            local,
+            now,
+            crate::pending::Work::Repost {
+                channel_id: channel_id.clone(),
+                target: target.clone(),
+                reposted_at: now.into(),
+                cached_name: cached_name.clone(),
+                content_hash: content_hash.clone(),
+            },
+        ),
+
+        Command::Unrepost { channel_id, target } => portal_command(
+            held,
+            id,
+            local,
+            now,
+            crate::pending::Work::Unrepost {
+                channel_id: channel_id.clone(),
+                target: target.clone(),
+            },
+        ),
+
         Command::Cancel { command_id } => match &local.pending {
             None => Ok(unchanged()),
             Some(held) if held.cancelled => Ok(unchanged()),
@@ -873,6 +932,10 @@ pub fn plan(
                     crate::pending::Work::DeletePost { .. } | crate::pending::Work::DeleteChannel { .. },
                 ..
             }) => Err(invalid("a delete cannot be cancelled")),
+            Some(crate::pending::Pending {
+                work: crate::pending::Work::Repost { .. } | crate::pending::Work::Unrepost { .. },
+                ..
+            }) => Err(invalid("a repost is undone by pressing it again")),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),
@@ -1038,6 +1101,62 @@ async fn run(
     Ok(planned.ok)
 }
 
+/// The pending commands a repost or unrepost replaces: those for the same target in the same
+/// channel. Nothing for any other command.
+pub fn superseded(command: &Command, pending: &[(String, crate::pending::Pending)]) -> Vec<String> {
+    let (Command::Repost {
+        channel_id, target, ..
+    }
+    | Command::Unrepost { channel_id, target }) = command
+    else {
+        return Vec::new();
+    };
+    pending
+        .iter()
+        .filter(|(_, p)| p.work.portal() == Some((channel_id.as_str(), target)))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Accept a repost or unrepost: the pending record, replacing any still pending for the same
+/// target in the same channel, so the last press is what lands.
+fn portal_command(
+    held: &crate::settings::Settings,
+    id: &str,
+    local: &Local,
+    now: &str,
+    work: crate::pending::Work,
+) -> Result<Planned, ApiError> {
+    let (channel_id, _) = work.portal().expect("a portal command");
+    if !held.own_channels.iter().any(|c| c.channel_id == channel_id) {
+        return Err(ApiError::new(
+            ErrorKind::NotFound,
+            format!("{channel_id} is not a channel this identity owns"),
+        ));
+    }
+    let pending = crate::pending::Pending {
+        work,
+        at: now.into(),
+        last_error: None,
+        cancelled: false,
+    };
+    let mut writes: Vec<Write> = local
+        .superseded
+        .iter()
+        .filter(|older| older.as_str() != id)
+        .map(|older| Write::Delete {
+            collection: pin_derive::PENDING_COLLECTION.into(),
+            rkey: pin_derive::pending_rkey(older),
+        })
+        .collect();
+    writes.push(Write::Create {
+        collection: pin_derive::PENDING_COLLECTION.into(),
+        rkey: pin_derive::pending_rkey(id),
+        value: serde_json::to_string(&pending).expect("a pending record serializes"),
+    });
+    Ok(changed(writes, vec![Ask::Pending]))
+}
+
 /// What this device holds of what a command names.
 async fn local_for(
     ctx: &GestureContext,
@@ -1059,9 +1178,19 @@ async fn local_for(
         }
         _ => None,
     };
+    let superseded = match command {
+        Command::Repost { .. } | Command::Unrepost { .. } => superseded(
+            command,
+            &crate::pending::list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+                .await
+                .map_err(|e| ApiError::new(ErrorKind::Failed, e))?,
+        ),
+        _ => Vec::new(),
+    };
     let Some(staging) = staging else {
         return Ok(Local {
             pending,
+            superseded,
             ..Local::default()
         });
     };
@@ -1083,6 +1212,7 @@ async fn local_for(
         device: Some(staging.device().to_string()),
         staged,
         pending,
+        superseded,
     })
 }
 
@@ -1149,6 +1279,8 @@ pub fn plan_over(
     let (id, outcome) = match parse_call(request) {
         Err((id, e)) => (id, Err(e)),
         Ok(call) => {
+            // The pending records are among the entries, unsealed, as the doc holds them.
+            let pending = entries_pending(&entries);
             let settings = if !needs_settings(&call.command) {
                 Ok(None)
             } else if !restored {
@@ -1157,6 +1289,10 @@ pub fn plan_over(
                 crate::settings::assemble(app_key, entries)
                     .map(Some)
                     .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+            };
+            let local = Local {
+                superseded: superseded(&call.command, &pending),
+                ..local
             };
             (
                 Some(call.id.clone()),
@@ -1175,6 +1311,19 @@ pub fn plan_over(
         "writes": writes,
     })
     .to_string()
+}
+
+/// The pending commands among records handed in, by command id.
+fn entries_pending(entries: &[crate::settings::Entry]) -> Vec<(String, crate::pending::Pending)> {
+    entries
+        .iter()
+        .filter(|e| e.collection == pin_derive::PENDING_COLLECTION)
+        .filter_map(|e| {
+            let id = e.rkey.strip_suffix(';')?;
+            let pending = serde_json::from_str(&e.value).ok()?;
+            Some((id.to_string(), pending))
+        })
+        .collect()
 }
 
 /// A read answered over records handed in, for the same caller as `plan_over`.

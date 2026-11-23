@@ -12,7 +12,12 @@ import {
   editItem,
   newChannelKey,
 } from '../core/channels'
-import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
+import type {
+  ChannelManifest,
+  ItemRef,
+  RepostRef,
+  SubscriptionRef,
+} from '../core/types'
 import type { Settings } from '../lib/api'
 import {
   commitChannelManifest,
@@ -27,7 +32,12 @@ import { useModerationStore } from '../stores/moderation'
 import { usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
-import { didOfSync, fakeUnansweredKeys, setCurrentWorld } from './fakeModules'
+import {
+  didOfSync,
+  fakeDocStore,
+  fakeUnansweredKeys,
+  setCurrentWorld,
+} from './fakeModules'
 import { createFakeWorld, FakeSiaClient, type FakeWorld } from './fakeSia'
 
 // A real-shaped AppKey hex (64 chars), because it's an HKDF input rather than an opaque
@@ -169,6 +179,36 @@ export async function loadChannelManifest(
   )
   if (!manifest) throw new Error('channel locator not resolvable')
   return manifest
+}
+
+/** A portal in an author's channel, as the Curator leaves it once a repost is committed:
+ *  the manifest with the portal first among its reposts, committed through the locator.
+ *  Setup for int tests, which run no pending loop. */
+export async function circulateInChannel(
+  author: FakeAccount,
+  channel: { channelKey: string },
+  repost: RepostRef,
+): Promise<ChannelManifest> {
+  const current = await loadChannelManifest(author, channel)
+  const manifest = {
+    ...current,
+    reposts: [repost, ...(current.reposts ?? [])],
+  }
+  await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
+  return manifest
+}
+
+/** The pending commands the fake doc holds, as the Curator's pending loop would find them. */
+export function pendingWork(): Record<string, unknown>[] {
+  return [...fakeDocStore.entries()]
+    .filter(([k]) => k.startsWith('pending/'))
+    .map(
+      ([, v]) =>
+        JSON.parse(new TextDecoder().decode(v as Uint8Array)).work as Record<
+          string,
+          unknown
+        >,
+    )
 }
 
 // Convenience: author publishes a text post through the real locator write path

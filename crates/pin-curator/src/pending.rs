@@ -138,6 +138,40 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<RemovedChannel>,
     },
+    /// Circulate a post, or a comment under one, in one of this identity's channels: a
+    /// portal in its manifest, no bytes. This identity's repost endorsement stands while any
+    /// of its channels carries the portal.
+    Repost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        target: pin_manifest::PortalAddress,
+        /// When it was circulated, minted when the command was accepted: what it sorts by
+        /// in this channel.
+        #[serde(rename = "repostedAt")]
+        reposted_at: String,
+        /// The source channel's name, cached on the portal so a row renders before it
+        /// resolves.
+        #[serde(
+            rename = "cachedName",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        cached_name: Option<String>,
+        /// The version circulated, for the endorsement: the post's content hash as seen.
+        #[serde(
+            rename = "contentHash",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        content_hash: Option<String>,
+    },
+    /// Stop circulating it in one of this identity's channels. The repost endorsement is
+    /// withdrawn once none of them carries it.
+    Unrepost {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        target: pin_manifest::PortalAddress,
+    },
 }
 
 /// What a deleted channel leaves to clean up, recorded while its manifest still says.
@@ -212,6 +246,19 @@ impl Work {
             channel_id: channel_id.into(),
             published_at: published_at.into(),
             removed: None,
+        }
+    }
+
+    /// The channel and portal a repost or unrepost is about. A newer one for the same pair
+    /// replaces it when accepted, so the last press is what lands whatever order the loop
+    /// takes them in.
+    pub fn portal(&self) -> Option<(&str, &pin_manifest::PortalAddress)> {
+        match self {
+            Work::Repost {
+                channel_id, target, ..
+            }
+            | Work::Unrepost { channel_id, target } => Some((channel_id, target)),
+            _ => None,
         }
     }
 
@@ -437,6 +484,7 @@ pub async fn finish<P: Publisher>(
             Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
             Work::EditPost { .. } => edit_post(ctx, id, pending, now).await?,
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
+            Work::Repost { .. } | Work::Unrepost { .. } => set_repost(ctx, &pending, now).await?,
         }
     }
     delete_record(
@@ -747,6 +795,171 @@ async fn remove_reposts<P: Publisher>(
         ctx.publisher.commit(&ok, &json).await?;
     }
     Ok(())
+}
+
+/// Put a portal in one of this identity's channels or take it out, then make this identity's
+/// repost endorsement say whether any of its channels carries it:
+///
+/// 1. COMMIT the channel with the portal in or out, unless it already is. A channel no longer
+///    this identity's has nothing to commit.
+/// 2. ENDORSE when this is a repost, against the version circulated, or WITHDRAW when no
+///    channel carries it any more. Taking it out of one channel of several leaves the
+///    endorsement as it is.
+///
+/// The endorsement names the portal's author as its reference on a post: a portal is only
+/// ever made of a public post, which is what a reference is for. A comment's names nothing.
+async fn set_repost<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+    now: &str,
+) -> Result<(), String> {
+    let (channel_id, target) = pending
+        .work
+        .portal()
+        .expect("finish dispatches on the verb");
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+
+    // 1. Commit.
+    if let Some(owned) = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+    {
+        let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+            .ok_or_else(|| format!("{channel_id}: not a channel key"))?;
+        let manifest = own_manifest(ctx, channel_id, &k)
+            .await
+            .ok_or_else(|| format!("{channel_id}: manifest will not open"))?;
+        let next = match &pending.work {
+            Work::Repost {
+                reposted_at,
+                cached_name,
+                ..
+            } if !carries(&manifest, target) => Some(pin_manifest::add_repost(
+                &manifest,
+                pin_manifest::RepostRef {
+                    did_dht: target.did_dht.clone(),
+                    channel_id: target.channel_id.clone(),
+                    published_at: target.published_at.clone(),
+                    reposted_at: reposted_at.clone(),
+                    cached_name: cached_name.clone(),
+                    comment: target.comment.clone(),
+                },
+                now,
+            )),
+            Work::Unrepost { .. } if carries(&manifest, target) => {
+                Some(pin_manifest::remove_repost(&manifest, target, now))
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
+            ctx.publisher.commit(&k, &json).await?;
+        }
+    }
+
+    // 2. Endorse or withdraw.
+    let endorsed = match &target.comment {
+        Some(c) => crate::gesture::Endorsed::Comment {
+            actor: c.actor.clone(),
+            created_at: c.created_at.clone(),
+        },
+        None => crate::gesture::Endorsed::Post {
+            channel_id: target.channel_id.clone(),
+            published_at: target.published_at.clone(),
+            attachment: None,
+        },
+    };
+    if let Work::Repost { content_hash, .. } = &pending.work {
+        crate::gesture::endorse(
+            &ctx.gestures(),
+            pin_engagement::KIND_REPOST,
+            &endorsed,
+            content_hash.as_deref().unwrap_or_default(),
+            Some(target.did_dht.as_str()),
+            now,
+        )
+        .await?;
+    } else if !carried_anywhere(ctx, &settings, target).await?
+        && withdraw_kind(ctx, pin_engagement::KIND_REPOST, &endorsed.subject()).await?
+    {
+        ctx.asks.deliver();
+        ctx.asks.publish_directory();
+        ctx.asks.engage();
+    }
+    Ok(())
+}
+
+/// Whether a manifest carries a portal to this address.
+fn carries(manifest: &pin_manifest::ChannelManifest, target: &pin_manifest::PortalAddress) -> bool {
+    manifest
+        .reposts
+        .iter()
+        .flatten()
+        .any(|r| &r.address() == target)
+}
+
+/// Whether any of this identity's channels carries a portal to this address. A channel whose
+/// manifest is held and will not open is an ERROR rather than a no: withdrawing on a channel
+/// it could not read would be deny-by-absence.
+async fn carried_anywhere<P: Publisher>(
+    ctx: &PendingContext<P>,
+    settings: &crate::settings::Settings,
+    target: &pin_manifest::PortalAddress,
+) -> Result<bool, String> {
+    for owned in &settings.own_channels {
+        let held = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &owned.channel_id,
+        )
+        .await?;
+        // A channel with no manifest recorded has published nothing to carry it.
+        if held.is_none() {
+            continue;
+        }
+        let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+            .ok_or_else(|| format!("{}: not a channel key", owned.channel_id))?;
+        let manifest = own_manifest(ctx, &owned.channel_id, &k)
+            .await
+            .ok_or_else(|| format!("{}: manifest will not open", owned.channel_id))?;
+        if carries(&manifest, target) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Withdraw one kind of this identity's endorsement on a subject. Answers whether it was held.
+async fn withdraw_kind<P: Publisher>(
+    ctx: &PendingContext<P>,
+    kind: &str,
+    subject: &str,
+) -> Result<bool, String> {
+    let rkey = pin_derive::endorse_rkey(kind, subject);
+    let held = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::ENDORSE_COLLECTION,
+        &rkey,
+    )
+    .await?;
+    if held.is_none() {
+        return Ok(false);
+    }
+    delete_record(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::ENDORSE_COLLECTION,
+        &rkey,
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Delete what was recorded as freed, less anything referenced now: a post or pin made since
@@ -3580,5 +3793,197 @@ mod tests {
             assert_eq!(read["ok"][0]["uploaded"], false, "{read}");
             assert!(read["ok"][0].get("removed").is_none(), "{read}");
         }
+    }
+
+    /// Somebody else's post, circulated.
+    const THEIR_AT: &str = "2026-10-30T00:00:00.000Z";
+
+    fn theirs() -> pin_manifest::PortalAddress {
+        pin_manifest::PortalAddress {
+            did_dht: "did:dht:someone".into(),
+            channel_id: "their-channel".into(),
+            published_at: THEIR_AT.into(),
+            comment: None,
+        }
+    }
+
+    impl Scene {
+        /// Make a command under `id`, as a client does.
+        async fn command(&self, id: &str, command: serde_json::Value) -> serde_json::Value {
+            let request = serde_json::json!({ "id": id, "command": command }).to_string();
+            serde_json::from_str(
+                &crate::api::call_staged(&self.gestures(), None, &request, NOW).await,
+            )
+            .unwrap()
+        }
+
+        async fn repost(&self, id: &str, k: &[u8; 32]) -> serde_json::Value {
+            self.command(
+                id,
+                serde_json::json!({
+                    "verb": "repost",
+                    "channelID": pin_crypto::channel_id(k),
+                    "target": theirs(),
+                    "cachedName": "Theirs",
+                    "contentHash": "their-hash",
+                }),
+            )
+            .await
+        }
+
+        async fn unrepost(&self, id: &str, k: &[u8; 32]) -> serde_json::Value {
+            self.command(
+                id,
+                serde_json::json!({
+                    "verb": "unrepost",
+                    "channelID": pin_crypto::channel_id(k),
+                    "target": theirs(),
+                }),
+            )
+            .await
+        }
+
+        async fn carries_theirs(&self, k: &[u8; 32]) -> bool {
+            carries(&self.manifest_of(k).await, &theirs())
+        }
+
+        fn their_subject() -> String {
+            pin_crypto::engagement_subject("their-channel", THEIR_AT)
+        }
+
+        async fn repost_record(&self) -> Option<serde_json::Value> {
+            read_record(
+                &self.me.doc,
+                &self.me.blobs,
+                self.me.author_id,
+                pin_derive::ENDORSE_COLLECTION,
+                &pin_derive::endorse_rkey(pin_engagement::KIND_REPOST, &Self::their_subject()),
+            )
+            .await
+            .unwrap()
+            .map(|raw| serde_json::from_slice(&raw).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repost_puts_the_portal_in_and_endorses_the_version_circulated() {
+        let s = Scene::new().await;
+        assert!(s.repost("r1", &s.main).await.get("ok").is_some());
+        assert!(!s.carries_theirs(&s.main).await, "accepted, not yet done");
+
+        let out = pass(&s, &mut HashMap::new(), 0).await;
+        assert_eq!(out.finished, 1);
+        let main = s.manifest_of(&s.main).await;
+        let portal = main.reposts.iter().flatten().next().expect("the portal");
+        assert_eq!(portal.address(), theirs());
+        assert_eq!(portal.reposted_at, NOW);
+        assert_eq!(portal.cached_name.as_deref(), Some("Theirs"));
+        let record = s.repost_record().await.expect("the repost endorsement");
+        assert_eq!(record["version"], "their-hash");
+        assert_eq!(record["ref"]["didDht"], "did:dht:someone");
+        let signed: pin_engagement::Endorsement = serde_json::from_value(record).unwrap();
+        signed.verify().expect("a record a fold would count");
+        assert!(
+            s.publisher.state.lock().unwrap().uploads.is_empty(),
+            "a portal carries no bytes"
+        );
+        assert!(s.pending().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_repost_a_channel_already_carries_commits_nothing() {
+        let s = Scene::new().await;
+        s.repost("r1", &s.main).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        let commits = s.commits().len();
+        s.repost("r2", &s.main).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        assert_eq!(s.commits().len(), commits);
+    }
+
+    #[tokio::test]
+    async fn the_endorsement_stands_while_any_channel_carries_the_portal() {
+        let s = Scene::new().await;
+        s.repost("r1", &s.main).await;
+        s.repost("r2", &s.other).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        assert!(s.carries_theirs(&s.main).await && s.carries_theirs(&s.other).await);
+
+        s.unrepost("u1", &s.main).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        assert!(!s.carries_theirs(&s.main).await);
+        assert!(
+            s.repost_record().await.is_some(),
+            "another channel still carries it"
+        );
+
+        s.unrepost("u2", &s.other).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        assert!(!s.carries_theirs(&s.other).await);
+        assert!(s.repost_record().await.is_none(), "withdrawn with the last");
+    }
+
+    #[tokio::test]
+    async fn an_unrepost_withdraws_nothing_while_a_channel_will_not_open() {
+        let s = Scene::new().await;
+        s.repost("r1", &s.main).await;
+        s.repost("r2", &s.other).await;
+        pass(&s, &mut HashMap::new(), 0).await;
+        // `other` carries it, and its manifest will not read.
+        write_record(
+            &s.me.doc,
+            s.me.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &pin_crypto::channel_id(&s.other),
+            b"not a sealed manifest".to_vec(),
+        )
+        .await
+        .unwrap();
+
+        s.unrepost("u1", &s.main).await;
+        let out = pass(&s, &mut HashMap::new(), 0).await;
+        assert_eq!(out.failed, 1);
+        assert!(s.repost_record().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_last_press_replaces_one_still_pending() {
+        let s = Scene::new().await;
+        s.repost("r1", &s.main).await;
+        s.unrepost("u1", &s.main).await;
+        let pending = s.pending().await;
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["u1"],
+            "the repost is replaced"
+        );
+        // Another channel's is not.
+        s.repost("r2", &s.other).await;
+        assert_eq!(s.pending().await.len(), 2);
+
+        pass(&s, &mut HashMap::new(), 0).await;
+        assert!(!s.carries_theirs(&s.main).await);
+        assert!(s.carries_theirs(&s.other).await);
+    }
+
+    #[tokio::test]
+    async fn a_repost_is_refused_into_a_channel_not_this_identitys_and_cannot_be_cancelled() {
+        let s = Scene::new().await;
+        let stranger = pin_derive::hkdf32(&s.me.app_key, b"pin:testnet-stranger:v1");
+        let refused = s.repost("r1", &stranger).await;
+        assert_eq!(refused["error"]["kind"], "not-found", "{refused}");
+        assert!(s.pending().await.is_empty());
+
+        s.repost("r2", &s.main).await;
+        let cancel = s
+            .command(
+                "c1",
+                serde_json::json!({ "verb": "cancel", "commandID": "r2" }),
+            )
+            .await;
+        assert_eq!(cancel["error"]["kind"], "invalid", "{cancel}");
     }
 }
