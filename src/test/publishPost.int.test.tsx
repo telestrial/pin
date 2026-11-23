@@ -9,6 +9,7 @@
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/docs', async () =>
@@ -29,9 +30,10 @@ vi.mock('../lib/channelLocatorNative', async () =>
 vi.mock('../lib/people', () => ({ mentionCandidates: async () => [] }))
 
 import { Compose } from '../components/Compose'
+import { Home, type View } from '../components/Home'
 import { HomeFeed } from '../components/HomeFeed'
 import { PinSidebar } from '../components/pin/PinSidebar'
-import { appendItemToChannel, buildItemRef } from '../core/channels'
+import { appendItemToChannel, buildItemRef, editItem } from '../core/channels'
 import { commitChannelManifest } from '../lib/channelLocator'
 import { followOwnManifests } from '../lib/hooks/useOwnManifests'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
@@ -91,23 +93,28 @@ async function owningAChannel() {
 
 /** What the Curator's pending loop ends with: the channel's record holding the post at the
  *  moment the command was accepted. */
-async function curatorCommits(publishedAt: string) {
-  const bytes = new TextEncoder().encode(BODY)
-  const item = {
-    ...(await buildItemRef(await me.client.uploadItem(bytes), {
-      type: 'text',
-      title: '',
-      summary: BODY,
-      mimeType: 'text/markdown',
-      bytes,
-    })),
-    publishedAt,
-  }
+async function curatorCommits(publishedAt: string, body = BODY) {
+  const item = await postItem(publishedAt, body)
   const manifest = await appendItemToChannel(
     await loadChannelManifest(me, channel),
     item,
   )
   await commitChannelManifest(me.appKeyHex, channel.channelKey, manifest)
+  return item
+}
+
+async function postItem(publishedAt: string, body: string) {
+  const bytes = new TextEncoder().encode(body)
+  return {
+    ...(await buildItemRef(await me.client.uploadItem(bytes), {
+      type: 'text',
+      title: '',
+      summary: body,
+      mimeType: 'text/markdown',
+      bytes,
+    })),
+    publishedAt,
+  }
 }
 
 describe('integration: publishing a post', () => {
@@ -364,5 +371,47 @@ describe('integration: publishing a post', () => {
     expect(
       screen.getByRole('button', { name: 'Cancel saving a post' }),
     ).toBeInTheDocument()
+  })
+
+  it("a post's own page shows the edit once its channel's record holds it", async () => {
+    const publishedAt = '2026-11-01T00:00:00.000Z'
+    const original = await curatorCommits(publishedAt)
+    const view: View = {
+      kind: 'reading',
+      entry: {
+        item: original,
+        channel: {
+          authorHandle: '',
+          authorDidDht: me.didDht,
+          channelID: channel.channelID,
+          name: 'Mine',
+        },
+      },
+      returnTo: { kind: 'idle' },
+    }
+    function Page() {
+      const [v, setV] = useState<View>(view)
+      return <Home view={v} setView={setV} />
+    }
+    render(<Page />)
+    await waitFor(() =>
+      expect(screen.getAllByText(BODY).length).toBeGreaterThan(0),
+    )
+
+    // What the pending loop ends an edit with: the same moment, new words.
+    const edited = await editItem(
+      await loadChannelManifest(me, channel),
+      original.id,
+      await postItem(publishedAt, `${BODY}, fixed`),
+    )
+    await commitChannelManifest(
+      me.appKeyHex,
+      channel.channelKey,
+      edited.manifest,
+    )
+
+    await waitFor(() =>
+      expect(screen.getAllByText(`${BODY}, fixed`).length).toBeGreaterThan(0),
+    )
   })
 })

@@ -9,7 +9,7 @@ import { useDeletingPosts } from '../lib/hooks/usePending'
 import { opened } from '../lib/openedView'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
-import { useFeedStore } from '../stores/feed'
+import { manifestsOnScreen, useFeedStore } from '../stores/feed'
 import { useReadChannels } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
 import { ActivityView } from './ActivityView'
@@ -120,6 +120,20 @@ export function Home({
         ? view.channel
         : undefined
   useChannelVisit(pageChannel?.channelID, pageChannel?.authorDidDht)
+  // A post's page shows the post as its channel's record has it NOW, found by its moment,
+  // which an edit keeps — so an edit landing while the page is open shows on it. The copy
+  // the page was opened with stands in while no record of the channel is held.
+  const pageManifest = useFeedStore((s) =>
+    view.kind === 'reading'
+      ? manifestsOnScreen(s)[view.entry.channel.channelID]
+      : undefined,
+  )
+  const pageItem =
+    view.kind === 'reading'
+      ? (pageManifest?.items.find(
+          (i) => i.publishedAt === view.entry.item.publishedAt,
+        ) ?? view.entry.item)
+      : undefined
   // A post being deleted leaves every feed at once; its own page leaves with it, back to
   // where you came from — whichever device of yours accepted the delete.
   const deleting = useDeletingPosts()
@@ -559,7 +573,8 @@ Type DELETE to confirm.`,
   }
 
   if (view.kind === 'reading') {
-    const { item, channel } = view.entry
+    const { channel } = view.entry
+    const item = pageItem ?? view.entry.item
     const returnTo = view.returnTo
     const onBack = () => setView(returnTo)
     const sidebar = renderSidebar(channel.channelID)
@@ -620,7 +635,7 @@ Type DELETE to confirm.`,
       onEdit,
       // So the page's gestures match the row's — a post that can be circulated from the
       // feed can be circulated from its own page.
-      entry: view.entry,
+      entry: { ...view.entry, item },
       // Every reader shows the post's conversation, and a comment is written by a PERSON
       // rather than a channel — so every reader needs somewhere to send you when you tap
       // whoever wrote one. It was on the text reader alone while only its body carried
