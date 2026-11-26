@@ -595,20 +595,9 @@ describe('integration: what may be circulated', () => {
   // the "no author to resolve through" case would silently become the ordinary one.
   function host(
     visibility: 'public' | 'secret' | undefined,
-    authorDidDht: string | undefined,
+    author: string | undefined,
   ) {
-    return {
-      [POST.channelID]: {
-        version: 1,
-        name: 'Their channel',
-        description: '',
-        authorPubkey: 'ed25519:aa',
-        authorDidDht,
-        publishedAt: POST.publishedAt,
-        visibility,
-        items: [],
-      } as unknown as ChannelManifest,
-    }
+    return { visibility, author }
   }
 
   it('circulates a comment out of a public channel', async () => {
@@ -637,7 +626,7 @@ describe('integration: what may be circulated', () => {
   })
 
   it('refuses when the host channel is unknown or has no author to resolve through', async () => {
-    expect(commentRepostTargetFor(SAID, POST, {})).toBeNull()
+    expect(commentRepostTargetFor(SAID, POST, undefined)).toBeNull()
     expect(
       commentRepostTargetFor(SAID, POST, host('public', undefined)),
     ).toBeNull()

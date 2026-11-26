@@ -28,6 +28,8 @@ vi.mock('../lib/api', async () =>
 
 import {
   engagement_subject,
+  sighting_channel_rkey,
+  sighting_collection,
   tally_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { EngagementRow } from '../components/engagement/EngagementRow'
@@ -251,6 +253,43 @@ describe('integration: the repost gesture', () => {
 
     render(<EngagementRow input={INPUT} entry={theirPost()} />)
     expect(screen.queryByRole('button', { name: 'Repost' })).toBeNull()
+  })
+
+  it('offers it on a channel page this identity does not read', async () => {
+    // A channel only browsed has its manifest on screen, never in the read set — and it is
+    // as public as one this identity follows.
+    await withOwnChannel(app)
+    knowSourceIsPublic()
+    const browsed = useFeedStore.getState().manifests[SRC_CHANNEL]
+    useFeedStore.setState((s) => {
+      const { [SRC_CHANNEL]: _, ...manifests } = s.manifests
+      return { manifests }
+    })
+    useFeedStore.getState().show('channel-page', { [SRC_CHANNEL]: browsed })
+
+    render(<EngagementRow input={INPUT} entry={theirPost()} />)
+    expect(repostButton()).toBeInTheDocument()
+  })
+
+  it('offers it on a post page whose channel only a visit recorded', async () => {
+    // A post opened from a channel this identity does not read: the page holds no manifest,
+    // and the sighting the visit wrote is what says the channel is public.
+    await withOwnChannel(app)
+    docStore.set(
+      `${sighting_collection()}/${sighting_channel_rkey(SRC_CHANNEL)}`,
+      new TextEncoder().encode(
+        JSON.stringify({
+          channelKey: 'k',
+          name: 'Their channel',
+          author: SOURCE,
+          visibility: 'public',
+          people: [],
+        }),
+      ),
+    )
+
+    render(<EngagementRow input={INPUT} entry={theirPost()} />)
+    expect(await screen.findByRole('button', { name: 'Repost' })).toBeVisible()
   })
 
   it('keeps the gesture and says why, with no channel of its own', async () => {

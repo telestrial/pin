@@ -9,7 +9,8 @@ import {
   type PortalTarget,
   repostTargetFor,
 } from '../../lib/repost'
-import { useFeedStore } from '../../stores/feed'
+import { useKnownChannel } from '../../lib/sightings'
+import { manifestsOnScreen, useFeedStore } from '../../stores/feed'
 import type { PinInput } from '../../stores/pin'
 import { PinButton } from '../pin/PinButton'
 import { RepostButton } from './RepostButton'
@@ -153,7 +154,7 @@ export function EngagementRow({
   // sense. Absent on a library item, which has no channel to be circulated out of.
   entry?: FeedEntry
 }) {
-  const manifests = useFeedStore((s) => s.manifests)
+  const known = useKnownChannel(input.channel.channelID)
   return (
     <Row
       item={{
@@ -162,12 +163,9 @@ export function EngagementRow({
         contentHash: input.item.contentHash,
       }}
       pin={input}
-      repostTarget={entry ? repostTargetFor(entry, manifests) : null}
+      repostTarget={entry ? repostTargetFor(entry, known) : null}
       sourceName={entry?.channel.name}
-      author={
-        entry?.channel.authorDidDht ??
-        manifests[input.channel.channelID]?.authorDidDht
-      }
+      author={entry?.channel.authorDidDht ?? known?.author}
     />
   )
 }
@@ -197,7 +195,10 @@ export function CommentEngagementRow({
   }
   post: { channelID: string; publishedAt: string }
 }) {
-  const manifests = useFeedStore((s) => s.manifests)
+  const host = useKnownChannel(post.channelID)
+  const hostName = useFeedStore(
+    (s) => manifestsOnScreen(s)[post.channelID]?.name,
+  )
   return (
     <Row
       item={{
@@ -207,8 +208,8 @@ export function CommentEngagementRow({
         comment: { actor: comment.actor, createdAt: comment.createdAt },
       }}
       pin={pinInputForComment(comment, post)}
-      repostTarget={commentRepostTargetFor(comment, post, manifests)}
-      sourceName={manifests[post.channelID]?.name}
+      repostTarget={commentRepostTargetFor(comment, post, host)}
+      sourceName={hostName}
       author={comment.actor}
     />
   )

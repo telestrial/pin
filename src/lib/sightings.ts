@@ -7,7 +7,9 @@
 // post from a channel you do not read works the same way as on one you do.
 //
 // The manifest wins where both exist: it is kept current, where a sighting is as old as the
-// last visit.
+// last visit. A manifest on screen counts too — a channel or profile page showing a channel it
+// does not read holds the manifest it just read (`manifestsOnScreen`), which is fresher than
+// the sighting that same read wrote.
 
 import { useEffect, useState } from 'react'
 import {
@@ -17,7 +19,7 @@ import {
 import type { ChannelVisibility } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { useAuthStore } from '../stores/auth'
-import { useFeedStore } from '../stores/feed'
+import { manifestsOnScreen, useFeedStore } from '../stores/feed'
 import { getRecord, openDocs, subscribeDocChanges } from './docs'
 import type { GoneWhy } from './visit'
 
@@ -86,12 +88,12 @@ function fromSighting(sighting: ChannelSighting): KnownChannel {
   }
 }
 
-/** What this identity knows of a channel right now: its manifest when it reads it, else its
- *  sighting, else nothing. */
+/** What this identity knows of a channel right now: its manifest when it reads it or has it
+ *  on screen, else its sighting, else nothing. */
 export async function knownChannel(
   channelID: string,
 ): Promise<KnownChannel | undefined> {
-  const manifest = useFeedStore.getState().manifests[channelID]
+  const manifest = manifestsOnScreen(useFeedStore.getState())[channelID]
   if (manifest) {
     return {
       visibility: manifest.visibility,
@@ -112,7 +114,7 @@ export function useKnownChannel(
   channelID: string | undefined,
 ): KnownChannel | undefined {
   const manifest = useFeedStore((s) =>
-    channelID ? s.manifests[channelID] : undefined,
+    channelID ? manifestsOnScreen(s)[channelID] : undefined,
   )
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
   const [sighting, setSighting] = useState<ChannelSighting | null>(null)

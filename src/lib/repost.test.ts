@@ -7,6 +7,7 @@ import {
   repostTargetFor,
   targetOf,
 } from './repost'
+import type { KnownChannel } from './sightings'
 
 const SOURCE = 'did:dht:sourceauthor'
 const POST_AT = '2026-05-01T09:00:00.000Z'
@@ -37,25 +38,13 @@ function entry(overrides: Partial<FeedEntry> = {}): FeedEntry {
   }
 }
 
-function manifest(
-  visibility: ChannelManifest['visibility'],
-): Record<string, ChannelManifest> {
-  return {
-    srcchannel000001: {
-      version: 1,
-      name: 'Their channel',
-      description: '',
-      authorPubkey: 'pubkey',
-      publishedAt: POST_AT,
-      visibility,
-      items: [],
-    },
-  }
+function known(visibility: ChannelManifest['visibility']): KnownChannel {
+  return { visibility, author: SOURCE }
 }
 
 describe('repostTargetFor', () => {
   it('names the address of a post in a public channel', () => {
-    expect(repostTargetFor(entry(), manifest('public'))).toEqual({
+    expect(repostTargetFor(entry(), known('public'))).toEqual({
       didDht: SOURCE,
       channelID: 'srcchannel000001',
       publishedAt: POST_AT,
@@ -67,12 +56,12 @@ describe('repostTargetFor', () => {
     // subscribers, which is the one property that tier has — and the portal could not
     // resolve anyway, since its key comes from a directory an unlisted channel is
     // deliberately absent from.
-    expect(repostTargetFor(entry(), manifest('secret'))).toBeNull()
+    expect(repostTargetFor(entry(), known('secret'))).toBeNull()
   })
 
   it('refuses a channel whose visibility is unknown', () => {
     // Being unable to tell is not a reason to treat it as public.
-    expect(repostTargetFor(entry(), {})).toBeNull()
+    expect(repostTargetFor(entry(), undefined)).toBeNull()
   })
 
   it('refuses a post whose author has no did:dht', () => {
@@ -84,12 +73,12 @@ describe('repostTargetFor', () => {
         name: 'Their channel',
       },
     })
-    expect(repostTargetFor(legacy, manifest('public'))).toBeNull()
+    expect(repostTargetFor(legacy, known('public'))).toBeNull()
   })
 
   it('allows a post already reaching the feed through a portal', () => {
     // It was read out of an author's directory, and only public channels are
-    // advertised there — so it is public by construction, with no manifest needed.
+    // advertised there — so it is public by construction, with nothing known of its channel needed.
     const circulated = entry({
       repost: {
         channel: {
@@ -101,7 +90,7 @@ describe('repostTargetFor', () => {
         at: '2026-06-01T00:00:00.000Z',
       },
     })
-    expect(repostTargetFor(circulated, {})).not.toBeNull()
+    expect(repostTargetFor(circulated, undefined)).not.toBeNull()
   })
 
   it('points a reposted repost at the original', () => {
@@ -118,7 +107,7 @@ describe('repostTargetFor', () => {
         at: '2026-06-01T00:00:00.000Z',
       },
     })
-    expect(repostTargetFor(circulated, {})).toEqual({
+    expect(repostTargetFor(circulated, undefined)).toEqual({
       didDht: SOURCE,
       channelID: 'srcchannel000001',
       publishedAt: POST_AT,

@@ -60,6 +60,7 @@ import type {
 import type { PublishedComment } from './channelConversations'
 import { resolveChannelViaLocator } from './channelLocator'
 import type { DirectoryChannel } from './directories'
+import type { KnownChannel } from './sightings'
 import { lookUpPerson } from './visit'
 
 /** What a portal names. Just the address — the parts of a `RepostRef` that identify the
@@ -381,16 +382,17 @@ export function channelOfSource(source: PortalSource): FeedChannel {
  *  post it is, never who passed it along, so the address never accumulates a chain.
  *
  *  Unknown reads as no. Being unable to tell whether a channel is unlisted is not a
- *  reason to treat it as public. */
+ *  reason to treat it as public. What is known comes from `useKnownChannel` — the
+ *  manifest when one is held or on screen, else what a visit recorded — so a channel only
+ *  browsed answers the same as one this identity reads. */
 export function repostTargetFor(
   entry: FeedEntry,
-  manifests: Readonly<Record<string, ChannelManifest | undefined>>,
+  known: KnownChannel | undefined,
 ): PortalTarget | null {
   const { authorDidDht, channelID } = entry.channel
   if (!authorDidDht) return null
 
   const advertised = entry.repost !== undefined
-  const known = manifests[channelID]
   if (!advertised && known?.visibility !== 'public') return null
 
   return {
@@ -413,14 +415,13 @@ export function repostTargetFor(
 export function commentRepostTargetFor(
   comment: Pick<PublishedComment, 'actor' | 'createdAt'>,
   post: { channelID: string; publishedAt: string },
-  manifests: Readonly<Record<string, ChannelManifest | undefined>>,
+  host: KnownChannel | undefined,
 ): PortalTarget | null {
-  const host = manifests[post.channelID]
-  if (!host?.authorDidDht) return null
+  if (!host?.author) return null
   if (host.visibility !== 'public') return null
 
   return {
-    didDht: host.authorDidDht,
+    didDht: host.author,
     channelID: post.channelID,
     publishedAt: post.publishedAt,
     comment: { actor: comment.actor, createdAt: comment.createdAt },
