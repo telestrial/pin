@@ -63,6 +63,10 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Take one file out of one of this identity's posts, named by the URL the post names it
+   *  with. The post keeps its words, its other files and its place. Accepted at once and
+   *  finished by the pending loop; cannot be cancelled. */
+  | { verb: 'remove-file'; channelID: string; publishedAt: string; url: string }
   /** Off every screen and out of the directory once accepted — its settings entries go
    *  with the command — then marked deleted and freed by the pending loop. Cannot be
    *  cancelled. */
@@ -161,6 +165,7 @@ export type Settings = {
  *  it was accepted, and why its last attempt failed while it is failing. */
 export type PendingCommand = (
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  | { verb: 'remove-file'; channelID: string; publishedAt: string; url: string }
   | { verb: 'delete-channel'; channelID: string }
   | {
       verb: 'publish-post'

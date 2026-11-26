@@ -1,24 +1,21 @@
 import { useState } from 'react'
 import type { AttachmentRef } from '../../core/types'
-import { removeAttachment } from '../../lib/channelWrites'
+import { call } from '../../lib/api'
 import { itemRefFromAttachment } from '../../lib/filePin'
 import { formatBytes } from '../../lib/format'
 import { LIBRARY_CHANNEL } from '../../lib/pinUpload'
-import { objectIDsInManifests } from '../../lib/scopeRefs'
-import { useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
-import { useFeedStore } from '../../stores/feed'
-import { objectIDsReferencedBy, usePinStore } from '../../stores/pin'
+import { usePendingStore } from '../../stores/pending'
+import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
 // Per-file pin affordance on a post attachment tile. Forks on ownership, the
 // same way the post-level PinButton does:
 //
-//   You own the post      → filled green (you host these bytes). Click retracts
-//                            just this file: rewrite the manifest entry without
-//                            it + delete its bytes (reference-safe, eager). The
-//                            file-level analog of retracting the whole post.
+//   You own the post      → filled green (you host these bytes). Click removes
+//                            just this file, as a `remove-file` command to the
+//                            Curator. The file-level analog of deleting the post.
 //   You don't own the post → mirror this one file into your Library as a
 //                            standalone item (a custody relationship separate
 //                            from a whole-post pin). Click again to release.
@@ -29,12 +26,10 @@ import { PinIcon } from './PinIcon'
 export function FilePinButton({
   attachment,
   channelID,
-  itemID,
   publishedAt,
 }: {
   attachment: AttachmentRef
   channelID: string
-  itemID: string
   // The post's publish time. Not for display — it is half of the post's identity, and a
   // library pin needs it to say which post's attachment it is keeping alive.
   publishedAt: string
@@ -54,36 +49,34 @@ export function FilePinButton({
   const busy = isPinning || removing
 
   const retractFile = async () => {
-    if (!client || !ownedChannel) return
+    if (!ownedChannel) return
     const ok = window.confirm(
       'Remove this file from the post? People who pinned it keep their copies.',
     )
     if (!ok) return
     setRemoving(true)
     try {
-      // Reference-safe eager cleanup: protect bytes still referenced by your
-      // other channels' manifests or any pin (both read from memory here).
-      const protectedIDs = new Set([
-        ...objectIDsInManifests(
-          useFeedStore.getState().manifests,
-          ownedChannel.channelID,
-        ),
-        ...objectIDsReferencedBy(usePinStore.getState().pinned),
-      ])
-      // Commits the updated manifest to the locator + reflects it in the feed.
-      const { orphanedObjectIDs } = await removeAttachment(
-        ownedChannel,
-        itemID,
-        attachment.url,
-        protectedIDs,
-      )
-      // Reclaim the file's bytes via the journal.
-      useActionStore.getState().enqueueDeleteObjects({
-        objectIDs: orphanedObjectIDs,
-        label: `Reclaiming ${attachment.filename || 'file'}`,
-      })
-      usePinStore.getState().refreshAccount(client)
-      addToast('File removed from the post')
+      // The Curator accepts it at once and finishes it in the background: the file out of
+      // the post, your endorsements on it withdrawn, its bytes freed when nothing else of
+      // yours holds them (`pin_curator::pending`).
+      const id = crypto.randomUUID()
+      const command = {
+        verb: 'remove-file',
+        channelID: ownedChannel.channelID,
+        publishedAt,
+        url: attachment.url,
+      } as const
+      const answer = await call(command, id)
+      if (answer.error) throw new Error(answer.error.message)
+      // Gone from your screens on the press, ahead of the read that will say the same.
+      const pending = usePendingStore.getState()
+      if (!pending.commands.some((c) => c.id === id)) {
+        pending.apply([
+          ...pending.commands,
+          { ...command, id, at: new Date().toISOString() },
+        ])
+      }
+      addToast('Removing the file from the post')
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Remove failed')
     } finally {

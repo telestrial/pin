@@ -34,11 +34,13 @@ function PendingRow({
         ? 'Saving a post'
         : c.verb === 'delete-channel'
           ? 'Deleting a channel'
-          : c.verb === 'repost'
-            ? 'Reposting'
-            : c.verb === 'unrepost'
-              ? 'Removing a repost'
-              : 'Deleting a post'
+          : c.verb === 'remove-file'
+            ? 'Removing a file'
+            : c.verb === 'repost'
+              ? 'Reposting'
+              : c.verb === 'unrepost'
+                ? 'Removing a repost'
+                : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
@@ -53,7 +55,9 @@ function PendingRow({
             : progress
               ? `Uploading ${percentOf(progress)}%`
               : 'Uploading…'
-          : c.verb === 'repost' || c.verb === 'unrepost'
+          : c.verb === 'repost' ||
+              c.verb === 'unrepost' ||
+              c.verb === 'remove-file'
             ? 'Updating its channel…'
             : 'Taking it down everywhere…'
   const failing =

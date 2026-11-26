@@ -5,7 +5,6 @@ import {
   manifest_delete_item,
   manifest_edit_channel,
   manifest_edit_item,
-  manifest_remove_attachment,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import {
   channelKeyFromBase64,
@@ -239,32 +238,6 @@ export async function deletePublishedItem(
     manifest_delete_item(
       JSON.stringify(current),
       itemID,
-      idList(protectedObjectIDs),
-      stamp(),
-    ),
-  )
-}
-
-// Retract a single attachment from a published item — the file-level analog of
-// deletePublishedItem. The body and the other attachments are untouched and the item
-// keeps its place in the channel's chronology; editedAt records the drift. Subscribers
-// who pinned the post or the file keep their copies.
-export async function removeAttachmentFromItem(
-  current: ChannelManifest,
-  itemID: string,
-  attachmentURL: string,
-  protectedObjectIDs: ReadonlySet<string> = new Set(),
-): Promise<{
-  manifest: ChannelManifest
-  item: ItemRef
-  orphanedObjectIDs: string[]
-}> {
-  await ensureWasm()
-  return JSON.parse(
-    manifest_remove_attachment(
-      JSON.stringify(current),
-      itemID,
-      attachmentURL,
       idList(protectedObjectIDs),
       stamp(),
     ),

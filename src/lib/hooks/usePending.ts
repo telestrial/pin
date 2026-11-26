@@ -100,6 +100,39 @@ export function useDeletingPosts(): ReadonlySet<string> {
   )
 }
 
+/** The files this identity is taking out of its posts, keyed by `removingKey`. A post shows
+ *  without them from the press, as a deleted post leaves the feed. */
+export function useRemovingFiles(): ReadonlySet<string> {
+  const commands = usePendingStore((s) => s.commands)
+  return useMemo(
+    () =>
+      new Set(
+        commands.flatMap((c) =>
+          c.verb === 'remove-file'
+            ? [removingKey(c.channelID, c.publishedAt, c.url)]
+            : [],
+        ),
+      ),
+    [commands],
+  )
+}
+
+/** A post's attachments less those being taken out of it. */
+export function useShownAttachments<T extends { url: string }>(
+  channelID: string,
+  publishedAt: string,
+  attachments: readonly T[] | undefined,
+): T[] {
+  const removing = useRemovingFiles()
+  return (attachments ?? []).filter(
+    (a) => !removing.has(removingKey(channelID, publishedAt, a.url)),
+  )
+}
+
+function removingKey(channelID: string, publishedAt: string, url: string) {
+  return `${postKey(channelID, publishedAt)}|${url}`
+}
+
 /** Rows for the posts this identity is publishing, one per channel each goes to: on screen
  *  from the press, until the channel holds the post (`withPublishing` drops them then). */
 export function usePublishing(): FeedEntry[] {

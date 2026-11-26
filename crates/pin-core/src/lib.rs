@@ -2538,26 +2538,6 @@ pub fn manifest_delete_item(
     ))
 }
 
-/// Retract a single attachment, leaving the post and its other files in place.
-#[wasm_bindgen]
-pub fn manifest_remove_attachment(
-    manifest_json: &str,
-    item_id: &str,
-    attachment_url: &str,
-    protected_object_ids: Vec<String>,
-    now: &str,
-) -> Result<String, JsValue> {
-    let rewritten = pin_manifest::remove_attachment(
-        &manifest_in(manifest_json)?,
-        item_id,
-        attachment_url,
-        &protected_object_ids.into_iter().collect(),
-        now,
-    )
-    .map_err(je)?;
-    out(&rewritten)
-}
-
 /// Replace an item's content, keeping its place in the channel's chronology.
 #[wasm_bindgen]
 pub fn manifest_edit_item(

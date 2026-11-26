@@ -148,6 +148,18 @@ pub enum Command {
         published_at: String,
     },
 
+    /// Take one file out of one of this identity's posts, named by the share URL the post
+    /// names it with: out of the post, this identity's endorsements on it withdrawn, and its
+    /// bytes freed when nothing else references them. The post keeps its words, its other
+    /// files and its place. ACCEPTED here and finished by the pending loop.
+    RemoveFile {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+        url: String,
+    },
+
     /// Publish a post — words, files, or both — to some of this identity's channels.
     /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
     /// the files go up from the device that staged them, then each channel is committed to.
@@ -806,6 +818,42 @@ pub fn plan(
             ))
         }
 
+        Command::RemoveFile {
+            channel_id,
+            published_at,
+            url,
+        } => {
+            if !held
+                .own_channels
+                .iter()
+                .any(|c| &c.channel_id == channel_id)
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{channel_id} is not a channel this identity owns"),
+                ));
+            }
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::RemoveFile {
+                    channel_id: channel_id.clone(),
+                    published_at: published_at.clone(),
+                    url: url.clone(),
+                    removed: None,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
+            };
+            Ok(changed(
+                vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                vec![Ask::Pending],
+            ))
+        }
+
         Command::PublishPost {
             channel_ids,
             body,
@@ -929,7 +977,9 @@ pub fn plan(
             Some(held) if held.cancelled => Ok(unchanged()),
             Some(crate::pending::Pending {
                 work:
-                    crate::pending::Work::DeletePost { .. } | crate::pending::Work::DeleteChannel { .. },
+                    crate::pending::Work::DeletePost { .. }
+                    | crate::pending::Work::DeleteChannel { .. }
+                    | crate::pending::Work::RemoveFile { .. },
                 ..
             }) => Err(invalid("a delete cannot be cancelled")),
             Some(crate::pending::Pending {

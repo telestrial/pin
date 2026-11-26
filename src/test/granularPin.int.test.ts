@@ -22,7 +22,6 @@ import {
   createChannel,
   deletePublishedItem,
   newChannelKey,
-  removeAttachmentFromItem,
 } from '../core/channels'
 import type { AttachmentRef, ChannelManifest, ItemRef } from '../core/types'
 import { runDeleteObjects } from '../lib/actions/deleteObjects'
@@ -169,48 +168,5 @@ describe('integration: author-side granular pinning', () => {
 
     // Body orphaned; the protected attachment is left out of the list.
     expect(orphanedObjectIDs).toEqual([bodyObjectID])
-  })
-
-  it('removeAttachmentFromItem returns the removed file as the orphan list', async () => {
-    const { alice, channel } = await setup()
-    const { item, manifest, attachmentObjectIDs } =
-      await publishPostWithAttachments(alice, channel.manifest, 'hi', [
-        { mime: 'image/png', size: 200 },
-        { mime: 'image/png', size: 250 },
-      ])
-    const fileA = attachmentObjectIDs[0]
-    const fileAURL = item.attachments?.[0].url as string
-
-    const { item: edited, orphanedObjectIDs } = await removeAttachmentFromItem(
-      manifest,
-      item.id,
-      fileAURL,
-    )
-
-    // Manifest entry keeps body + the other attachment; fileA is the orphan.
-    expect(edited.attachments).toHaveLength(1)
-    expect(edited.editedAt).toBeDefined()
-    expect(orphanedObjectIDs).toEqual([fileA])
-  })
-
-  it('removeAttachmentFromItem omits a protected sibling from the orphan list', async () => {
-    const { alice, channel } = await setup()
-    const { item, manifest, attachmentObjectIDs } =
-      await publishPostWithAttachments(alice, channel.manifest, 'hi', [
-        { mime: 'image/png', size: 200 },
-      ])
-    const fileA = attachmentObjectIDs[0]
-    const fileAURL = item.attachments?.[0].url as string
-
-    const { item: edited, orphanedObjectIDs } = await removeAttachmentFromItem(
-      manifest,
-      item.id,
-      fileAURL,
-      new Set([fileA]),
-    )
-
-    // Dropped from the post, but the protected bytes are left out of the list.
-    expect(edited.attachments).toHaveLength(0)
-    expect(orphanedObjectIDs).toEqual([])
   })
 })

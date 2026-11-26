@@ -14,7 +14,6 @@ import {
   createChannel,
   type EditChannelPatch,
   editChannel,
-  removeAttachmentFromItem,
 } from '../core/channels'
 import type { SiaClient } from '../core/siaClient'
 import type { ChannelManifest, ItemRef } from '../core/types'
@@ -144,26 +143,4 @@ export async function publishItemToChannel(
   reflectInFeed(channel.channelID, manifest)
   await endorseOwn(channel.channelID, manifest, itemRef)
   return manifest
-}
-
-export async function removeAttachment(
-  channel: Channel,
-  itemID: string,
-  attachmentURL: string,
-  protectedObjectIDs?: ReadonlySet<string>,
-): Promise<{
-  manifest: ChannelManifest
-  item: ItemRef
-  orphanedObjectIDs: string[]
-}> {
-  const current = await loadCurrentManifest(channel)
-  const result = await removeAttachmentFromItem(
-    current,
-    itemID,
-    attachmentURL,
-    protectedObjectIDs,
-  )
-  await commitChannelManifest(appKey(), channel.channelKey, result.manifest)
-  reflectInFeed(channel.channelID, result.manifest)
-  return result
 }

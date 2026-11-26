@@ -5,6 +5,7 @@ import { type EntryVerdict, entryVerdict } from '../core/moderation'
 import type { ItemRef } from '../core/types'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { useModeration } from '../lib/hooks/useModeration'
+import { useShownAttachments } from '../lib/hooks/usePending'
 import { AttachmentGrid } from './AttachmentMedia'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
 import { EngagementRow } from './engagement/EngagementRow'
@@ -26,7 +27,11 @@ function PostBody({
   channelID: string
   onHandleClick: (handle: string) => void
 }) {
-  const hasAttachments = !!item.attachments && item.attachments.length > 0
+  const attachments = useShownAttachments(
+    channelID,
+    item.publishedAt,
+    item.attachments,
+  )
 
   return (
     <>
@@ -35,14 +40,13 @@ function PostBody({
         facets={item.facets}
         onHandleClick={onHandleClick}
       />
-      {hasAttachments && item.attachments && (
+      {attachments.length > 0 && (
         <AttachmentGrid
-          attachments={item.attachments}
+          attachments={attachments}
           pin={(a) => (
             <FilePinButton
               attachment={a}
               channelID={channelID}
-              itemID={item.id}
               publishedAt={item.publishedAt}
             />
           )}

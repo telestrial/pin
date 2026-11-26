@@ -3,6 +3,7 @@ import type { FeedEntry } from '../../core/feed'
 import type { ItemRef } from '../../core/types'
 import type { ThreadEntry } from '../../lib/channelConversations'
 import { useItemBytes } from '../../lib/hooks/useItemBytes'
+import { useShownAttachments } from '../../lib/hooks/usePending'
 import { usePinState } from '../../lib/hooks/usePinState'
 import { formatAbsolute, formatRelative } from '../../lib/time'
 import { useAuthStore } from '../../stores/auth'
@@ -74,6 +75,11 @@ export function ReadText({
   const [viewYours, setViewYours] = useState(false)
   const showYours = isRetracted || (viewYours && !!driftedPin)
   const displayItem = showYours && pinForThis ? pinForThis.item : item
+  const attachments = useShownAttachments(
+    channelID,
+    item.publishedAt,
+    displayItem.attachments,
+  )
 
   const { bytes, error } = useItemBytes(
     displayItem.itemURL,
@@ -181,14 +187,13 @@ export function ReadText({
               />
             )}
 
-            {displayItem.attachments && displayItem.attachments.length > 0 && (
+            {attachments.length > 0 && (
               <AttachmentGrid
-                attachments={displayItem.attachments}
+                attachments={attachments}
                 pin={(a) => (
                   <FilePinButton
                     attachment={a}
                     channelID={channelID}
-                    itemID={item.id}
                     publishedAt={item.publishedAt}
                   />
                 )}

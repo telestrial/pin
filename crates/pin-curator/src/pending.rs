@@ -72,6 +72,19 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Removed>,
     },
+    /// Take one file out of one of this identity's posts. The post keeps its words, its other
+    /// files and its place; nothing is uploaded.
+    RemoveFile {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(rename = "publishedAt")]
+        published_at: String,
+        /// The file, by the share URL the post names it with.
+        url: String,
+        /// What taking the file out frees, recorded before the commit that takes it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Removed>,
+    },
     /// Publish a post to some of this identity's channels.
     PublishPost {
         #[serde(rename = "channelIDs")]
@@ -481,6 +494,7 @@ pub async fn finish<P: Publisher>(
     } else {
         match &pending.work {
             Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
+            Work::RemoveFile { .. } => remove_file(ctx, id, pending, now).await?,
             Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
             Work::EditPost { .. } => edit_post(ctx, id, pending, now).await?,
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
@@ -698,6 +712,125 @@ async fn delete_post<P: Publisher>(
                     attachments: removed.attachments,
                 }),
             };
+            write_pending(ctx, id, &pending).await?;
+            return Err(format!("{} object(s) not deleted yet", failed.len()));
+        }
+    }
+    Ok(())
+}
+
+/// The steps of taking one file out of a post, in order. Each can run again after a crash:
+///
+/// 1. RECORD what the file frees — its object, unless something else of this identity's
+///    references it — and its content hash, while the manifest still names it. A file
+///    already gone, or a post or channel gone, records nothing.
+/// 2. COMMIT its channel's manifest with the post minus the file. The post keeps its words,
+///    its other files and its place; `editedAt` says it changed.
+/// 3. WITHDRAW this identity's endorsements on the file.
+/// 4. DELETE what step 1 recorded, less anything referenced now. What fails stays recorded.
+async fn remove_file<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::RemoveFile {
+        channel_id,
+        published_at,
+        url,
+        removed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let k = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+        .map(|o| {
+            pin_crypto::channel_key_from_base64(&o.record.channel_key)
+                .ok_or_else(|| format!("{channel_id}: not a channel key"))
+        })
+        .transpose()?;
+    let manifest = match &k {
+        Some(k) => Some(
+            own_manifest(ctx, &channel_id, k)
+                .await
+                .ok_or_else(|| format!("{channel_id}: manifest will not open"))?,
+        ),
+        None => None,
+    };
+    // The post, while it still names the file.
+    let post = manifest.as_ref().and_then(|m| {
+        m.items
+            .iter()
+            .find(|i| i.published_at == published_at)
+            .filter(|i| i.attachments.iter().flatten().any(|a| a.url == url))
+            .cloned()
+    });
+
+    // 1. Record.
+    let removed = match removed {
+        Some(r) => r,
+        None => {
+            let r = match (&manifest, &post) {
+                (Some(m), Some(post)) => {
+                    let protected = referenced(ctx, &settings, Some(&channel_id)).await?;
+                    let out = pin_manifest::remove_attachment(m, &post.id, &url, &protected, now)?;
+                    Removed {
+                        object_ids: out.orphaned_object_ids,
+                        attachments: post
+                            .attachments
+                            .iter()
+                            .flatten()
+                            .filter(|a| a.url == url)
+                            .filter_map(|a| a.content_hash.clone())
+                            .collect(),
+                    }
+                }
+                _ => Removed::default(),
+            };
+            if let Work::RemoveFile { removed: slot, .. } = &mut pending.work {
+                *slot = Some(r.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            r
+        }
+    };
+
+    // 2. Commit.
+    if let (Some(k), Some(m), Some(post)) = (&k, &manifest, &post) {
+        let next = pin_manifest::remove_attachment(m, &post.id, &url, &HashSet::new(), now)?;
+        let json =
+            serde_json::to_string(&next.manifest).map_err(|e| format!("encode manifest: {e}"))?;
+        ctx.publisher.commit(k, &json).await?;
+    }
+
+    // 3. Withdraw.
+    let subjects: Vec<String> = removed
+        .attachments
+        .iter()
+        .map(|hash| pin_crypto::attachment_subject(&channel_id, &published_at, hash))
+        .collect();
+    if withdraw_subjects(ctx, &subjects).await? {
+        ctx.asks.deliver();
+        ctx.asks.publish_directory();
+        ctx.asks.engage();
+    }
+
+    // 4. Delete.
+    if !removed.object_ids.is_empty() {
+        let failed = free(ctx, &settings, &removed.object_ids).await?;
+        if !failed.is_empty() {
+            if let Work::RemoveFile { removed: slot, .. } = &mut pending.work {
+                *slot = Some(Removed {
+                    object_ids: failed.clone(),
+                    attachments: removed.attachments,
+                });
+            }
             write_pending(ctx, id, &pending).await?;
             return Err(format!("{} object(s) not deleted yet", failed.len()));
         }
@@ -3224,6 +3357,104 @@ mod tests {
         assert_eq!(s.progress.json(), "{}");
     }
 
+    mod remove_file {
+        use super::*;
+
+        fn remove(main: &str) -> Work {
+            Work::RemoveFile {
+                channel_id: main.into(),
+                published_at: POST_AT.into(),
+                url: "sia://photo".into(),
+                removed: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_file_comes_out_of_its_post_and_its_bytes_are_freed() {
+            let s = Scene::new().await;
+            let post = pin_crypto::engagement_subject(&s.main_id(), POST_AT);
+            let file = pin_crypto::attachment_subject(&s.main_id(), POST_AT, "hash-photo");
+            s.endorse(pin_engagement::KIND_PIN, &post).await;
+            s.endorse(pin_engagement::KIND_PIN, &file).await;
+            s.endorse(pin_engagement::KIND_LIKE, &file).await;
+            s.accept_work("f1", remove(&s.main_id())).await;
+
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let main = s.manifest_of(&s.main).await;
+            let edited = main
+                .items
+                .iter()
+                .find(|i| i.published_at == POST_AT)
+                .expect("the post stays");
+            assert_eq!(edited.id, "body", "its words are the same object");
+            assert!(edited.attachments.iter().flatten().next().is_none());
+            assert_eq!(edited.edited_at.as_deref(), Some(NOW));
+            assert_eq!(main.items.len(), 2, "the other post stays");
+            assert!(!s.endorsed(pin_engagement::KIND_PIN, &file).await);
+            assert!(!s.endorsed(pin_engagement::KIND_LIKE, &file).await);
+            assert!(
+                s.endorsed(pin_engagement::KIND_PIN, &post).await,
+                "the post's own pin stays"
+            );
+            assert_eq!(s.deleted(), ["photo"]);
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_file_something_else_holds_is_not_deleted() {
+            let s = Scene::new().await;
+            s.pin("photo").await;
+            s.accept_work("f1", remove(&s.main_id())).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.deleted().is_empty(), "{:?}", s.deleted());
+        }
+
+        #[tokio::test]
+        async fn a_failed_commit_keeps_what_it_recorded_and_the_retry_frees_it() {
+            let s = Scene::new().await;
+            s.publisher.state.lock().unwrap().failing_commits = 1;
+            s.accept_work("f1", remove(&s.main_id())).await;
+            let mut schedule = HashMap::new();
+
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            let (_, held) = s.pending().await.remove(0);
+            let Work::RemoveFile { removed, .. } = &held.work else {
+                panic!("not a remove-file")
+            };
+            assert_eq!(
+                removed.clone().expect("recorded before the commit"),
+                Removed {
+                    object_ids: vec!["photo".into()],
+                    attachments: vec!["hash-photo".into()],
+                }
+            );
+            assert!(s.deleted().is_empty(), "nothing freed before the commit");
+
+            assert_eq!(
+                pass(&s, &mut schedule, RETRY_FIRST.as_secs() as i64)
+                    .await
+                    .finished,
+                1
+            );
+            assert_eq!(s.deleted(), ["photo"]);
+        }
+
+        #[tokio::test]
+        async fn a_file_already_gone_commits_nothing_and_frees_nothing() {
+            let s = Scene::new().await;
+            s.accept_work("f1", remove(&s.main_id())).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            s.publisher.state.lock().unwrap().deleted.clear();
+            let commits = s.publisher.state.lock().unwrap().commits.len();
+
+            s.accept_work("f2", remove(&s.main_id())).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.publisher.state.lock().unwrap().commits.len(), commits);
+            assert!(s.deleted().is_empty());
+        }
+    }
+
     mod delete_channel {
         use super::*;
 
@@ -3985,5 +4216,33 @@ mod tests {
             )
             .await;
         assert_eq!(cancel["error"]["kind"], "invalid", "{cancel}");
+    }
+
+    #[tokio::test]
+    async fn a_file_removal_is_refused_from_a_channel_not_this_identitys_and_cannot_be_cancelled() {
+        let s = Scene::new().await;
+        let remove = |k: &[u8; 32]| {
+            serde_json::json!({
+                "verb": "remove-file",
+                "channelID": pin_crypto::channel_id(k),
+                "publishedAt": POST_AT,
+                "url": "sia://photo",
+            })
+        };
+        let stranger = pin_derive::hkdf32(&s.me.app_key, b"pin:testnet-stranger:v1");
+        let refused = s.command("f1", remove(&stranger)).await;
+        assert_eq!(refused["error"]["kind"], "not-found", "{refused}");
+        assert!(s.pending().await.is_empty());
+
+        let accepted = s.command("f2", remove(&s.main)).await;
+        assert!(accepted.get("error").is_none(), "{accepted}");
+        let cancel = s
+            .command(
+                "c1",
+                serde_json::json!({ "verb": "cancel", "commandID": "f2" }),
+            )
+            .await;
+        assert_eq!(cancel["error"]["kind"], "invalid", "{cancel}");
+        assert_eq!(s.pending().await.len(), 1);
     }
 }
