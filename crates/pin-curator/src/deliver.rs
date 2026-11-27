@@ -277,7 +277,8 @@ fn needs_delivery(held: Option<&DeliverMark>, sig: &str) -> bool {
 /// it has been checked against the subject hash by then, so it cannot name someone else's
 /// channel. Then a person-follow, whose subject is the person. Otherwise the subject is looked up among the channels this identity holds keys
 /// for, which is how an unlisted channel's author is found: their record carries no
-/// coordinates by design, but we can recompute the subject ourselves.
+/// coordinates by design, but we can recompute the subject ourselves. Last, for a comment,
+/// the author of the post it names.
 fn target_for(record: &Endorsement, subjects: &HashMap<String, String>) -> Option<String> {
     if let Some(r) = &record.reference {
         return Some(r.did_dht.clone());
@@ -287,7 +288,15 @@ fn target_for(record: &Endorsement, subjects: &HashMap<String, String>) -> Optio
     if record.kind == pin_engagement::KIND_FOLLOW && record.subject.starts_with("did:dht:") {
         return Some(record.subject.clone());
     }
-    subjects.get(&record.subject).cloned()
+    if let Some(host) = subjects.get(&record.subject) {
+        return Some(host.clone());
+    }
+    // A comment names the post it is under, signed, and that post's author hosts the
+    // conversation — which is how a reply on a channel this identity neither reads nor caches
+    // reaches the person who publishes it. A reply's `post` is checked against nothing, so a
+    // commenter can name somebody else; that only sends their own knock to somebody who
+    // refuses it as not theirs.
+    record.post.as_ref().map(|p| p.did_dht.clone())
 }
 
 /// Every subject belonging to a channel this identity reads, mapped to that channel's
@@ -2368,6 +2377,77 @@ mod tests {
             second.retract_failed, 1,
             "the withdrawal is tried at the author the mark names, and stays to be tried again",
         );
+    }
+
+    /// A REPLY ON A CHANNEL THIS IDENTITY DOES NOT READ GOES TO THE POST'S AUTHOR.
+    ///
+    /// Bob commented on alice's post and replies to his own comment. He neither reads her
+    /// channel nor caches its conversation, so nothing he holds names the host of the comment
+    /// he is replying under — but the reply names the post it is under, signed, and alice is
+    /// that post's author. She publishes the conversation, so without the knock the reply is
+    /// seen by bob alone.
+    #[tokio::test]
+    async fn a_reply_goes_to_the_author_of_the_post_it_is_under() {
+        const ALICE: &str = "did:dht:alice";
+        let world = crate::testnet::World::new();
+        let bob = crate::testnet::Identity::new(&world, 1).await;
+        bob.set_settings(serde_json::json!({})).await;
+        let ctx = DeliverContext {
+            doc: bob.doc.clone(),
+            blobs: bob.blobs.clone(),
+            author_id: bob.author_id,
+            endpoint: iroh::Endpoint::bind(iroh::endpoint::presets::Minimal)
+                .await
+                .expect("bind"),
+            app_key: bob.app_key,
+            sia: None,
+        };
+
+        let seed = pin_derive::did_dht_seed(&bob.app_key);
+        let post = pin_engagement::SubjectRef {
+            did_dht: ALICE.into(),
+            channel_id: "alicechannel0001".into(),
+            published_at: Some("2026-10-01T00:00:00.000Z".into()),
+            attachment: None,
+        };
+        let parent_subject = pin_crypto::comment_subject(&bob.did, "2026-10-01T00:00:01.000Z");
+        let reply = Endorsement::sign_comment_under(
+            &seed,
+            post,
+            &parent_subject,
+            "v1",
+            "2026-10-02T00:00:01.000Z",
+            None,
+            "and another thing",
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let reply_key = pin_derive::comment_rkey(&parent_subject, &reply.comment_id());
+        crate::write_record(
+            &bob.doc,
+            bob.author_id,
+            pin_derive::COMMENT_COLLECTION,
+            &reply_key,
+            serde_json::to_vec(&reply).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let outcome = deliver_once(&ctx, &bob.did, "2026-10-02T00:00:02.000Z")
+            .await
+            .unwrap();
+        let step = outcome
+            .steps
+            .iter()
+            .find(|s| s.rkey == reply_key)
+            .expect("the reply was looked at");
+        assert_eq!(
+            (step.target.as_deref(), step.result),
+            (Some(ALICE), "unreachable"),
+            "knocked at alice, the post's author (her did does not resolve here)",
+        );
+        assert_eq!(outcome.no_target, 0);
     }
 
     #[test]
