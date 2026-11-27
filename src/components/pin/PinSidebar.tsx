@@ -26,21 +26,24 @@ function PendingRow({
   progress?: [number, number]
 }) {
   const addToast = useToastStore((s) => s.addToast)
-  const uploads = c.verb === 'publish-post' || c.verb === 'edit-post'
+  const uploads =
+    c.verb === 'publish-post' || c.verb === 'edit-post' || c.verb === 'comment'
   const title =
     c.verb === 'publish-post'
       ? 'Publishing a post'
       : c.verb === 'edit-post'
         ? 'Saving a post'
-        : c.verb === 'delete-channel'
-          ? 'Deleting a channel'
-          : c.verb === 'remove-file'
-            ? 'Removing a file'
-            : c.verb === 'repost'
-              ? 'Reposting'
-              : c.verb === 'unrepost'
-                ? 'Removing a repost'
-                : 'Deleting a post'
+        : c.verb === 'comment'
+          ? 'Posting a comment'
+          : c.verb === 'delete-channel'
+            ? 'Deleting a channel'
+            : c.verb === 'remove-file'
+              ? 'Removing a file'
+              : c.verb === 'repost'
+                ? 'Reposting'
+                : c.verb === 'unrepost'
+                  ? 'Removing a repost'
+                  : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
@@ -49,9 +52,11 @@ function PendingRow({
         ? `Retrying — ${c.lastError}`
         : uploads
           ? c.uploaded
-            ? c.verb === 'edit-post'
-              ? 'Updating its channel…'
-              : 'Adding it to its channel…'
+            ? c.verb === 'comment'
+              ? 'Adding it…'
+              : c.verb === 'edit-post'
+                ? 'Updating its channel…'
+                : 'Adding it to its channel…'
             : progress
               ? `Uploading ${percentOf(progress)}%`
               : 'Uploading…'

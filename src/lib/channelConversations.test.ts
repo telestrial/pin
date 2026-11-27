@@ -25,9 +25,11 @@ describe('withOwnComments', () => {
   }
 
   it('adds your own comments the host does not carry, newest first', () => {
-    const shown = withOwnComments(host, [
-      comment('mine', '2026-11-01T11:00:00.000Z'),
-    ])
+    const shown = withOwnComments(
+      host,
+      [comment('mine', '2026-11-01T11:00:00.000Z')],
+      null,
+    )
     expect(shown?.comments.map((c) => c.sig)).toEqual(['mine', 'theirs'])
     expect(shown?.updatedAt).toBe(host.updatedAt)
   })
@@ -37,15 +39,34 @@ describe('withOwnComments', () => {
     const shown = withOwnComments(
       { ...host, comments: [published, ...host.comments] },
       [published],
+      null,
     )
     expect(shown?.comments.map((c) => c.sig)).toEqual(['mine', 'theirs'])
   })
 
   it('shows your own comment where the host has published nothing', () => {
-    const shown = withOwnComments(null, [
-      comment('mine', '2026-11-01T11:00:00.000Z'),
-    ])
+    const shown = withOwnComments(
+      null,
+      [comment('mine', '2026-11-01T11:00:00.000Z')],
+      null,
+    )
     expect(shown?.comments.map((c) => c.sig)).toEqual(['mine'])
-    expect(withOwnComments(null, [])).toBeNull()
+    expect(withOwnComments(null, [], null)).toBeNull()
+  })
+
+  it('drops a comment of yours the host still carries and you no longer hold', () => {
+    const withdrawn = comment('mine', '2026-11-01T09:00:00.000Z')
+    const theirs = {
+      ...comment('theirs', '2026-11-01T10:00:00.000Z'),
+      actor: 'did:dht:them',
+    }
+    const carried = { ...host, comments: [withdrawn, theirs] }
+    expect(
+      withOwnComments(carried, [], 'did:dht:me')?.comments.map((c) => c.sig),
+    ).toEqual(['theirs'])
+    // Not knowing who you are, or not yet restored, keeps it.
+    expect(
+      withOwnComments(carried, [], null)?.comments.map((c) => c.sig),
+    ).toEqual(['mine', 'theirs'])
   })
 })

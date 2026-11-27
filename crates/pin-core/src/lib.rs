@@ -347,39 +347,6 @@ pub fn ask_after_own_act() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Write a comment the frontend drafted — its marks and its record — and ask delivery and
-/// the directory to run now. Answers its id.
-#[wasm_bindgen]
-pub async fn comment_command(
-    app_key_hex: String,
-    draft_json: String,
-    now: String,
-) -> Result<String, JsValue> {
-    let ctx = gesture_ctx(&app_key_hex)?;
-    let draft = pin_curator::comment_draft_from_json(&draft_json).map_err(je)?;
-    pin_curator::comment(&ctx, &draft, &now).await.map_err(|e| {
-        log::warn!("curator comment: {e}");
-        je(e)
-    })
-}
-
-/// Take a comment back, and ask delivery and the directory to run now.
-#[wasm_bindgen]
-pub async fn withdraw_comment_command(
-    app_key_hex: String,
-    item_json: String,
-    comment_id: String,
-) -> Result<(), JsValue> {
-    let ctx = gesture_ctx(&app_key_hex)?;
-    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    pin_curator::withdraw_comment(&ctx, &target, &comment_id)
-        .await
-        .map_err(|e| {
-            log::warn!("curator comment: withdraw: {e}");
-            je(e)
-        })
-}
-
 /// The open engine's context, acting as the identity it was opened with.
 fn engine_ctx() -> Result<pin_curator::GestureContext, JsValue> {
     let eng = engine()?;
@@ -565,17 +532,6 @@ pub fn comment_plan(
         })
         .collect();
     out(&serde_json::json!({ "commentID": id, "writes": writes }))
-}
-
-/// What taking a comment back deletes, in order, as JSON `[{collection, rkey}]`.
-#[wasm_bindgen]
-pub fn comment_withdrawal_plan(item_json: String, comment_id: String) -> Result<String, JsValue> {
-    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    let deletes: Vec<serde_json::Value> = pin_curator::comment_withdrawal(&target, &comment_id)
-        .into_iter()
-        .map(|(collection, rkey)| serde_json::json!({ "collection": collection, "rkey": rkey }))
-        .collect();
-    out(&deletes)
 }
 
 /// Where a gesture on the item the frontend names lives in `endorse/`.

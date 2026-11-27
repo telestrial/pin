@@ -104,13 +104,29 @@ describe('integration: the engagement row', () => {
     )
     useAuthStore.setState({ myDidDht: ME })
 
-    const { writeComment } = await import('../lib/comments')
-    await writeComment(
-      FAKE_APP_KEY_HEX,
-      { channelID: CHANNEL_ID, publishedAt: PUBLISHED_AT },
-      null,
-      'just said this',
+    // Written as the Curator writes it (`comment_plan`, its own plan).
+    const { comment_plan } = await import(
+      '../../crates/pin-core/pkg/pin_core.js'
     )
+    const { putRecord } = await import('../lib/docs')
+    const plan = JSON.parse(
+      comment_plan(
+        FAKE_APP_KEY_HEX,
+        JSON.stringify({
+          item: { channelID: CHANNEL_ID, publishedAt: PUBLISHED_AT },
+          reference: null,
+          postAuthor: null,
+          body: 'just said this',
+          attachments: [],
+          facets: [],
+          sealChannel: null,
+          minted: [],
+        }),
+        new Date().toISOString(),
+      ),
+    ) as { writes: { collection: string; rkey: string; value: string }[] }
+    for (const w of plan.writes)
+      await putRecord(w.collection, w.rkey, new TextEncoder().encode(w.value))
     cacheCounts({ like: 1, comment: 3 })
 
     render(<EngagementRow input={INPUT} />)

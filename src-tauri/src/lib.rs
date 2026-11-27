@@ -138,8 +138,6 @@ pub fn run() {
             curator::docs_delete_record,
             curator::curator_endorse,
             curator::curator_withdraw,
-            curator::curator_comment,
-            curator::curator_withdraw_comment,
             curator::curator_call,
             staging::curator_stage_begin,
             staging::curator_stage_append,

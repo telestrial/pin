@@ -262,12 +262,6 @@ export function channel_visit_miss(held_json: string | null | undefined, pointer
 export function comment_collection(): string;
 
 /**
- * Write a comment the frontend drafted — its marks and its record — and ask delivery and
- * the directory to run now. Answers its id.
- */
-export function comment_command(app_key_hex: string, draft_json: string, now: string): Promise<string>;
-
-/**
  * The collection naming the Sia objects a comment's files were uploaded as.
  *
  * Written here, swept by the Curator: the composer is where the bytes go up and so is the
@@ -306,11 +300,6 @@ export function comment_seal_collection(): string;
  * comment it just wrote and has to reach the same address the Curator will.
  */
 export function comment_subject(actor: string, created_at: string): string;
-
-/**
- * What taking a comment back deletes, in order, as JSON `[{collection, rkey}]`.
- */
-export function comment_withdrawal_plan(item_json: string, comment_id: string): string;
 
 /**
  * Choose the relays before anything that reaches the network is built.
@@ -1264,11 +1253,6 @@ export function visit_channel(app_key_hex: string, channel_key: Uint8Array, auth
 export function visit_person(app_key_hex: string, did: string): Promise<string>;
 
 /**
- * Take a comment back, and ask delivery and the directory to run now.
- */
-export function withdraw_comment_command(app_key_hex: string, item_json: string, comment_id: string): Promise<void>;
-
-/**
  * Withdraw a gesture, and ask delivery and the directory to run now.
  */
 export function withdraw_gesture(app_key_hex: string, kind: string, item_json: string): Promise<void>;
@@ -1311,13 +1295,11 @@ export interface InitOutput {
     readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => [number, number, number, number];
     readonly channel_visit_miss: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
-    readonly comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly comment_files_collection: () => [number, number];
     readonly comment_plan: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly comment_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly comment_seal_collection: () => [number, number];
     readonly comment_subject: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly comment_withdrawal_plan: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly configure_relays: (a: number, b: number, c: number, d: number) => [number, number];
     readonly content_hash: (a: number, b: number) => [number, number];
     readonly content_key_collection: () => [number, number];
@@ -1457,7 +1439,6 @@ export interface InitOutput {
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly visit_person: (a: number, b: number, c: number, d: number) => any;
-    readonly withdraw_comment_command: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly start: () => void;
     readonly __wbg_intounderlyingsource_free: (a: number, b: number) => void;

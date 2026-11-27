@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { useCuratorStore } from '../../stores/curator'
 import { watchVisited } from '../../stores/visited'
 import {
   type Conversation,
@@ -30,6 +31,11 @@ const COMMENT = 'comment'
 
 export function useConversation(item: EndorsedItem): Conversation | null {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
+  const myDidDht = useAuthStore((s) => s.myDidDht)
+  // Holding no record of an own comment means it was taken back only once the doc's own
+  // records are restored.
+  const restored = useCuratorStore((s) => s.docRestore === 'ready')
+  const me = restored ? (myDidDht ?? null) : null
   const [conversation, setConversation] = useState<Conversation | null>(null)
 
   // Destructured so the effect depends on the item's identity rather than on the object,
@@ -71,7 +77,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
             return []
           }),
       ])
-      if (!cancelled) setConversation(withOwnComments(held, own))
+      if (!cancelled) setConversation(withOwnComments(held, own, me))
     }
 
     // Subscribed BEFORE the first read, and only once the doc is open — both halves for the
@@ -102,6 +108,7 @@ export function useConversation(item: EndorsedItem): Conversation | null {
     }
   }, [
     storedKeyHex,
+    me,
     channelID,
     publishedAt,
     attachment,

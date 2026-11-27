@@ -1,33 +1,28 @@
 import { useEffect, useState } from 'react'
 import { personVerdict } from '../../core/moderation'
+import { call } from '../../lib/api'
 import {
   isWithheld,
   type PublishedComment,
   type ThreadEntry,
 } from '../../lib/channelConversations'
-import {
-  type CommentFileSource,
-  type UploadedCommentFile,
-  withdrawComment,
-} from '../../lib/comments'
+import { commentOn, withdrawComment } from '../../lib/comments'
 import type { EndorsedItem } from '../../lib/engagement'
-import { referenceAuthorFor } from '../../lib/engagement'
 import { useConversation } from '../../lib/hooks/useConversation'
 import {
   useIdentityName,
   useIdentityProfile,
 } from '../../lib/hooks/useIdentityName'
 import { useModeration } from '../../lib/hooks/useModeration'
+import { usePostingComments } from '../../lib/hooks/usePending'
 import { useKnownChannel } from '../../lib/sightings'
-import { useActionStore } from '../../stores/actionQueue'
+import { stageFiles } from '../../lib/stageFiles'
 import { useAuthStore } from '../../stores/auth'
-import {
-  type AttachmentDraft,
-  Composer,
-  type ComposerSubmission,
-} from '../Composer'
+import { usePendingStore } from '../../stores/pending'
+import { Composer, type ComposerSubmission } from '../Composer'
 import { IdentityAvatar } from '../IdentityAvatar'
 import { PostRow } from '../PostRow'
+import { RichBody } from '../RichBody'
 import { Withheld } from '../Withheld'
 import { CommentBody } from './CommentBody'
 
@@ -37,11 +32,12 @@ import { CommentBody } from './CommentBody'
 // every channel written before the field is a quiet one and stays that way until its owner
 // says otherwise.
 //
-// WHAT IS SHOWN IS WHAT THE AUTHOR PUBLISHES, not what this identity wrote. A comment
-// written here lands in this identity's own doc and reaches the author by the Curator's own
-// routes; whether they took it in is a question about THEIR surface, answered by it
-// appearing below. So there is no pending state to render and none is invented: an
-// unanswered comment simply isn't in the thread yet.
+// WHAT IS SHOWN IS WHAT THE AUTHOR PUBLISHES, plus what this identity said that the author
+// has not published yet. A comment written here is a Curator command: it shows greyed as
+// "Posting…" from the press while its words and files go up, then as itself once the
+// Curator has written its record — your own acts are instant for you — and reaches the
+// author by the Curator's own routes. Whether they took it in is a question about THEIR
+// surface, answered by it staying once they publish their conversation.
 //
 // KEEPING one is offered when its author has minted its body object, and not before: there
 // is nothing to take custody of until there is an address, and a comment whose author has
@@ -62,51 +58,6 @@ const LIMIT_UNKNOWN = 0
  *  reads as "not yet known", and the picker stays shut until it is — offering a file the
  *  record could not hold would fail at the signature, having uploaded it first. */
 const FILE_CAP_UNKNOWN = 0
-
-/** A comment's files, split by whether their bytes exist yet.
- *
- *  Two kinds arrive from the composer and they are handled differently for one reason:
- *  something picked off the disk is uploaded into the commenter's own scope and becomes
- *  reclaimable when the comment goes, and something already in that scope — an armed
- *  library item — is referenced where it stands and carries NO object id, because the
- *  library still holds those bytes and withdrawing the comment must not take them from it.
- *
- *  A library item with no content hash is refused rather than patched over: the record
- *  requires one and every reader self-checks the URL against it, so there is nothing
- *  honest to put there. Only items predating the field are affected.
- *
- *  It runs at enqueue: the bytes have to be read off the File before the action is
- *  journaled, since a File handle would not survive the reload the journal exists for. */
-async function splitDrafts(drafts: AttachmentDraft[]): Promise<{
-  sources: CommentFileSource[]
-  referenced: UploadedCommentFile[]
-}> {
-  const referenced: UploadedCommentFile[] = []
-  const sources: CommentFileSource[] = []
-  for (const a of drafts) {
-    if (a.source === 'file') {
-      sources.push({
-        bytes: new Uint8Array(await a.file.arrayBuffer()),
-        mimeType: a.mimeType,
-        filename: a.filename,
-      })
-      continue
-    }
-    if (!a.contentHash) {
-      throw new Error(`${a.filename} has no content hash and can't be attached`)
-    }
-    referenced.push({
-      attachment: {
-        url: a.url,
-        mimeType: a.mimeType,
-        filename: a.filename,
-        byteSize: a.byteSize,
-        contentHash: a.contentHash,
-      },
-    })
-  }
-  return { sources, referenced }
-}
 
 function CommentRow({
   comment,
@@ -160,7 +111,11 @@ function CommentRow({
         {onWithdraw && (
           <button
             type="button"
-            onClick={onWithdraw}
+            onClick={(e) => {
+              // The row opens the comment's page; taking it back is not opening it.
+              e.stopPropagation()
+              onWithdraw()
+            }}
             className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
           >
             remove
@@ -198,8 +153,10 @@ export function CommentThread({
   const blocked = useModeration()?.blocked
   const conversation = useConversation(item)
 
-  const client = useAuthStore((s) => s.client)
-  const enqueueComment = useActionStore((s) => s.enqueueComment)
+  const on = commentOn(item)
+  const posting = usePostingComments(on)
+  // How far handing over the picked files has got, while it is under way.
+  const [preparing, setPreparing] = useState<string | null>(null)
 
   const [limit, setLimit] = useState(LIMIT_UNKNOWN)
   const [fileCap, setFileCap] = useState(FILE_CAP_UNKNOWN)
@@ -232,26 +189,45 @@ export function CommentThread({
   // carrying its own — the record points at objects in the commenter's own scope.
   async function submit(submission: ComposerSubmission) {
     if (!storedKeyHex) throw new Error('Not signed in')
-    const { sources, referenced } = await splitDrafts(submission.attachments)
-    if (sources.length > 0 && !client) {
-      const message = 'Not connected to Sia yet'
-      setError(message)
-      // Thrown so the composer keeps the draft: nothing was queued, so nothing the
-      // person wrote should disappear.
-      throw new Error(message)
-    }
     setError(null)
-    enqueueComment({
-      subject: item,
-      referenceAuthor: await referenceAuthorFor(item.channelID),
-      body: submission.body,
-      facets: submission.facets,
-      sources,
-      referenced,
-      // The record's address, frozen here — see `CommentIntent`. It is also the more
-      // honest stamp: when the words were written, and not when the upload finished.
-      createdAt: new Date().toISOString(),
-    })
+    try {
+      const files = await stageFiles(submission, setPreparing)
+      const id = crypto.randomUUID()
+      const command = {
+        verb: 'comment',
+        on,
+        version: item.contentHash ?? '',
+        body: submission.body,
+        ...(submission.facets.length > 0 ? { facets: submission.facets } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      } as const
+      const answer = await call(command, id)
+      if (answer.error) throw new Error(answer.error.message)
+      // In the thread on the press, ahead of the read that will say the same.
+      const { createdAt } = answer.ok as { createdAt: string }
+      const pending = usePendingStore.getState()
+      if (!pending.commands.some((c) => c.id === id)) {
+        pending.apply([
+          ...pending.commands,
+          {
+            ...command,
+            facets: command.facets,
+            files: command.files,
+            createdAt,
+            uploaded: false,
+            id,
+            at: createdAt,
+          },
+        ])
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      setError(message)
+      // Thrown so the composer keeps the draft: nothing was said.
+      throw e
+    } finally {
+      setPreparing(null)
+    }
   }
 
   async function remove(comment: PublishedComment) {
@@ -275,6 +251,15 @@ export function CommentThread({
     ...(conversation?.comments ?? []),
     ...(conversation?.withheld ?? []),
   ].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  // What this identity is still saying, newest first, until its record is in the rows.
+  const said = new Set(
+    rows.flatMap((r) =>
+      !isWithheld(r) && r.actor === myDidDht ? [r.createdAt] : [],
+    ),
+  )
+  const stillPosting = posting
+    .filter((p) => !said.has(p.createdAt))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   // Read and not added to when what heads it is withheld — only its address is published,
   // and a reply is delivered to the comment's author as well as the host — or is by
   // somebody this identity blocked, since a block is the end of answering them.
@@ -312,6 +297,8 @@ export function CommentThread({
           attachmentCap={fileCap === FILE_CAP_UNKNOWN ? 0 : fileCap}
           attachmentCapMessage={`A comment can carry at most ${fileCap} files`}
           bodyTextClass="text-sm"
+          busy={preparing !== null}
+          busyLabel={preparing ?? undefined}
           onSubmit={submit}
           mentionTarget={{
             channelID: item.channelID,
@@ -320,8 +307,19 @@ export function CommentThread({
         />
       )}
 
-      {rows.length > 0 && (
+      {rows.length + stillPosting.length > 0 && (
         <ul className="bg-white border border-neutral-200 rounded-lg p-5 space-y-3">
+          {stillPosting.map((p) => (
+            <li key={p.id} className="opacity-60" aria-busy="true">
+              <PostRow
+                identity={{ kind: 'person', didDht: myDidDht ?? '' }}
+                at={p.createdAt}
+              >
+                <RichBody body={p.body} textClass="text-sm" />
+                <p className="text-xs text-neutral-500">Posting…</p>
+              </PostRow>
+            </li>
+          ))}
           {rows.map((c) =>
             isWithheld(c) ? (
               <li key={c.id}>

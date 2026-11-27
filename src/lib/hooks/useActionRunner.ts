@@ -14,7 +14,6 @@ import {
   runChannelCreate,
 } from '../actions/channelCreate'
 import { type ChannelEditContext, runChannelEdit } from '../actions/channelEdit'
-import { type CommentContext, runComment } from '../actions/comment'
 import {
   type DeleteObjectsContext,
   runDeleteObjects,
@@ -118,22 +117,6 @@ export function useActionRunner() {
               store.checkpointProfileImages(action.id, urls),
           }
           return runProfileImages(action, ctx)
-        }
-        case 'comment': {
-          const store = useActionStore.getState()
-          const appKeyHex = useAuthStore.getState().storedKeyHex
-          if (!appKeyHex)
-            return Promise.reject(new SilentActionError('Not signed in'))
-          const ctx: CommentContext = {
-            client,
-            appKeyHex,
-            setPhase: (phase, progress) =>
-              store.setPhase(action.id, phase, progress),
-            setProgress: (progress) => store.setProgress(action.id, progress),
-            checkpoint: (carried, body) =>
-              store.checkpointComment(action.id, carried, body),
-          }
-          return runComment(action, ctx)
         }
         case 'channel-create': {
           const store = useActionStore.getState()

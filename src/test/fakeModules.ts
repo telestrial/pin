@@ -33,8 +33,6 @@ import {
   channel_sighting_after,
   channel_visit_miss,
   comment_collection,
-  comment_plan,
-  comment_withdrawal_plan,
   curator_read_collections,
   decrypt_for_channel,
   derive_did_dht_seed,
@@ -1291,35 +1289,6 @@ export function fakeGesturesModule() {
       return true
     },
     askAfterOwnAct: async () => {},
-    commentCommand: async (appKeyHex: string, draft: unknown, now: string) => {
-      await ensureWasm()
-      const plan = JSON.parse(
-        comment_plan(appKeyHex, JSON.stringify(draft), now),
-      ) as {
-        commentID: string
-        writes: { collection: string; rkey: string; value: string }[]
-      }
-      for (const w of plan.writes) {
-        await docs.putRecord(
-          w.collection,
-          w.rkey,
-          new TextEncoder().encode(w.value),
-        )
-      }
-      return plan.commentID
-    },
-    withdrawCommentCommand: async (
-      appKeyHex: string,
-      item: unknown,
-      commentID: string,
-    ) => {
-      void appKeyHex
-      await ensureWasm()
-      const deletes = JSON.parse(
-        comment_withdrawal_plan(JSON.stringify(item), commentID),
-      ) as { collection: string; rkey: string }[]
-      for (const d of deletes) await docs.deleteRecord(d.collection, d.rkey)
-    },
     isOwnActCollection: async (collection: string) => {
       await ensureWasm()
       return (

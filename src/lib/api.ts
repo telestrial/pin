@@ -20,8 +20,10 @@ import {
   stage_begin,
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
+
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import type { CommentAttachment, CommentFacet } from './comments'
 import { inTauri } from './openExternal'
 import type { PortalTarget } from './repost'
 
@@ -63,6 +65,21 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Say something on a post, or reply to something said on one. Accepted at once with the
+   *  moment it was said, which is its address; its words and files go up from the device that
+   *  staged them, then the Curator writes the signed record — sealed, and naming whose post
+   *  it is, as what it knows of the channel says. Cancellable until the record is written. */
+  | {
+      verb: 'comment'
+      on: CommentOn
+      /** The content hash of what it answers, as shown — as a gesture's version. */
+      version: string
+      body: string
+      facets?: CommentFacet[]
+      files?: PostFile[]
+    }
+  /** Take back something this identity said. Done when answered. */
+  | { verb: 'withdraw-comment'; on: CommentOn; commentID: string }
   /** Take one file out of one of this identity's posts, named by the URL the post names it
    *  with. The post keeps its words, its other files and its place. Accepted at once and
    *  finished by the pending loop; cannot be cancelled. */
@@ -109,6 +126,14 @@ export type Command =
    *  uploaded. One that reached its channel first stays. A delete cannot be cancelled, and
    *  neither can a repost, which the opposite press undoes. */
   | { verb: 'cancel'; commandID: string }
+
+/** What a comment is said on: a post, or a comment under it. Mirrors
+ *  `pin_curator::pending::CommentOn`. */
+export type CommentOn = {
+  channelID: string
+  publishedAt: string
+  comment?: { actor: string; createdAt: string }
+}
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
  *  `pin_curator::pending::PostFile`. */
@@ -166,6 +191,18 @@ export type Settings = {
 export type PendingCommand = (
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
   | { verb: 'remove-file'; channelID: string; publishedAt: string; url: string }
+  | {
+      verb: 'comment'
+      on: CommentOn
+      version: string
+      body: string
+      facets?: CommentFacet[]
+      files?: PostFile[]
+      createdAt: string
+      device?: string
+      uploaded: boolean
+      attachments?: CommentAttachment[]
+    }
   | { verb: 'delete-channel'; channelID: string }
   | {
       verb: 'publish-post'

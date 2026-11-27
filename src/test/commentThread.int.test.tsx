@@ -2,8 +2,9 @@
 //
 // Driven through the component rather than the hooks, because the things worth locking are
 // things a hook test can't see: that a channel which never turned comments on offers none
-// at all, that what renders is what the AUTHOR published rather than what this identity
-// wrote, and that a comment lands in the doc as a signed record the fold would take.
+// at all, that what renders is what the AUTHOR published plus what this identity is saying,
+// and what a comment hands the Curator. What the Curator then does with it — uploading,
+// signing, sealing — is `pin_curator::pending`'s and tested there.
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -15,13 +16,14 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import {
   comment_collection,
-  comment_files_collection,
-  comment_seal_collection,
+  comment_plan,
   comment_subject,
-  endorsement_verify,
   engagement_subject,
   sighting_channel_rkey,
   sighting_collection,
@@ -30,16 +32,17 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { CommentThread } from '../components/engagement/CommentThread'
 import type { ChannelManifest } from '../core/types'
-import { runComment } from '../lib/actions/comment'
+import { command } from '../lib/api'
 import { isWithheld } from '../lib/channelConversations'
 import { maxCommentBytes } from '../lib/comments'
-import { listRecords } from '../lib/docs'
-import { useActionStore } from '../stores/actionQueue'
+import { deleteRecord, listRecords, openDocs, putRecord } from '../lib/docs'
 import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
+import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
-import { fakeDocStore as docStore } from './fakeModules'
+import { usePendingStore } from '../stores/pending'
+import { fakeDocStore as docStore, fakeStaged } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
 const CHANNEL_ID = 'chan1'
@@ -126,34 +129,48 @@ function published(
   )
 }
 
-/** Run the comment the composer queued.
- *
- *  Submitting enqueues a journal action now, so the record lands when the runner reaches
- *  it. These tests drive the handler themselves rather than mounting the runner: the path
- *  under test is composer → action → record, and a mounted runner would add a poll to
- *  every assertion without covering a step.
- */
-async function drainComments() {
-  const store = useActionStore.getState()
-  const client = useAuthStore.getState().client
-  const appKeyHex = useAuthStore.getState().storedKeyHex
-  if (!appKeyHex) throw new Error('test is not signed in')
-  for (const action of store.actions) {
-    if (action.kind !== 'comment') continue
-    await runComment(action, {
-      client,
+/** What the composer handed the Curator: the work of the one pending comment. */
+function pendingComment() {
+  const keys = [...docStore.keys()].filter((k) => k.startsWith('pending/'))
+  expect(keys).toHaveLength(1)
+  return JSON.parse(new TextDecoder().decode(docStore.get(keys[0]))).work
+}
+
+/** What the Curator does once a pending comment's bytes are up: write its signed record
+ *  (`comment_plan`, the Curator's own) and drop the pending record. */
+async function writtenByCurator() {
+  const work = pendingComment()
+  const appKeyHex = useAuthStore.getState().storedKeyHex as string
+  const plan = JSON.parse(
+    comment_plan(
       appKeyHex,
-      setPhase: () => {},
-      setProgress: () => {},
-      checkpoint: (carried, body) =>
-        store.checkpointComment(action.id, carried, body),
-    })
+      JSON.stringify({
+        item: ITEM,
+        reference: null,
+        postAuthor: null,
+        body: work.body,
+        attachments: [],
+        facets: [],
+        sealChannel: null,
+        minted: [],
+      }),
+      work.createdAt,
+    ),
+  ) as { writes: { collection: string; rkey: string; value: string }[] }
+  for (const w of plan.writes)
+    await putRecord(w.collection, w.rkey, new TextEncoder().encode(w.value))
+  for (const key of [...docStore.keys()].filter((k) =>
+    k.startsWith('pending/'),
+  )) {
+    const [collection, rkey] = [key.slice(0, 7), key.slice(8)]
+    await deleteRecord(collection, rkey)
   }
 }
 
 describe('integration: a post’s conversation', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetAllStores()
+    usePendingStore.setState({ commands: [] })
     docStore.clear()
     mountAs(
       createFakeApp().createAccount({
@@ -161,6 +178,10 @@ describe('integration: a post’s conversation', () => {
         handle: 'reader.test',
       }),
     )
+    fakeStaged.clear()
+    await openDocs(useAuthStore.getState().storedKeyHex as string)
+    // The Curator takes no command until this identity's doc is restored.
+    await command({ verb: 'mark-restored' })
   })
 
   it('offers nothing at all on a channel that never turned comments on', async () => {
@@ -199,43 +220,33 @@ describe('integration: a post’s conversation', () => {
     expect(screen.queryByRole('listitem')).toBeNull()
   })
 
-  it('writes a comment into the doc as a signed record', async () => {
-    // What the Curator picks up. Verified through pin-core, because a record that doesn't
-    // hold up is one the author would refuse and nothing here would say so.
+  it('hands what was said to the Curator, and shows it posting', async () => {
     manifestSays(true)
     render(<CommentThread item={ITEM} />)
 
     const box = await screen.findByPlaceholderText('Say something')
     await userEvent.type(box, 'worth saying')
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
 
-    await waitFor(async () => {
-      expect(await listRecords(comment_collection())).toHaveLength(1)
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+    expect(screen.getByText('worth saying')).toBeTruthy()
+    const work = pendingComment()
+    expect(work).toMatchObject({
+      verb: 'comment',
+      on: { channelID: CHANNEL_ID, publishedAt: PUBLISHED_AT },
+      version: 'bafkreiabc',
+      body: 'worth saying',
     })
-    const rkeys = await listRecords(comment_collection())
-    const raw = docStore.get(`${comment_collection()}/${rkeys[0]}`)
-    const record = JSON.parse(new TextDecoder().decode(raw as Uint8Array))
-    expect(record.kind).toBe('comment')
-    expect(record.body).toBe('worth saying')
-    // Throws on anything that doesn't hold up, so surviving the call IS the assertion.
-    expect(() => endorsement_verify(JSON.stringify(record))).not.toThrow()
-    // Its words went up first, as a post's do, and the record names them — so its author is
-    // pin #1 from the start, with a mark to give the object back once it is withdrawn.
-    const client = useAuthStore.getState().client
-    if (!client) throw new Error('no client')
-    expect(
-      new TextDecoder().decode(await client.downloadItem(record.bodyURL)),
-    ).toBe('worth saying')
-    const mark = docStore.get(`comment-object/${rkeys[0]}`)
-    expect(mark).toBeTruthy()
-    expect(record.bodyURL).toContain(
-      JSON.parse(new TextDecoder().decode(mark as Uint8Array)).id,
+    // Nothing the Curator works out for itself rides along.
+    expect(Object.keys(work).sort()).toEqual(
+      ['body', 'createdAt', 'on', 'verb', 'version'].sort(),
     )
+    // And the record is the Curator's to write, after the words are up.
+    expect(await listRecords(comment_collection())).toHaveLength(0)
   })
 
-  it('shows your own comment before its host has published it', async () => {
-    // Your own acts are instant for you: the record is in your doc the moment you write it,
+  it('shows your own comment as itself once written, before its host has published it', async () => {
+    // Your own acts are instant for you: posting from the press, then the record in your doc,
     // where the host's conversation arrives once it has taken the comment in.
     manifestSays(true)
     render(<CommentThread item={ITEM} />)
@@ -243,17 +254,116 @@ describe('integration: a post’s conversation', () => {
     const box = await screen.findByPlaceholderText('Say something')
     await userEvent.type(box, 'said just now')
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
 
+    await writtenByCurator()
+    usePendingStore.setState({ commands: [] })
+
+    await waitFor(() => expect(screen.queryByText('Posting…')).toBeNull())
     expect(await screen.findByText('said just now')).toBeTruthy()
+    expect(screen.getAllByText('said just now')).toHaveLength(1)
     expect([...docStore.keys()].filter((k) => k.startsWith('thread/'))).toEqual(
       [],
     )
   })
 
-  it('carries a picked file into the record and onto Sia', async () => {
-    // The whole path in one: bytes go up first, then the record names them — so what lands
-    // in the doc points at something that is actually there.
+  it('shows it once while both its record and its pending command are held', async () => {
+    manifestSays(true)
+    render(<CommentThread item={ITEM} />)
+    await userEvent.type(
+      await screen.findByPlaceholderText('Say something'),
+      'only once',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+
+    // Written, and the pending record not yet dropped: the record wins.
+    const work = pendingComment()
+    const appKeyHex = useAuthStore.getState().storedKeyHex as string
+    const plan = JSON.parse(
+      comment_plan(
+        appKeyHex,
+        JSON.stringify({
+          item: ITEM,
+          reference: null,
+          postAuthor: null,
+          body: work.body,
+          attachments: [],
+          facets: [],
+          sealChannel: null,
+          minted: [],
+        }),
+        work.createdAt,
+      ),
+    ) as { writes: { collection: string; rkey: string; value: string }[] }
+    for (const w of plan.writes)
+      await putRecord(w.collection, w.rkey, new TextEncoder().encode(w.value))
+
+    await waitFor(() => expect(screen.queryByText('Posting…')).toBeNull())
+    expect(screen.getAllByText('only once')).toHaveLength(1)
+  })
+
+  it('takes your own comment away on remove, even while its host still publishes it', async () => {
+    // Your own acts are instant for you. The host's copy is what this device last read of
+    // it, and stays until the host folds the withdrawal and this device reads again — on a
+    // channel only browsed, not until the page is opened again.
+    manifestSays(true)
+    useCuratorStore.setState({ docRestore: 'ready' })
+    const opened: string[] = []
+    render(
+      <CommentThread
+        item={ITEM}
+        onOpenComment={(c) => opened.push(isWithheld(c) ? c.id : 'comment')}
+      />,
+    )
+    await userEvent.type(
+      await screen.findByPlaceholderText('Say something'),
+      'regretted',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    await writtenByCurator()
+    usePendingStore.setState({ commands: [] })
+
+    // The host takes it in and publishes it, the record exactly as written.
+    const [rkey] = await listRecords(comment_collection())
+    const record = JSON.parse(
+      new TextDecoder().decode(docStore.get(`${comment_collection()}/${rkey}`)),
+    )
+    const subject = engagement_subject(CHANNEL_ID, PUBLISHED_AT, undefined)
+    await putRecord(
+      'thread',
+      thread_rkey(CHANNEL_ID, subject),
+      new TextEncoder().encode(
+        JSON.stringify({
+          comments: [record],
+          updatedAt: PUBLISHED_AT,
+          withheld: [],
+        }),
+      ),
+    )
+    await waitFor(() =>
+      expect(screen.getAllByText('regretted')).toHaveLength(1),
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'remove' }))
+
+    await waitFor(() => expect(screen.queryByText('regretted')).toBeNull())
+    // Pressing remove is not opening the comment.
+    expect(opened).toEqual([])
+    expect(await listRecords(comment_collection())).toHaveLength(0)
+  })
+
+  it('keeps your own comment the host publishes while the doc is still being restored', async () => {
+    // Before the restore, holding no record of it says nothing about having taken it back.
+    manifestSays(true)
+    useCuratorStore.setState({ docRestore: 'pending' })
+    const myDid = useAuthStore.getState().myDidDht as string
+    published([{ actor: myDid, body: 'from before' }])
+    render(<CommentThread item={ITEM} />)
+    expect(await screen.findByText('from before')).toBeTruthy()
+  })
+
+  it('hands a picked file to the Curator with the words', async () => {
     manifestSays(true)
     render(<CommentThread item={ITEM} />)
 
@@ -271,25 +381,23 @@ describe('integration: a post’s conversation', () => {
     expect(await screen.findByAltText('shot.png')).toBeTruthy()
 
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
 
-    await waitFor(async () => {
-      expect(await listRecords(comment_collection())).toHaveLength(1)
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+    const work = pendingComment()
+    expect(work.files).toHaveLength(1)
+    expect(work.files[0]).toMatchObject({
+      from: 'staged',
+      mimeType: 'image/png',
+      filename: 'shot.png',
     })
-    const rkeys = await listRecords(comment_collection())
-    const raw = docStore.get(`${comment_collection()}/${rkeys[0]}`)
-    const record = JSON.parse(new TextDecoder().decode(raw as Uint8Array))
-    expect(record.attachments).toHaveLength(1)
-    expect(record.attachments[0].mimeType).toBe('image/png')
-    expect(record.attachments[0].filename).toBe('shot.png')
-    expect(record.attachments[0].url).not.toBe('')
-    // Still a record the author would take, files and all.
-    expect(() => endorsement_verify(JSON.stringify(record))).not.toThrow()
+    expect(
+      new TextDecoder().decode(fakeStaged.get(work.files[0].stagedID)),
+    ).toBe('png bytes')
     // And the picker is empty again, so the next comment does not re-send it.
     expect(screen.queryByAltText('shot.png')).toBeNull()
   })
 
-  it('lets a picked file be taken back before anything is uploaded', async () => {
+  it('lets a picked file be taken back before anything is handed over', async () => {
     manifestSays(true)
     render(<CommentThread item={ITEM} />)
 
@@ -309,27 +417,19 @@ describe('integration: a post’s conversation', () => {
       expect(screen.queryByAltText('mistake.png')).toBeNull()
     })
 
-    // Nothing was written and nothing was uploaded — a comment that is never submitted must
-    // leave nothing behind.
     await userEvent.type(
       await screen.findByPlaceholderText('Say something'),
       'just words',
     )
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
-    await waitFor(async () => {
-      expect(await listRecords(comment_collection())).toHaveLength(1)
-    })
-    const rkeys = await listRecords(comment_collection())
-    const raw = docStore.get(`${comment_collection()}/${rkeys[0]}`)
-    const record = JSON.parse(new TextDecoder().decode(raw as Uint8Array))
-    expect(record.attachments).toBeUndefined()
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+    expect(pendingComment().files).toBeUndefined()
+    expect(fakeStaged.size).toBe(0)
   })
 
-  it('carries a comment of files and no words', async () => {
+  it('takes a comment of files and no words', async () => {
     // A post with only an image is ordinary, and a remark with only an image is the same
-    // act — so the form allows it and the record takes it. Refusing it would have been the
-    // composer disagreeing with what a comment is.
+    // act — so the form allows it and the command takes it.
     manifestSays(true)
     render(<CommentThread item={ITEM} />)
 
@@ -343,23 +443,16 @@ describe('integration: a post’s conversation', () => {
     expect(await screen.findByAltText('wordless.png')).toBeTruthy()
 
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
-    await waitFor(async () => {
-      expect(await listRecords(comment_collection())).toHaveLength(1)
-    })
-    const rkeys = await listRecords(comment_collection())
-    const raw = docStore.get(`${comment_collection()}/${rkeys[0]}`)
-    const record = JSON.parse(new TextDecoder().decode(raw as Uint8Array))
-    expect(record.body).toBe('')
-    expect(record.attachments).toHaveLength(1)
-    // And it is still a record the author's fold would take.
-    expect(() => endorsement_verify(JSON.stringify(record))).not.toThrow()
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+    const work = pendingComment()
+    expect(work.body).toBe('')
+    expect(work.files).toHaveLength(1)
   })
 
-  it('references a library item rather than reclaiming it', async () => {
-    // Attaching something already in this scope must never make it deletable: the library
-    // still points at those bytes, so naming it in the reclaim mark would have withdrawing
-    // a comment delete somebody's pin.
+  it('names a library item as held rather than handing its bytes over', async () => {
+    // Attaching something already in this scope must never make it the comment's to give
+    // back: the library still points at those bytes. Named as held, the Curator neither
+    // uploads it nor marks it for reclaim (`pin_curator::pending`).
     manifestSays(true)
     useComposeStore.setState({
       armedItem: {
@@ -385,20 +478,16 @@ describe('integration: a post’s conversation', () => {
       'this one',
     )
     await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    await drainComments()
+    await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
 
-    await waitFor(async () => {
-      expect(await listRecords(comment_collection())).toHaveLength(1)
+    const work = pendingComment()
+    expect(work.files).toHaveLength(1)
+    expect(work.files[0]).toMatchObject({
+      from: 'held',
+      url: 'sia://already-mine',
+      contentHash: 'bafkreialreadymine',
     })
-    const rkeys = await listRecords(comment_collection())
-    const raw = docStore.get(`${comment_collection()}/${rkeys[0]}`)
-    const record = JSON.parse(new TextDecoder().decode(raw as Uint8Array))
-    // Referenced where it stands, at the URL it already had.
-    expect(record.attachments).toHaveLength(1)
-    expect(record.attachments[0].url).toBe('sia://already-mine')
-    expect(record.attachments[0].contentHash).toBe('bafkreialreadymine')
-    // And nothing was written that would give those bytes back.
-    expect(await listRecords(comment_files_collection())).toHaveLength(0)
+    expect(fakeStaged.size).toBe(0)
   })
 
   it('takes only as many files as a record can hold, and says so', async () => {
@@ -692,6 +781,9 @@ describe('integration: a post’s conversation', () => {
     await waitFor(async () => {
       expect(await listRecords(comment_collection())).toHaveLength(0)
     })
+    expect([...docStore.keys()].some((k) => k.startsWith('pending/'))).toBe(
+      false,
+    )
   })
 
   it('counts in bytes, and only once the count is worth showing', async () => {
@@ -855,30 +947,22 @@ describe('integration: a post’s conversation', () => {
       expect(screen.queryByPlaceholderText('Say something')).toBeNull()
     })
 
-    it('writes a comment on a public post in the clear, naming the post it is on', async () => {
+    it('hands a comment on it to the Curator, which names the post from the visit', async () => {
+      // Whose post it is and whether it is public are the Curator's to read from the
+      // sighting (`pin_curator::pending`); the command carries neither.
       sighted(true)
       render(<CommentThread item={ITEM} />)
 
       const box = await screen.findByPlaceholderText('Say something')
       await userEvent.type(box, 'from a stranger')
       await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
-      await drainComments()
 
-      await waitFor(async () => {
-        expect(await listRecords(comment_collection())).toHaveLength(1)
+      await waitFor(() => expect(screen.getByText('Posting…')).toBeTruthy())
+      expect(pendingComment()).toMatchObject({
+        verb: 'comment',
+        on: { channelID: CHANNEL_ID, publishedAt: PUBLISHED_AT },
+        body: 'from a stranger',
       })
-      const [rkey] = await listRecords(comment_collection())
-      const record = JSON.parse(
-        new TextDecoder().decode(
-          docStore.get(`${comment_collection()}/${rkey}`) as Uint8Array,
-        ),
-      )
-      expect(record.post).toEqual({
-        didDht: 'did:dht:author',
-        channelID: CHANNEL_ID,
-        publishedAt: PUBLISHED_AT,
-      })
-      expect(await listRecords(comment_seal_collection())).toEqual([])
     })
 
     it('names the author in a gesture’s reference only when the channel is public', async () => {

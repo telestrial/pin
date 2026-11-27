@@ -7,13 +7,6 @@ import {
   deletePersistedAction,
   persistAction,
 } from '../lib/actionQueuePersist'
-import type {
-  CommentBodyObject,
-  CommentFacet,
-  CommentFileSource,
-  UploadedCommentFile,
-} from '../lib/comments'
-import type { EndorsedItem } from '../lib/engagement'
 
 // The action journal. Every state-changing mutation is a durable, resumable
 // Action with one legitimate lifecycle: pending → running → success, or
@@ -130,40 +123,6 @@ export type ProfileImagesAction = ActionBase & {
   ledger: ProfileImagesLedger
 }
 
-// Writing a comment: the files it carries, then the signed record naming them.
-//
-// The RECORD'S ADDRESS IS FROZEN HERE, which is what makes the handler safe to re-run.
-// A comment's id is derived from who wrote it and when, so `createdAt` decides the
-// address — stamp it in the handler and a resume writes a SECOND comment, where a
-// gesture would simply rewrite its own singleton. Frozen at enqueue it is also more
-// honest: the moment recorded is when the words were written rather than when the
-// upload happened to finish.
-export type CommentIntent = {
-  subject: EndorsedItem
-  referenceAuthor: string | null
-  body: string
-  facets: CommentFacet[]
-  // Bytes this comment has to upload. Files already in this scope — an armed library
-  // item — arrive in `referenced` instead, and are never reclaimed on withdrawal.
-  sources: CommentFileSource[]
-  referenced: UploadedCommentFile[]
-  createdAt: string
-}
-
-export type CommentLedger = {
-  // Set once the upload finishes; `carried` is what the record will name, and `body` the
-  // object its words went up as.
-  uploaded?: boolean
-  carried?: UploadedCommentFile[]
-  body?: CommentBodyObject | null
-}
-
-export type CommentAction = ActionBase & {
-  kind: 'comment'
-  intent: CommentIntent
-  ledger: CommentLedger
-}
-
 // Saving a channel's settings, with whatever images the edit brought.
 //
 // Same split as a profile save, for the same reason and with one difference: a channel's
@@ -273,7 +232,6 @@ export type Action =
   | PublishAction
   | DeleteObjectsAction
   | ProfileImagesAction
-  | CommentAction
   | ChannelEditAction
   | ChannelCreateAction
   | BlockAction
@@ -286,7 +244,6 @@ export const ACTION_KINDS = [
   'publish',
   'delete-objects',
   'profile-images',
-  'comment',
   'channel-edit',
   'channel-create',
   'block',
@@ -334,9 +291,6 @@ function persistableSnapshot(action: Action): Action {
       ...action,
       intent: { ...action.intent, avatar: undefined, cover: undefined },
     }
-  }
-  if (action.kind === 'comment' && action.ledger.uploaded) {
-    return { ...action, intent: { ...action.intent, sources: [] } }
   }
   if (action.kind === 'publish' && action.ledger.uploadedItemRef) {
     return {
@@ -403,8 +357,6 @@ type ActionQueueState = {
   // Enqueue the byte half of a profile save. No-ops (returns '') when the save
   // moves no bytes and orphans nothing.
   enqueueProfileImages: (intent: ProfileImagesIntent) => string
-  // Enqueue one comment. Its `createdAt` is stamped here, being the record's address.
-  enqueueComment: (intent: CommentIntent) => string
   // Enqueue a channel's settings save, images and all.
   enqueueChannelEdit: (intent: ChannelEditIntent, title: string) => string
   // Enqueue a channel's creation. Its K and channelID are minted by the caller.
@@ -422,12 +374,6 @@ type ActionQueueState = {
   checkpointProfileImages: (
     id: string,
     urls: { avatarURL?: string; coverURL?: string },
-  ) => void
-  // The same checkpoint for a comment: the files its upload produced.
-  checkpointComment: (
-    id: string,
-    carried: UploadedCommentFile[],
-    body: CommentBodyObject | null,
   ) => void
   markBlockStep: (id: string, step: string) => void
   // The same checkpoint for a channel edit: the images its upload produced.
@@ -514,24 +460,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       title: intent.avatar || intent.cover ? 'Profile images' : 'Profile',
       successLabel: 'Saved',
       failLabel: 'Save',
-      intent,
-      ledger: {},
-    }
-    set((s) => ({ actions: [...s.actions, action] }))
-    persistResumable(action)
-    return id
-  },
-  enqueueComment: (intent) => {
-    const id = newId()
-    const action: CommentAction = {
-      id,
-      kind: 'comment',
-      state: 'pending',
-      progress: 0,
-      createdAt: new Date().toISOString(),
-      title: intent.body.slice(0, 60) || 'comment',
-      successLabel: 'Added',
-      failLabel: 'Add',
       intent,
       ledger: {},
     }
@@ -692,17 +620,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       const actions = s.actions.map((a) =>
         a.id === id && a.kind === 'profile-images'
           ? { ...a, ledger: { ...a.ledger, ...urls, uploaded: true } }
-          : a,
-      )
-      const updated = actions.find((a) => a.id === id)
-      if (updated) persistResumable(updated)
-      return { actions }
-    }),
-  checkpointComment: (id, carried, body) =>
-    set((s) => {
-      const actions = s.actions.map((a) =>
-        a.id === id && a.kind === 'comment'
-          ? { ...a, ledger: { ...a.ledger, carried, body, uploaded: true } }
           : a,
       )
       const updated = actions.find((a) => a.id === id)

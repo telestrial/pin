@@ -1,14 +1,11 @@
-// Writing a comment: forming the intent, and nothing else.
+// Comments as this identity holds them, and the shapes a comment is named in.
 //
-// One local doc write, the same shape a gesture takes. No Sia, no network, no journal —
-// the record IS the intent, and everything after it belongs to the Curator: publishing the
-// blob a crawl reads, knocking it through to the author, and being told when it goes. Its
-// deliver loop wakes on a write to this collection, so a comment leaves within seconds of
-// being written rather than at the next cadence.
-//
-// That division is why there is no "sending" state to model here. A comment is written or
-// it isn't; whether the author has taken it in is a question about THEIR surface, answered
-// by reading what they publish.
+// Writing one is a Curator command (`comment`, see `CommentThread`): its words and files go
+// up, then the Curator signs and writes the record — sealed, and naming whose post it is, as
+// what it knows of the channel says. Everything after the record is the Curator's too:
+// publishing the blob a crawl reads, knocking it through to the author, and being told when
+// it goes. Whether the author has taken it in is a question about THEIR surface, answered by
+// reading what they publish.
 
 import {
   comment_collection,
@@ -16,14 +13,13 @@ import {
   max_comment_attachments,
   max_comment_bytes,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import type { SiaClient } from '../core/siaClient'
 import type { ItemType } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinInput } from '../stores/pin'
+import { type CommentOn, call } from './api'
 import type { PublishedComment } from './channelConversations'
 import { getRecord, listRecords, openDocs } from './docs'
-import type { EndorsedItem, ReferenceAuthor } from './engagement'
-import { commentCommand, withdrawCommentCommand } from './gestures'
+import type { EndorsedItem } from './engagement'
 import { LIBRARY_CHANNEL } from './pinUpload'
 import { rememberWithdrawn } from './withdrawn'
 
@@ -99,169 +95,12 @@ async function collection(): Promise<string> {
   return comment_collection()
 }
 
-/** A file picked for a comment, before it has anywhere to live. */
-export type CommentFileSource = {
-  bytes: Uint8Array
-  mimeType: string
-  filename?: string
-}
-
-/** One uploaded file: what the record carries, and what reclaims it.
- *
- *  The object id is deliberately NOT in the record. A reader has no use for it — it names
- *  the object inside the commenter's own Sia scope, and what a reader needs is the share URL
- *  — while the commenter needs it to give the bytes back later. So it travels beside the
- *  attachment rather than inside it. */
-export type UploadedCommentFile = {
-  attachment: CommentAttachment
-  /** Absent when the bytes were already in this scope for another reason — an armed library
-   *  item, referenced rather than uploaded. Those must never enter the reclaim mark: the
-   *  library still holds them, so giving them back on withdrawal would delete a pin. */
-  objectID?: string
-}
-
-/** Put a comment's files on Sia, ready for a record to name them.
- *
- *  Bytes first and the record afterwards, which is the ordering every create in this
- *  codebase takes: a record must never name bytes that failed to land, and an outage should
- *  surface before anything commits.
- *
- *  Bin-packed through one upload rather than one apiece, the same as a post's attachments —
- *  Sia allocates in ~40 MiB slabs, so three small files uploaded separately would pay for
- *  three of them.
- *
- *  Refuses more files than a host would take, here rather than at the signature: finding out
- *  afterwards would mean having uploaded them first. */
-export async function uploadCommentFiles(
-  client: SiaClient,
-  sources: CommentFileSource[],
-  onProgress?: () => void,
-): Promise<UploadedCommentFile[]> {
-  return (await uploadComment(client, '', sources, onProgress)).files
-}
-
-/** The Sia object a comment's words were uploaded as. */
-export type CommentBodyObject = { id: string; url: string }
-
-/** Upload a comment's words and files before its record, the way a post's are, in one
- *  packed upload so they share slabs. The words' object is what makes the comment pinnable,
- *  with its author as pin #1; none for a comment with no words. */
-export async function uploadComment(
-  client: SiaClient,
-  body: string,
-  sources: CommentFileSource[],
-  onProgress?: () => void,
-): Promise<{ body: CommentBodyObject | null; files: UploadedCommentFile[] }> {
-  const max = await maxCommentAttachments()
-  if (sources.length > max) {
-    throw new Error(`A comment can carry at most ${max} files`)
-  }
-  const words = body ? [new TextEncoder().encode(body)] : []
-  if (words.length === 0 && sources.length === 0)
-    return { body: null, files: [] }
-
-  const all = await client.uploadItemsPacked(
-    [...words, ...sources.map((s) => s.bytes)],
-    onProgress,
-  )
-  const uploaded = all.slice(words.length)
-  return {
-    body: words.length > 0 ? { id: all[0].id, url: all[0].itemURL } : null,
-    files: sources.map((source, i) => ({
-      attachment: {
-        url: uploaded[i].itemURL,
-        mimeType: source.mimeType,
-        filename: source.filename,
-        byteSize: source.bytes.length,
-        contentHash: uploaded[i].contentHash,
-      },
-      objectID: uploaded[i].id,
-    })),
-  }
-}
-
-/** Which channel's key must seal a comment on this channel, or null to publish it as it
- *  stands.
- *
- *  The Curator publishes every comment this identity wrote into a blob the directory points
- *  at, and that blob is world-readable by design. For a comment on a PUBLIC post that is
- *  right — the words are as public as the post, and a stranger holding no key is exactly who
- *  has to be able to read them for the count to be auditable. For a post on a channel that
- *  is not public it would put a private conversation's words in front of anyone who resolved
- *  this identity. So the record goes into that blob sealed, under the key of the channel the
- *  post is on: whoever can read the post can read what was said on it, and nobody else, with
- *  no key to hand out.
- *
- *  Same input and same safe direction as `referenceAuthorFor`: only a manifest that SAYS
- *  public is treated as public. A manifest with no visibility field reads as obscure, which
- *  is the convention every reader here follows, and one that hasn't loaded reads as unknown —
- *  and unknown seals, because being sealed costs a reader who holds no key nothing they were
- *  promised, where being in the clear cannot be taken back. */
-export async function sealChannelFor(
-  channelID: string,
-): Promise<string | null> {
-  const { knownChannel } = await import('./sightings')
-  const channel = await knownChannel(channelID)
-  return channel?.visibility === 'public' ? null : channelID
-}
-
-/** Whose channel a post is on, from the manifest this identity holds or the sighting it
- *  recorded — at any visibility, unlike `referenceAuthorFor`. Undefined when neither is
- *  held, which leaves the comment naming no post: it still says what it says, and only its
- *  way back is lost. */
-async function postAuthorFor(channelID: string): Promise<string | undefined> {
-  const { knownChannel } = await import('./sightings')
-  return (await knownChannel(channelID))?.author
-}
-
-/** Sign and store one comment, answering with its id.
- *
- *  A fresh record every time, unlike a gesture: a gesture is a singleton at its address, so
- *  re-making one rewrites it, where saying something twice is two things said. The id comes
- *  from Rust with the record rather than being derived here, so the address this writes to
- *  is the one the Curator will look for. */
-export async function writeComment(
-  appKeyHex: string,
-  item: EndorsedItem,
-  referenceAuthor: ReferenceAuthor,
-  body: string,
-  carried: UploadedCommentFile[] = [],
-  facets: CommentFacet[] = [],
-  now = new Date().toISOString(),
-  bodyObject: CommentBodyObject | null = null,
-): Promise<string> {
-  await openDocs(appKeyHex)
-  // What is said, and what only this screen knows: whose channel the post is on (named on
-  // every comment, a reply included, so whoever it reaches can go to where it was said),
-  // whether that channel is public (the reference), and whether the comment is sealed. The
-  // Curator signs it, and writes the seal and files marks before the record.
-  //
-  // Only what this comment MINTED goes in `minted`: a file referenced out of the library
-  // came with its own reason to exist, and naming it would make withdrawing the comment
-  // delete bytes the library still points at.
-  return commentCommand(
-    appKeyHex,
-    {
-      item,
-      reference: item.comment ? null : referenceAuthor,
-      postAuthor: (await postAuthorFor(item.channelID)) ?? null,
-      body,
-      attachments: carried.map((c) => c.attachment),
-      facets,
-      sealChannel: await sealChannelFor(item.channelID),
-      minted: carried.map((c) => c.objectID).filter((id): id is string => !!id),
-      bodyObject,
-    },
-    now,
-  )
-}
-
 /** Take one comment back.
  *
- *  Deleting the record is the whole of it. The author's crawl notices the absence, and for
- *  an author who learned of it by knock the deliver loop's orphan sweep tells them — the
- *  same two routes a withdrawn gesture takes, and the reason nothing here has to reach the
- *  network either. */
+ *  Deleting the record is the whole of it; the Curator's delivery tells whoever it reached.
+ *  Remembered first, as a withdrawn gesture is: on web the deletion is durable only once the
+ *  snapshot catches up, and the boot restore would otherwise put the comment back (see
+ *  `lib/withdrawn`). */
 export async function withdrawComment(
   appKeyHex: string,
   item: EndorsedItem,
@@ -270,13 +109,29 @@ export async function withdrawComment(
   await ensureWasm()
   await openDocs(appKeyHex)
   const rkey = comment_rkey(await subjectFor(item), commentID)
-  // Remembered before the delete, for the reason a withdrawn gesture is: on web the
-  // deletion is durable only once the snapshot catches up, and the boot restore would
-  // otherwise put the comment back. See `lib/withdrawn`. The Curator deletes the record and
-  // its seal mark, and leaves the files mark: once the record is gone it is the only thing
-  // that still knows which objects to give back.
   rememberWithdrawn(await collection(), rkey)
-  await withdrawCommentCommand(appKeyHex, item, commentID)
+  const answer = await call({
+    verb: 'withdraw-comment',
+    on: commentOn(item),
+    commentID,
+  })
+  if (answer.error) throw new Error(answer.error.message)
+}
+
+/** What a comment on `item` is said on, as a command names it. */
+export function commentOn(item: EndorsedItem): CommentOn {
+  return {
+    channelID: item.channelID,
+    publishedAt: item.publishedAt,
+    ...(item.comment
+      ? {
+          comment: {
+            actor: item.comment.actor,
+            createdAt: item.comment.createdAt,
+          },
+        }
+      : {}),
+  }
 }
 
 /** Every comment this identity holds on `subject`, as it signed them.

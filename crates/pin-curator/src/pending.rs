@@ -85,6 +85,33 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Removed>,
     },
+    /// Say something on a post, or reply to something said on one: the words and any files
+    /// go up first, then the signed record is written, the way a post's bytes go up before
+    /// its channel names them.
+    Comment {
+        /// What it is said on.
+        on: CommentOn,
+        /// The version it answers: the content hash of what was on screen, as a gesture's.
+        version: String,
+        /// The words, as typed. May be empty when there are files.
+        body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        facets: Vec<pin_engagement::Facet>,
+        /// Its files, in the order they show: staged on a device, or held (a library item,
+        /// which it only names).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PostFile>,
+        /// When it was said, minted when the command was accepted. With this identity it is
+        /// the comment's address, so a retry writes the same record rather than a second one.
+        #[serde(rename = "createdAt")]
+        created_at: String,
+        /// The store holding the picked files, while any are to upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// What the upload made, recorded before the record names any of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload: Option<CommentUpload>,
+    },
     /// Publish a post to some of this identity's channels.
     PublishPost {
         #[serde(rename = "channelIDs")]
@@ -252,6 +279,60 @@ pub struct Removed {
     pub attachments: Vec<String>,
 }
 
+/// What a comment is said on: a post, or a comment under one, which a reply answers. The post
+/// is named either way, since a reply too names the post it sits under.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommentOn {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(rename = "publishedAt")]
+    pub published_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<CommentAddress>,
+}
+
+/// A comment's intrinsic address.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommentAddress {
+    pub actor: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
+
+impl CommentOn {
+    /// What a gesture or a comment on it names.
+    pub fn target(&self) -> crate::gesture::Endorsed {
+        match &self.comment {
+            Some(c) => crate::gesture::Endorsed::Comment {
+                actor: c.actor.clone(),
+                created_at: c.created_at.clone(),
+            },
+            None => crate::gesture::Endorsed::Post {
+                channel_id: self.channel_id.clone(),
+                published_at: self.published_at.clone(),
+                attachment: None,
+            },
+        }
+    }
+}
+
+/// What a comment's upload made.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentUpload {
+    /// The words' own object, `(id, url)`: what makes the comment pinnable. None for a
+    /// comment of files only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_object: Option<(String, String)>,
+    /// Its files as the record names them, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<pin_engagement::CommentAttachment>,
+    /// The objects the upload made for its files, to give back if it is withdrawn. Never a
+    /// held file, which has its own reason to exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minted: Vec<String>,
+}
+
 impl Work {
     /// The record a command writes when it is accepted.
     pub fn delete_post(channel_id: &str, published_at: &str) -> Self {
@@ -283,6 +364,11 @@ impl Work {
             }
             | Work::EditPost {
                 files, item: None, ..
+            }
+            | Work::Comment {
+                files,
+                upload: None,
+                ..
             } => files
                 .iter()
                 .filter_map(|f| match f {
@@ -495,6 +581,7 @@ pub async fn finish<P: Publisher>(
         match &pending.work {
             Work::DeletePost { .. } => delete_post(ctx, id, pending, now).await?,
             Work::RemoveFile { .. } => remove_file(ctx, id, pending, now).await?,
+            Work::Comment { .. } => comment(ctx, id, pending).await?,
             Work::PublishPost { .. } => publish_post(ctx, id, pending, now).await?,
             Work::EditPost { .. } => edit_post(ctx, id, pending, now).await?,
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
@@ -1308,6 +1395,9 @@ async fn cancelled_now<P: Publisher>(ctx: &PendingContext<P>, id: &str) -> bool 
 /// names them (`Staging::unused`). A delete is refused a cancel when asked, so one here has
 /// nothing to give back.
 async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Result<(), String> {
+    if let Work::Comment { .. } = &pending.work {
+        return cancel_comment(ctx, pending).await;
+    }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
             Work::PublishPost {
@@ -1393,6 +1483,228 @@ async fn give_back<P: Publisher>(
         .publisher
         .delete_objects(made_by_upload(files, item))
         .await;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} uploaded object(s) not deleted yet",
+            failed.len()
+        ))
+    }
+}
+
+/// The steps of a comment, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the words and the picked files in one packed upload — only on the device holding
+///    the files, when there are any — and record what it made.
+/// 2. WRITE the signed record, with its seal and reclaim marks before it
+///    (`gesture::comment_writes`). Whose post it is, whether it is public and whether the
+///    comment is sealed are worked out here, from what this identity knows of the channel
+///    (`sightings::known_channel`): a channel it knows nothing of seals, since sealed costs a
+///    reader holding no key nothing they were promised. Signed with the moment it was accepted,
+///    so writing it again writes the same record.
+/// 3. RELEASE the staged files.
+async fn comment<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+) -> Result<(), String> {
+    let Work::Comment {
+        on,
+        version,
+        body,
+        facets,
+        files,
+        created_at,
+        device,
+        upload,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+
+    // 1. Upload.
+    let upload = match upload {
+        Some(upload) => upload,
+        None => {
+            let upload = upload_comment(ctx, id, &body, &files, device.as_deref()).await?;
+            if let Work::Comment { upload: slot, .. } = &mut pending.work {
+                *slot = Some(upload.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            upload
+        }
+    };
+    if cancelled_now(ctx, id).await {
+        let mut cancelled = pending.clone();
+        cancelled.cancelled = true;
+        return cancel_comment(ctx, &cancelled).await;
+    }
+
+    // 2. Write.
+    let known = crate::sightings::known_channel(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &on.channel_id,
+    )
+    .await;
+    let public = known
+        .as_ref()
+        .is_some_and(|k| k.visibility == Some(pin_manifest::ChannelVisibility::Public));
+    let author = known.and_then(|k| k.author);
+    let target = on.target();
+    let draft = crate::gesture::CommentDraft {
+        // A reply carries none whatever its channel: `comment_writes` drops it.
+        reference: author.clone().filter(|_| public),
+        target,
+        post: (on.channel_id.clone(), on.published_at.clone()),
+        version,
+        post_author: author,
+        body,
+        attachments: upload.attachments,
+        facets,
+        seal_channel: (!public).then(|| on.channel_id.clone()),
+        minted: upload.minted,
+        body_object: upload.body_object,
+    };
+    crate::gesture::comment(&ctx.gestures(), &draft, &created_at).await?;
+
+    // 3. Release.
+    release_staged(ctx, &files, device.as_deref()).await
+}
+
+/// Upload a comment's words and picked files in one packed upload. Staged files are read on
+/// the device holding them; elsewhere this answers `WAITING_ON_DEVICE`. Nothing to upload —
+/// no words, and only held files — uploads nothing.
+async fn upload_comment<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    body: &str,
+    files: &[PostFile],
+    device: Option<&str>,
+) -> Result<CommentUpload, String> {
+    let staged: Vec<&str> = files
+        .iter()
+        .filter_map(|f| match f {
+            PostFile::Staged { staged_id, .. } => Some(staged_id.as_str()),
+            PostFile::Held(_) => None,
+        })
+        .collect();
+    let mut readers = Vec::with_capacity(staged.len() + 1);
+    let mut total = 0;
+    if !body.is_empty() {
+        total += body.len() as u64;
+        readers.push(StagedReader::from_bytes(body.as_bytes().to_vec()));
+    }
+    if !staged.is_empty() {
+        let here = ctx.staging_of(device).ok_or(WAITING_ON_DEVICE)?;
+        for staged_id in &staged {
+            total += here.size(staged_id).await?.unwrap_or(0);
+            readers.push(here.reader(staged_id).await?);
+        }
+    }
+    let uploaded = if readers.is_empty() {
+        Vec::new()
+    } else {
+        ctx.progress.start(id, pin_sia::packed_upload_shards(total));
+        let progress = ctx.progress.clone();
+        let shard_of = id.to_string();
+        let on_shard: pin_sia::ShardCallback = Arc::new(move || progress.sent(&shard_of));
+        let uploaded = ctx.publisher.upload(readers, Some(on_shard)).await;
+        ctx.progress.end(id);
+        uploaded?
+    };
+    let mut uploaded = uploaded.into_iter();
+    let body_object = if body.is_empty() {
+        None
+    } else {
+        let words = uploaded.next().ok_or("the upload answered nothing")?;
+        Some((words.id, words.item_url))
+    };
+    let mut attachments = Vec::with_capacity(files.len());
+    let mut minted = Vec::new();
+    for file in files {
+        attachments.push(match file {
+            PostFile::Held(held) => pin_engagement::CommentAttachment {
+                url: held.url.clone(),
+                mime_type: held.mime_type.clone(),
+                filename: held.filename.clone(),
+                byte_size: held.byte_size,
+                content_hash: held
+                    .content_hash
+                    .clone()
+                    .ok_or("a held file names no content hash")?,
+            },
+            PostFile::Staged {
+                mime_type,
+                filename,
+                ..
+            } => {
+                let u = uploaded
+                    .next()
+                    .ok_or("the upload answered too few objects")?;
+                minted.push(u.id.clone());
+                pin_engagement::CommentAttachment {
+                    url: u.item_url,
+                    mime_type: mime_type.clone(),
+                    filename: filename.clone(),
+                    byte_size: u.byte_size,
+                    content_hash: u.content_hash,
+                }
+            }
+        });
+    }
+    Ok(CommentUpload {
+        body_object,
+        attachments,
+        minted,
+    })
+}
+
+/// Give back what a cancelled comment's upload made, unless its record was written first —
+/// then it stays, and taking it back is a withdrawal. Its staged files are released here
+/// when they are here.
+async fn cancel_comment<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    let Work::Comment {
+        on,
+        files,
+        created_at,
+        device,
+        upload,
+        ..
+    } = &pending.work
+    else {
+        return Ok(());
+    };
+    release_staged(ctx, files, device.as_deref()).await?;
+    let Some(upload) = upload else {
+        return Ok(());
+    };
+    let rkey = pin_derive::comment_rkey(
+        &on.target().subject(),
+        &pin_crypto::comment_subject(&crate::own_did(&ctx.app_key), created_at),
+    );
+    let written = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::COMMENT_COLLECTION,
+        &rkey,
+    )
+    .await?
+    .is_some();
+    if written {
+        log::info!("curator pending: a cancelled comment was written first; it stays");
+        return Ok(());
+    }
+    let mut made = upload.minted.clone();
+    made.extend(upload.body_object.iter().map(|(id, _)| id.clone()));
+    let failed = ctx.publisher.delete_objects(made).await;
     if failed.is_empty() {
         Ok(())
     } else {
@@ -3355,6 +3667,414 @@ mod tests {
             .await;
         assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
         assert_eq!(s.progress.json(), "{}");
+    }
+
+    mod comment {
+        use super::*;
+
+        const SAID_AT: &str = "2026-11-20T10:00:00.000Z";
+
+        fn on(channel_id: &str, reply: Option<(&str, &str)>) -> CommentOn {
+            CommentOn {
+                channel_id: channel_id.into(),
+                published_at: POST_AT.into(),
+                comment: reply.map(|(actor, at)| CommentAddress {
+                    actor: actor.into(),
+                    created_at: at.into(),
+                }),
+            }
+        }
+
+        fn say(on: CommentOn, body: &str, files: Vec<PostFile>, device: Option<&str>) -> Work {
+            Work::Comment {
+                on,
+                version: "hash-of-what-was-shown".into(),
+                body: body.into(),
+                facets: Vec::new(),
+                files,
+                created_at: SAID_AT.into(),
+                device: device.map(str::to_string),
+                upload: None,
+            }
+        }
+
+        impl Scene {
+            fn rkey_of(&self, on: &CommentOn) -> String {
+                pin_derive::comment_rkey(
+                    &on.target().subject(),
+                    &pin_crypto::comment_subject(&crate::own_did(&self.me.app_key), SAID_AT),
+                )
+            }
+
+            async fn held_in(&self, collection: &str, rkey: &str) -> Option<serde_json::Value> {
+                read_record(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    collection,
+                    rkey,
+                )
+                .await
+                .unwrap()
+                .map(|raw| serde_json::from_slice(&raw).unwrap())
+            }
+        }
+
+        #[tokio::test]
+        async fn a_comment_on_a_public_post_uploads_its_words_then_writes_its_record() {
+            let s = Scene::new().await;
+            let on = on(&s.main_id(), None);
+            s.accept_work("k1", say(on.clone(), "worth saying", vec![], None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.uploads(), vec![vec![b"worth saying".to_vec()]]);
+            let rkey = s.rkey_of(&on);
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &rkey)
+                .await
+                .expect("the record is written");
+            assert_eq!(record["body"], "worth saying");
+            assert_eq!(record["createdAt"], SAID_AT);
+            assert_eq!(record["version"], "hash-of-what-was-shown");
+            assert_eq!(record["bodyURL"], "sia://up0-0");
+            let me = crate::own_did(&s.me.app_key);
+            assert_eq!(
+                record["ref"]["didDht"],
+                me.as_str(),
+                "a public post is named"
+            );
+            assert_eq!(record["post"]["didDht"], me.as_str());
+            assert!(
+                s.held_in(pin_derive::COMMENT_SEAL_COLLECTION, &rkey)
+                    .await
+                    .is_none(),
+                "nothing to seal on a public channel"
+            );
+            assert_eq!(
+                s.held_in(pin_derive::COMMENT_OBJECT_COLLECTION, &rkey)
+                    .await
+                    .unwrap()["id"],
+                "up0-0"
+            );
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_comment_on_a_channel_known_of_nothing_is_sealed_and_names_nobody() {
+            let s = Scene::new().await;
+            let on = on("a-channel-never-seen", None);
+            s.accept_work("k1", say(on.clone(), "unsure", vec![], None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let rkey = s.rkey_of(&on);
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &rkey)
+                .await
+                .unwrap();
+            assert!(record.get("ref").is_none(), "{record}");
+            assert!(record.get("post").is_none(), "{record}");
+            assert_eq!(
+                s.held_in(pin_derive::COMMENT_SEAL_COLLECTION, &rkey)
+                    .await
+                    .unwrap()["channelID"],
+                "a-channel-never-seen"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_channel_only_visited_answers_from_what_the_visit_recorded() {
+            let s = Scene::new().await;
+            write_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::SIGHTING_COLLECTION,
+                &pin_derive::sighting_channel_rkey("their-channel"),
+                serde_json::to_vec(&serde_json::json!({
+                    "channelKey": "k",
+                    "name": "Theirs",
+                    "author": "did:dht:them",
+                    "visibility": "public",
+                    "comments": true,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let on = on("their-channel", None);
+            s.accept_work("k1", say(on.clone(), "nice", vec![], None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let rkey = s.rkey_of(&on);
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &rkey)
+                .await
+                .unwrap();
+            assert_eq!(record["ref"]["didDht"], "did:dht:them", "{record}");
+            assert_eq!(record["post"]["didDht"], "did:dht:them");
+            assert!(s
+                .held_in(pin_derive::COMMENT_SEAL_COLLECTION, &rkey)
+                .await
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn withdrawing_takes_the_record_and_its_seal_and_leaves_the_files_mark() {
+            let s = Scene::new().await;
+            let staging = Arc::new(Staging::memory());
+            let photo = staged(&staging, b"a photo").await;
+            let on = on("a-channel-never-seen", None);
+            s.accept_work(
+                "k1",
+                say(
+                    on.clone(),
+                    "regretted",
+                    vec![staged_file(&photo, "p.png")],
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0).await;
+            let rkey = s.rkey_of(&on);
+            let id = pin_crypto::comment_subject(&crate::own_did(&s.me.app_key), SAID_AT);
+
+            let answer = s
+                .command(
+                    "w1",
+                    serde_json::json!({
+                        "verb": "withdraw-comment",
+                        "on": { "channelID": "a-channel-never-seen", "publishedAt": POST_AT },
+                        "commentID": id,
+                    }),
+                )
+                .await;
+            assert!(answer.get("error").is_none(), "{answer}");
+            assert!(s
+                .held_in(pin_derive::COMMENT_COLLECTION, &rkey)
+                .await
+                .is_none());
+            assert!(s
+                .held_in(pin_derive::COMMENT_SEAL_COLLECTION, &rkey)
+                .await
+                .is_none());
+            assert!(
+                s.held_in(pin_derive::COMMENT_FILES_COLLECTION, &rkey)
+                    .await
+                    .is_some(),
+                "what to give back is still known"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_reply_names_its_post_and_carries_no_reference() {
+            let s = Scene::new().await;
+            let on = on(&s.main_id(), Some(("did:dht:someone", KEPT_AT)));
+            s.accept_work("k1", say(on.clone(), "and another thing", vec![], None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &s.rkey_of(&on))
+                .await
+                .unwrap();
+            assert!(record.get("ref").is_none(), "{record}");
+            assert_eq!(record["post"]["publishedAt"], POST_AT);
+        }
+
+        #[tokio::test]
+        async fn its_files_go_up_with_its_words_and_only_the_uploaded_ones_are_named_to_give_back()
+        {
+            let s = Scene::new().await;
+            let staging = Arc::new(Staging::memory());
+            let photo = staged(&staging, b"a photo").await;
+            let held = pin_manifest::AttachmentRef {
+                url: "sia://library".into(),
+                mime_type: "audio/mpeg".into(),
+                filename: Some("song.mp3".into()),
+                byte_size: 9,
+                content_hash: Some("hash-song".into()),
+                object_id: Some("library".into()),
+            };
+            let on = on(&s.main_id(), None);
+            s.accept_work(
+                "k1",
+                say(
+                    on.clone(),
+                    "look",
+                    vec![staged_file(&photo, "photo.png"), PostFile::Held(held)],
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            assert_eq!(
+                pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                    .await
+                    .finished,
+                1
+            );
+
+            assert_eq!(
+                s.uploads(),
+                vec![vec![b"look".to_vec(), b"a photo".to_vec()]],
+                "the library item is not uploaded"
+            );
+            let rkey = s.rkey_of(&on);
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &rkey)
+                .await
+                .unwrap();
+            let urls: Vec<&str> = record["attachments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["url"].as_str().unwrap())
+                .collect();
+            assert_eq!(urls, ["sia://up0-1", "sia://library"]);
+            assert_eq!(
+                s.held_in(pin_derive::COMMENT_FILES_COLLECTION, &rkey)
+                    .await
+                    .unwrap()["ids"],
+                serde_json::json!(["up0-1"])
+            );
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+        }
+
+        #[tokio::test]
+        async fn an_upload_already_recorded_is_not_made_again() {
+            let s = Scene::new().await;
+            let on = on(&s.main_id(), None);
+            let mut pending = Pending {
+                work: say(on.clone(), "once", vec![], None),
+                at: NOW.into(),
+                last_error: None,
+                cancelled: false,
+            };
+            if let Work::Comment { upload, .. } = &mut pending.work {
+                *upload = Some(CommentUpload {
+                    body_object: Some(("words".into(), "sia://words".into())),
+                    attachments: Vec::new(),
+                    minted: Vec::new(),
+                });
+            }
+            write_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &pin_derive::pending_rkey("k1"),
+                serde_json::to_vec(&pending).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.uploads().is_empty(), "not uploaded again");
+            let record = s
+                .held_in(pin_derive::COMMENT_COLLECTION, &s.rkey_of(&on))
+                .await
+                .unwrap();
+            assert_eq!(record["bodyURL"], "sia://words");
+        }
+
+        #[tokio::test]
+        async fn a_cancel_before_the_record_gives_back_what_the_upload_made() {
+            let s = Scene::new().await;
+            let on = on(&s.main_id(), None);
+            let mut pending = Pending {
+                work: say(on.clone(), "never mind", vec![], None),
+                at: NOW.into(),
+                last_error: None,
+                cancelled: true,
+            };
+            if let Work::Comment { upload, .. } = &mut pending.work {
+                *upload = Some(CommentUpload {
+                    body_object: Some(("words".into(), "sia://words".into())),
+                    attachments: Vec::new(),
+                    minted: vec!["photo".into()],
+                });
+            }
+            write_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &pin_derive::pending_rkey("k1"),
+                serde_json::to_vec(&pending).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted(), ["photo", "words"]);
+            assert!(s
+                .held_in(pin_derive::COMMENT_COLLECTION, &s.rkey_of(&on))
+                .await
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn accepting_mints_its_moment_and_refuses_what_could_never_be_written() {
+            let s = Scene::new().await;
+            let comment = |body: &str, files: serde_json::Value| {
+                serde_json::json!({
+                    "verb": "comment",
+                    "on": { "channelID": s.main_id(), "publishedAt": POST_AT },
+                    "version": "v",
+                    "body": body,
+                    "files": files,
+                })
+            };
+            let accepted = s.command("c1", comment("hi", serde_json::json!([]))).await;
+            assert_eq!(accepted["ok"]["createdAt"], NOW, "{accepted}");
+            assert_eq!(s.pending().await.len(), 1);
+            let file = serde_json::json!({
+                "from": "held", "url": "sia://f", "mimeType": "image/png",
+                "byteSize": 1, "contentHash": "h",
+            });
+            let wordless = s
+                .command("c0", comment("", serde_json::json!([file.clone()])))
+                .await;
+            assert!(wordless.get("error").is_none(), "files alone: {wordless}");
+            assert_eq!(s.pending().await.len(), 2);
+
+            // A file picked here and handed to the Curator: held on this device, which the
+            // comment then names as the one to upload it.
+            let staging = Staging::memory();
+            let photo = staged(&staging, b"photo").await;
+            let picked = s
+                .call(
+                    &staging,
+                    comment(
+                        "",
+                        serde_json::json!([{ "from": "staged", "stagedID": photo, "mimeType": "image/png" }]),
+                    ),
+                )
+                .await;
+            assert!(picked.get("error").is_none(), "a staged file: {picked}");
+            assert_eq!(s.pending().await.len(), 3);
+
+            let empty = s.command("c2", comment("", serde_json::json!([]))).await;
+            assert_eq!(empty["error"]["kind"], "invalid", "{empty}");
+            let long = s
+                .command(
+                    "c3",
+                    comment(
+                        &"x".repeat(pin_engagement::MAX_BODY_BYTES + 1),
+                        serde_json::json!([]),
+                    ),
+                )
+                .await;
+            assert_eq!(long["error"]["kind"], "invalid", "{long}");
+            let many = s
+                .command(
+                    "c4",
+                    comment(
+                        "",
+                        serde_json::json!(vec![file; pin_engagement::MAX_COMMENT_ATTACHMENTS + 1]),
+                    ),
+                )
+                .await;
+            assert_eq!(many["error"]["kind"], "invalid", "{many}");
+            assert_eq!(s.pending().await.len(), 3, "nothing refused is held");
+        }
     }
 
     mod remove_file {

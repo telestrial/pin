@@ -1213,6 +1213,75 @@ pub async fn channel_sighting(
     .await
 }
 
+/// What this identity knows of a channel: whose it is and whether it is public. The rules a
+/// comment on one of its posts follows — whether it is sealed, whether it names the post's
+/// author in the clear — are decided from this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownChannel {
+    pub author: Option<String>,
+    pub visibility: Option<ChannelVisibility>,
+}
+
+/// What this identity knows of a channel right now, in the order the frontend's
+/// `knownChannel` asks: one of its own, else the manifest it holds for a channel it reads,
+/// else what a visit recorded, else nothing. A manifest wins over a sighting because it is
+/// kept current, where a sighting is as old as the last visit.
+pub async fn known_channel(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    channel_id: &str,
+) -> Option<KnownChannel> {
+    let settings = crate::settings::read(doc, blobs, author_id, app_key)
+        .await
+        .ok()
+        .flatten();
+    if let Some(settings) = &settings {
+        if let Some(own) = settings
+            .own_channels
+            .iter()
+            .find(|c| c.channel_id == channel_id)
+        {
+            return Some(KnownChannel {
+                author: Some(crate::own_did(app_key)),
+                visibility: serde_json::from_value(serde_json::Value::String(
+                    own.record.visibility.clone(),
+                ))
+                .ok(),
+            });
+        }
+        let view = crate::SettingsView::from(settings);
+        let reading = crate::reading::read_now(doc, blobs, author_id, &view).await;
+        if let Some(c) = reading.channels.iter().find(|c| c.channel_id == channel_id) {
+            if let Some(author) = &c.did_dht {
+                if let Some(m) = crate::open_cached_manifest(
+                    doc,
+                    blobs,
+                    author_id,
+                    app_key,
+                    channel_id,
+                    &c.channel_key,
+                    author,
+                )
+                .await
+                {
+                    return Some(KnownChannel {
+                        author: Some(author.clone()),
+                        visibility: m.visibility,
+                    });
+                }
+            }
+        }
+    }
+    channel_sighting(doc, blobs, author_id, channel_id)
+        .await
+        .map(|s| KnownChannel {
+            author: Some(s.author),
+            visibility: s.visibility,
+        })
+}
+
 /// A person's sighting, when one is held.
 pub async fn person_sighting(
     doc: &Doc,

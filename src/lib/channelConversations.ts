@@ -81,16 +81,28 @@ export type Conversation = {
 /** A published conversation with this identity's own comments on the same subject that it
  *  does not carry yet, newest first: your own words show the moment you write them, and
  *  the host's copy takes over once it publishes them. Matched by signature, which names one
- *  record exactly. Null only when there is nothing to show at all. */
+ *  record exactly. Null only when there is nothing to show at all.
+ *
+ *  And without what `me` took back: a comment by `me` that the host still publishes and
+ *  `me` holds no record of is one withdrawn, here or on another device, and the host's copy
+ *  is only what was last read of it. `me` is null when holding no record says nothing —
+ *  before the doc is restored, its own records are not back yet. */
 export function withOwnComments(
   published: Conversation | null,
   own: PublishedComment[],
+  me: string | null,
 ): Conversation | null {
-  const carried = new Set(published?.comments.map((c) => c.sig) ?? [])
+  const held = new Set(own.map((c) => c.sig))
+  const kept =
+    published && me !== null
+      ? published.comments.filter((c) => c.actor !== me || held.has(c.sig))
+      : (published?.comments ?? [])
+  const carried = new Set(kept.map((c) => c.sig))
   const missing = own.filter((c) => !carried.has(c.sig))
-  if (missing.length === 0) return published
+  if (missing.length === 0 && kept.length === (published?.comments.length ?? 0))
+    return published
   return {
-    comments: [...(published?.comments ?? []), ...missing].sort((a, b) =>
+    comments: [...kept, ...missing].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     ),
     updatedAt: published?.updatedAt ?? '',

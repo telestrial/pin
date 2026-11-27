@@ -9,10 +9,8 @@
 import {
   ask_after_own_act,
   comment_collection,
-  comment_command,
   endorse_collection,
   endorse_gesture,
-  withdraw_comment_command,
   withdraw_gesture,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
@@ -80,56 +78,4 @@ export async function isOwnActCollection(collection: string): Promise<boolean> {
   return (
     collection === endorse_collection() || collection === comment_collection()
   )
-}
-
-/** A comment as handed to the Curator: what it is on, what it says, and what only the screen
- *  knows. Field names are `pin_curator::CommentDraft`'s, as its parser reads them. */
-export type CommentDraft = {
-  item: EndorsedItem
-  /** The channel author's did:dht, on a public post only. */
-  reference: string | null
-  /** Whose channel the post is on, at any visibility, when the screen knows. */
-  postAuthor: string | null
-  body: string
-  attachments: unknown[]
-  facets: unknown[]
-  /** The channel whose key it is sealed under, when its channel is not public. */
-  sealChannel: string | null
-  /** Sia objects this comment uploaded for its files. */
-  minted: string[]
-  /** The Sia object its words were uploaded as before the record, as a post's are. */
-  bodyObject?: { id: string; url: string } | null
-}
-
-/** Write a comment through the Curator — its marks and its record, in the Curator's order —
- *  which then asks delivery and the directory to run now. Answers its id. */
-export async function commentCommand(
-  appKeyHex: string,
-  draft: CommentDraft,
-  now: string,
-): Promise<string> {
-  const draftJson = JSON.stringify(draft)
-  if (inTauri()) {
-    return call<string>('curator_comment', { appKeyHex, draftJson, now })
-  }
-  await ensureWasm()
-  return comment_command(appKeyHex, draftJson, now)
-}
-
-/** Take a comment back through the Curator. Not holding it is not an error. */
-export async function withdrawCommentCommand(
-  appKeyHex: string,
-  item: EndorsedItem,
-  commentID: string,
-): Promise<void> {
-  const itemJson = JSON.stringify(item)
-  if (inTauri()) {
-    return call<void>('curator_withdraw_comment', {
-      appKeyHex,
-      itemJson,
-      commentId: commentID,
-    })
-  }
-  await ensureWasm()
-  return withdraw_comment_command(appKeyHex, itemJson, commentID)
 }

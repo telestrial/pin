@@ -600,22 +600,6 @@ pub fn comment_withdrawal(target: &Endorsed, comment_id: &str) -> Vec<(&'static 
     ]
 }
 
-/// Take a comment back, then ask delivery to tell whoever it reached and the directory to
-/// drop it. Not holding it is not an error.
-pub async fn withdraw_comment(
-    ctx: &GestureContext,
-    target: &Endorsed,
-    comment_id: &str,
-) -> Result<(), String> {
-    for (collection, rkey) in comment_withdrawal(target, comment_id) {
-        delete_record(&ctx.doc, ctx.author_id, collection, &rkey).await?;
-    }
-    ctx.asks.deliver();
-    ctx.asks.publish_directory();
-    ctx.asks.engage();
-    Ok(())
-}
-
 /// Whether a held record disagrees with what would be written now.
 ///
 /// The attachment is compared only when there IS a reference to carry it: a hash-only
@@ -957,23 +941,16 @@ mod tests {
         assert!(held(pin_derive::COMMENT_SEAL_COLLECTION).await);
         assert!(held(pin_derive::COMMENT_FILES_COLLECTION).await);
 
-        let _ = (
-            identity.0.try_recv(),
-            deliver.0.try_recv(),
-            engagement.0.try_recv(),
-        );
-        withdraw_comment(&ctx, &d.target, &id)
-            .await
-            .expect("withdraw");
+        for (collection, rkey) in comment_withdrawal(&d.target, &id) {
+            crate::delete_record(&me.doc, me.author_id, collection, &rkey)
+                .await
+                .unwrap();
+        }
         assert!(!held(pin_derive::COMMENT_COLLECTION).await);
         assert!(!held(pin_derive::COMMENT_SEAL_COLLECTION).await);
         assert!(
             held(pin_derive::COMMENT_FILES_COLLECTION).await,
             "the files mark outlives the record"
-        );
-        assert_eq!(
-            (identity.0.len(), deliver.0.len(), engagement.0.len()),
-            (1, 1, 1)
         );
     }
 

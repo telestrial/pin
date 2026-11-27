@@ -5,7 +5,12 @@ import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
 import { useFeedStore } from '../../stores/feed'
 import { postKey, usePendingStore } from '../../stores/pending'
-import { pendingProgress, read, readCollections } from '../api'
+import {
+  type PendingCommand,
+  pendingProgress,
+  read,
+  readCollections,
+} from '../api'
 import { openDocs, subscribeDocChanges } from '../docs'
 
 // The commands the Curator has accepted and not finished, kept current from it — the same
@@ -133,6 +138,36 @@ function removingKey(channelID: string, publishedAt: string, url: string) {
   return `${postKey(channelID, publishedAt)}|${url}`
 }
 
+/** The comments this identity is posting on `on`, oldest first: shown in its thread from
+ *  the press, until the record they become is written. */
+export function usePostingComments(on: {
+  channelID: string
+  publishedAt: string
+  comment?: { actor: string; createdAt: string }
+}): Extract<PendingCommand, { verb: 'comment' }>[] {
+  const commands = usePendingStore((s) => s.commands)
+  return useMemo(
+    () =>
+      commands.flatMap((c) =>
+        c.verb === 'comment' &&
+        !c.cancelled &&
+        c.on.channelID === on.channelID &&
+        c.on.publishedAt === on.publishedAt &&
+        c.on.comment?.actor === on.comment?.actor &&
+        c.on.comment?.createdAt === on.comment?.createdAt
+          ? [c]
+          : [],
+      ),
+    [
+      commands,
+      on.channelID,
+      on.publishedAt,
+      on.comment?.actor,
+      on.comment?.createdAt,
+    ],
+  )
+}
+
 /** Rows for the posts this identity is publishing, one per channel each goes to: on screen
  *  from the press, until the channel holds the post (`withPublishing` drops them then). */
 export function usePublishing(): FeedEntry[] {
@@ -172,7 +207,9 @@ export function usePendingProgress(): Record<string, [number, number]> {
   const uploading = usePendingStore((s) =>
     s.commands.some(
       (c) =>
-        (c.verb === 'publish-post' || c.verb === 'edit-post') &&
+        (c.verb === 'publish-post' ||
+          c.verb === 'edit-post' ||
+          c.verb === 'comment') &&
         !c.uploaded &&
         !c.cancelled,
     ),

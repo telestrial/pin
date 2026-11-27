@@ -160,6 +160,32 @@ pub enum Command {
         url: String,
     },
 
+    /// Say something on a post, or reply to something said on one: words, files, or both.
+    /// ACCEPTED here, with the moment it was said — which with this identity is its address —
+    /// and finished by the pending loop: the words and files go up from the device that
+    /// staged them, then the signed record is written. Whether it is sealed and whose post it
+    /// names are the Curator's to work out.
+    Comment {
+        on: crate::pending::CommentOn,
+        /// The content hash of what it answers, as shown — as a gesture's version.
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        facets: Vec<pin_engagement::Facet>,
+        #[serde(default)]
+        files: Vec<crate::pending::PostFile>,
+    },
+
+    /// Take back something this identity said: its record goes, and delivery tells whoever it
+    /// reached. Its files mark stays, being the only thing that still knows what to give back.
+    WithdrawComment {
+        on: crate::pending::CommentOn,
+        #[serde(rename = "commentID")]
+        comment_id: String,
+    },
+
     /// Publish a post — words, files, or both — to some of this identity's channels.
     /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
     /// the files go up from the device that staged them, then each channel is committed to.
@@ -352,6 +378,8 @@ pub enum Ask {
     Resolve(String),
     /// The pending loop, which finishes a command accepted as `pending/`.
     Pending,
+    /// The deliver loop, which knocks whoever an own act reached.
+    Deliver,
 }
 
 /// What a command answers when it changed nothing.
@@ -818,6 +846,93 @@ pub fn plan(
             ))
         }
 
+        Command::Comment {
+            on,
+            version,
+            body,
+            facets,
+            files,
+        } => {
+            if body.is_empty() && files.is_empty() {
+                return Err(invalid("a comment is words, files, or both"));
+            }
+            if files.len() > pin_engagement::MAX_COMMENT_ATTACHMENTS {
+                return Err(invalid(&format!(
+                    "a comment can carry at most {} files",
+                    pin_engagement::MAX_COMMENT_ATTACHMENTS
+                )));
+            }
+            if files
+                .iter()
+                .any(|f| matches!(f, crate::pending::PostFile::Held(a) if a.content_hash.is_none()))
+            {
+                return Err(invalid("a held file names no content hash"));
+            }
+            // Signed once here, with a stand-in for each file, so what a receiver would refuse —
+            // words over the limit, a mention that does not point at them — is refused now
+            // rather than retried forever by the loop.
+            crate::gesture::comment_writes(
+                app_key,
+                &crate::gesture::CommentDraft {
+                    target: on.target(),
+                    post: (on.channel_id.clone(), on.published_at.clone()),
+                    version: version.clone(),
+                    reference: None,
+                    post_author: None,
+                    body: body.clone(),
+                    attachments: files
+                        .iter()
+                        .map(|_| pin_engagement::CommentAttachment {
+                            url: "sia://stand-in".into(),
+                            mime_type: "application/octet-stream".into(),
+                            filename: None,
+                            byte_size: 1,
+                            content_hash: "stand-in".into(),
+                        })
+                        .collect(),
+                    facets: facets.clone(),
+                    seal_channel: None,
+                    minted: Vec::new(),
+                    body_object: None,
+                },
+                now,
+            )
+            .map_err(|e| invalid(&e))?;
+            let device = post_files(body, files, local)?;
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::Comment {
+                    on: on.clone(),
+                    version: version.clone(),
+                    body: body.clone(),
+                    facets: facets.clone(),
+                    files: files.clone(),
+                    created_at: now.into(),
+                    device,
+                    upload: None,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
+            };
+            Ok(Planned {
+                ok: serde_json::json!({ "createdAt": now }),
+                writes: vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                asks: vec![Ask::Pending],
+            })
+        }
+
+        Command::WithdrawComment { on, comment_id } => Ok(changed(
+            crate::gesture::comment_withdrawal(&on.target(), comment_id)
+                .into_iter()
+                .map(|(collection, rkey)| delete(collection, &rkey))
+                .collect(),
+            vec![Ask::Deliver, Ask::Directory, Ask::Engage],
+        )),
+
         Command::RemoveFile {
             channel_id,
             published_at,
@@ -1146,6 +1261,7 @@ async fn run(
             Ask::Pull => ctx.asks.climb(),
             Ask::Resolve(did) => ctx.asks.resolve(&did, crate::Priority::First),
             Ask::Pending => ctx.asks.finish_pending(),
+            Ask::Deliver => ctx.asks.deliver(),
         }
     }
     Ok(planned.ok)
@@ -1245,7 +1361,10 @@ async fn local_for(
         });
     };
     let mut staged = std::collections::HashSet::new();
-    if let Command::PublishPost { files, .. } | Command::EditPost { files, .. } = command {
+    if let Command::PublishPost { files, .. }
+    | Command::EditPost { files, .. }
+    | Command::Comment { files, .. } = command
+    {
         for file in files {
             if let crate::pending::PostFile::Staged { staged_id, .. } = file {
                 let held = staging
@@ -1432,6 +1551,14 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                         | crate::pending::Work::EditPost { .. }
                 ) {
                     o.insert("uploaded".into(), o.contains_key("item").into());
+                }
+                if let Some(upload) = o.remove("upload") {
+                    o.insert("uploaded".into(), true.into());
+                    if let Some(attachments) = upload.get("attachments").cloned() {
+                        o.insert("attachments".into(), attachments);
+                    }
+                } else if matches!(p.work, crate::pending::Work::Comment { .. }) {
+                    o.insert("uploaded".into(), false.into());
                 }
                 if let Some(attachments) = o.get("item").and_then(|i| i.get("attachments")).cloned()
                 {
