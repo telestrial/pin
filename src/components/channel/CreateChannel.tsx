@@ -1,10 +1,6 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
-import { newChannelKey } from '../../core/channels'
-import { channelKeyFromBase64, deriveChannelID } from '../../core/crypto'
 import type { ChannelVisibility } from '../../core/types'
-import { deriveDidDht } from '../../lib/pkarr'
-import { useActionStore } from '../../stores/actionQueue'
-import { useAuthStore } from '../../stores/auth'
+import { command, type ImagePick, stage } from '../../lib/api'
 import { FormCard } from '../ui/FormCard'
 
 const ACCEPTED_COVER_MIMES = ['image/jpeg', 'image/png', 'image/webp']
@@ -20,10 +16,6 @@ export function CreateChannel({
   sidebar?: React.ReactNode
   rightSidebar?: React.ReactNode
 }) {
-  const client = useAuthStore((s) => s.client)
-  const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
-  const enqueueChannelCreate = useActionStore((s) => s.enqueueChannelCreate)
-
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [visibility, setVisibility] = useState<ChannelVisibility>('public')
@@ -80,36 +72,31 @@ export function CreateChannel({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!client || !storedKeyHex) return
     const trimmedName = name.trim()
     if (!trimmedName) return
     setSubmitting(true)
     setError(null)
     try {
-      const toSource = async (f: File | null) =>
-        f
-          ? { bytes: new Uint8Array(await f.arrayBuffer()), mimeType: f.type }
-          : undefined
-      // Derive our did:dht (from the AppKey — same identity the Curator / identity-doc
-      // use) up front: it's stamped into the manifest as the iroh-world author identity
-      // AND carried in the shareable capability link.
-      const { did } = await deriveDidDht(Uint8Array.fromHex(storedKeyHex))
-      // K, here rather than in the handler — see `ChannelCreateIntent`. The channel's
-      // address falls out of it, so the sidebar can show the channel being set up under
-      // the same channelID the finished entry will take.
-      const channelKey = await newChannelKey()
-      const channelID = await deriveChannelID(channelKeyFromBase64(channelKey))
-
-      enqueueChannelCreate({
-        channelKey,
-        channelID,
+      // The images are handed to the Curator on this device, then one command: it mints the
+      // channel's key, uploads them, publishes the manifest and records the channel as
+      // yours. The sidebar shows it being set up until then.
+      const pick = async (f: File | null): Promise<ImagePick | undefined> => {
+        if (!f) return undefined
+        const staged = await stage(f)
+        if (staged.error) throw new Error(staged.error.message)
+        return { stagedID: staged.ok.stagedID, mimeType: f.type }
+      }
+      const avatar = await pick(avatarFile)
+      const cover = await pick(coverFile)
+      await command({
+        verb: 'create-channel',
         name: trimmedName,
-        description: description.trim(),
+        // Trimmed by the Curator, which owns the rule.
+        description,
         visibility,
         showOnProfile,
-        authorDidDht: did,
-        avatar: await toSource(avatarFile),
-        cover: await toSource(coverFile),
+        ...(avatar ? { avatar } : {}),
+        ...(cover ? { cover } : {}),
       })
       onCreated()
     } catch (e) {
@@ -273,14 +260,6 @@ export function CreateChannel({
 
         {error && (
           <p className="text-red-600 text-sm wrap-break-word">{error}</p>
-        )}
-
-        {submitting && (
-          <p className="text-neutral-500 text-xs">
-            {avatarFile || coverFile
-              ? 'Uploading image(s) to Sia, encrypting the manifest, publishing the locator.'
-              : 'Generating the channel key, encrypting the manifest, publishing the locator.'}
-          </p>
         )}
 
         <button

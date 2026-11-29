@@ -29,7 +29,6 @@ import { HomeFeed } from '../components/HomeFeed'
 import { PinSidebar } from '../components/pin/PinSidebar'
 import { appendItemToChannel, buildItemRef } from '../core/channels'
 import type { ItemRef } from '../core/types'
-import { command } from '../lib/api'
 import { commitChannelManifest } from '../lib/channelLocator'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { usePendingStore } from '../stores/pending'
@@ -40,6 +39,7 @@ import {
   type FakeAccount,
   loadChannelManifest,
   mountAs,
+  recordOwnChannel,
   resetAllStores,
   settingsFromCurator,
 } from './setupFakeApp'
@@ -91,8 +91,7 @@ async function owningAPostWithFiles() {
 
   mountAs(me)
   stops.push(await settingsFromCurator(me))
-  await command({
-    verb: 'record-own-channel',
+  await recordOwnChannel(me, {
     channelKey: channel.channelKey,
     name: 'Mine',
     visibility: 'public',

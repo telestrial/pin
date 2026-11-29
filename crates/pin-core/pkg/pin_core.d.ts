@@ -739,6 +739,15 @@ export function open(app_key_hex: string): Promise<string>;
 export function open_channel_doc(ns_seed_hex: string): Promise<string>;
 
 /**
+ * What makes a channel this identity's own — owned, watched and, unless secret, followed
+ * (`pin_curator::api::own_channel_writes`) — as `{channelID, writes: [{collection, rkey,
+ * value}]}`, each value the exact text to store. For the integration tier's map and the sync
+ * harness, which stand up an owned channel with no Sia; the create-channel loop writes the
+ * same.
+ */
+export function own_channel_writes(app_key_hex: string, channel_key_b64: string, name: string, visibility: string, show_on_profile: boolean, at: string): string;
+
+/**
  * A pending record marked cancelled — what a `cancel` write does, for the integration
  * tier's map. `None` when the record does not read.
  */
@@ -1365,6 +1374,7 @@ export interface InitOutput {
     readonly moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly open: (a: number, b: number) => any;
     readonly open_channel_doc: (a: number, b: number) => any;
+    readonly own_channel_writes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly pending_cancelled: (a: number, b: number) => [number, number];
     readonly pending_progress: () => [number, number];
     readonly person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];

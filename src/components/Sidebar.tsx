@@ -1,34 +1,38 @@
-import { Plus, RotateCw, X } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { isMembersOnly } from '../core/channels'
+import { call, type PendingCommand } from '../lib/api'
 import { useActivity } from '../lib/hooks/useActivity'
 import { useFollowing } from '../lib/hooks/useFollowing'
+import { usePendingProgress } from '../lib/hooks/usePending'
 import { usePendingRequests } from '../lib/hooks/usePendingRequests'
-import {
-  type Action,
-  type ChannelCreateAction,
-  CREATE_PHASE_UPLOADING,
-  useActionStore,
-} from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
+import { usePendingStore, WAITING_ON_DEVICE } from '../stores/pending'
+import { useToastStore } from '../stores/toast'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 import { Invitations } from './Invitations'
 
 const CAP = 10
 
-// What a channel being set up is doing, in words. The journal runs one action at a time,
-// so a create queued behind a post still uploading is WAITING, and saying so is the
-// difference between a row that reads as slow and one that reads as stuck.
-function settingUpStatus(a: ChannelCreateAction, actions: Action[]): string {
-  if (a.state === 'failed') return "Couldn't set up"
-  if (a.state === 'pending') {
-    const busy = actions.some((x) => x.state === 'running' && x.id !== a.id)
-    return busy ? 'Waiting for another upload…' : 'Starting…'
+type CreatingChannel = Extract<PendingCommand, { verb: 'create-channel' }>
+
+// What a channel being set up is doing, in words. The Curator retries a failing step by
+// itself, so a failure reads as retrying rather than as an end.
+function settingUpStatus(
+  c: CreatingChannel,
+  progress: [number, number] | undefined,
+): string {
+  if (c.cancelled) return 'Cancelling…'
+  if (c.lastError === WAITING_ON_DEVICE) {
+    return 'Waiting on the device that has its images'
   }
-  if (a.phase === CREATE_PHASE_UPLOADING) {
-    return `${CREATE_PHASE_UPLOADING} · ${Math.round(a.progress)}%`
+  if (c.lastError) return "Couldn't set up yet — retrying"
+  if (!c.uploaded && (c.avatar || c.cover)) {
+    if (!progress) return 'Uploading…'
+    const [sent, expected] = progress
+    return `Uploading · ${Math.min(99, Math.floor((sent / Math.max(expected, 1)) * 100))}%`
   }
-  return a.phase ? `${a.phase}…` : 'Setting up…'
+  return 'Setting up…'
 }
 
 // Section header in the muted uppercase style shared with the right sidebar's
@@ -148,28 +152,40 @@ export function Sidebar({
   const manifests = useFeedStore((s) => s.manifests)
   const gone = useFeedStore((s) => s.gone)
 
-  const actions = useActionStore((s) => s.actions)
-  const retryAction = useActionStore((s) => s.retry)
-  const removeAction = useActionStore((s) => s.remove)
+  const pendingCommands = usePendingStore((s) => s.commands)
+  const uploadProgress = usePendingProgress()
+  const addToast = useToastStore((s) => s.addToast)
 
   const ownedChannelIDs = new Set(myChannels.map((c) => c.channelID))
   // People waiting on your answer, per private channel: a count on its row, which is the
   // whole of how a request draws attention — no notification.
   const pending = usePendingRequests()
-  // Channels still being set up, drawn from the journal rather than from settings. A
-  // channel enters settings only once its manifest is published, because settings is
-  // what the identity loop advertises — so without this the sidebar would say nothing
-  // about a channel for as long as its images upload. Keyed by the channelID minted at
-  // enqueue, so the moment the commit lands the real entry takes the same slot and this
-  // one drops out.
-  const settingUp = actions
+  // Channels still being set up, drawn from the Curator's pending commands rather than
+  // from settings. A channel enters settings only once its manifest is published, because
+  // settings is what the identity loop advertises — so without this the sidebar would say
+  // nothing about a channel for as long as its images upload. Keyed by the channelID the
+  // command answered, so the moment the channel is recorded the real entry takes the same
+  // slot and this one drops out.
+  const settingUp = pendingCommands
     .filter(
-      (a): a is ChannelCreateAction =>
-        a.kind === 'channel-create' &&
-        a.state !== 'success' &&
-        !ownedChannelIDs.has(a.intent.channelID),
+      (c): c is CreatingChannel =>
+        c.verb === 'create-channel' && !ownedChannelIDs.has(c.channelID),
     )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .sort((a, b) => b.at.localeCompare(a.at))
+
+  async function cancelCreate(c: CreatingChannel) {
+    const answer = await call({ verb: 'cancel', commandID: c.id })
+    if (answer.error) {
+      addToast(`Couldn't cancel: ${answer.error.message}`)
+      return
+    }
+    const pending = usePendingStore.getState()
+    pending.apply(
+      pending.commands.map((p) =>
+        p.id === c.id ? { ...p, cancelled: true } : p,
+      ),
+    )
+  }
   const channelsToShow = [...myChannels]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, CAP)
@@ -247,18 +263,18 @@ export function Sidebar({
         />
         {channelsToShow.length + settingUp.length > 0 && (
           <ul aria-label="Your channels">
-            {settingUp.map((a) => {
-              const failed = a.state === 'failed'
+            {settingUp.map((c) => {
+              const failing = !!c.lastError && c.lastError !== WAITING_ON_DEVICE
               return (
                 <li
-                  key={a.intent.channelID}
-                  aria-busy={!failed}
+                  key={c.channelID}
+                  aria-busy={!failing}
                   className="px-3 py-1.5 text-sm rounded flex items-center gap-2"
                 >
-                  {failed ? (
+                  {failing ? (
                     <ChannelAvatar
-                      channelID={a.intent.channelID}
-                      channelName={a.intent.name}
+                      channelID={c.channelID}
+                      channelName={c.name}
                       authorHandle=""
                       size="xs"
                     />
@@ -272,38 +288,27 @@ export function Sidebar({
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-neutral-900">
-                      {a.intent.name}
+                      {c.name}
                     </span>
                     <span
                       // The error in full on hover: the row has room for the fact of
                       // the failure, and the message is for whoever wants the detail.
-                      title={failed ? a.error : undefined}
-                      className={`block text-[10px] truncate ${failed ? 'text-red-600' : 'text-green-700 animate-pulse'}`}
+                      title={failing ? c.lastError : undefined}
+                      className={`block text-[10px] truncate ${failing ? 'text-red-600' : 'text-green-700 animate-pulse'}`}
                     >
-                      {settingUpStatus(a, actions)}
+                      {settingUpStatus(c, uploadProgress[c.id])}
                     </span>
                   </span>
-                  {failed && (
-                    <span className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => retryAction(a.id)}
-                        title="Retry"
-                        aria-label={`Retry setting up ${a.intent.name}`}
-                        className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer"
-                      >
-                        <RotateCw className="size-3" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeAction(a.id)}
-                        title="Dismiss"
-                        aria-label={`Dismiss ${a.intent.name}`}
-                        className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer"
-                      >
-                        <X className="size-3" aria-hidden="true" />
-                      </button>
-                    </span>
+                  {!c.committed && !c.cancelled && (
+                    <button
+                      type="button"
+                      onClick={() => void cancelCreate(c)}
+                      title="Cancel"
+                      aria-label={`Cancel setting up ${c.name}`}
+                      className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer shrink-0"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
                   )}
                 </li>
               )

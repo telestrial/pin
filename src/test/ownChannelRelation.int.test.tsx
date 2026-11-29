@@ -33,7 +33,6 @@ vi.mock('../lib/channelLocatorNative', async () =>
 import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest, ChannelVisibility } from '../core/types'
-import { command } from '../lib/api'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { fakeDocStore as docStore } from './fakeModules'
@@ -41,6 +40,7 @@ import type { FakeAccount } from './setupFakeApp'
 import {
   createFakeApp,
   mountAs,
+  recordOwnChannel,
   resetAllStores,
   settingsFromCurator,
 } from './setupFakeApp'
@@ -67,8 +67,7 @@ function manifest(visibility: ChannelVisibility = 'public'): ChannelManifest {
  *  and followed when it is listed — held by the Curator and shown by the store. */
 async function owning(visibility: ChannelVisibility = 'public') {
   stop = await settingsFromCurator(me)
-  await command({
-    verb: 'record-own-channel',
+  await recordOwnChannel(me, {
     channelKey: KEY,
     name: 'My own voice',
     visibility,

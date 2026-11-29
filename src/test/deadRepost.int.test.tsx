@@ -27,7 +27,6 @@ vi.mock('../lib/api', async () =>
 
 import { DeadRepost } from '../components/channel/DeadRepost'
 import type { RepostRef } from '../core/types'
-import { command } from '../lib/api'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
@@ -37,6 +36,7 @@ import {
   createFakeApp,
   mountAs,
   pendingWork,
+  recordOwnChannel,
   resetAllStores,
   restoredAs,
 } from './setupFakeApp'
@@ -65,8 +65,7 @@ async function withACirculatedPost(app: ReturnType<typeof createFakeApp>) {
     ],
   })
   await restoredAs(me)
-  await command({
-    verb: 'record-own-channel',
+  await recordOwnChannel(me, {
     channelKey: mine.channelKey,
     name: 'My channel',
     visibility: 'public',

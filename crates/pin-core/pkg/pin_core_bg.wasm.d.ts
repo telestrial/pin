@@ -105,6 +105,7 @@ export const moderation_read: () => any;
 export const moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
 export const open: (a: number, b: number) => any;
 export const open_channel_doc: (a: number, b: number) => any;
+export const own_channel_writes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
 export const pending_cancelled: (a: number, b: number) => [number, number];
 export const pending_progress: () => [number, number];
 export const person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];

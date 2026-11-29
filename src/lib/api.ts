@@ -45,15 +45,20 @@ export type Command =
   | { verb: 'set-theme'; theme: string }
   | { verb: 'set-show-on-profile'; channelID: string; on: boolean }
   | { verb: 'dismiss-invitation'; channelID: string; seatID: string }
-  // INTERIM, until creating and editing a channel are whole Curator commands: the frontend
-  // still does those flows and reports what it made.
+  /** Create a channel. Accepted at once with its `channelID`; its images upload from the
+   *  device that staged them, then the Curator commits its manifest and records it as owned,
+   *  watched and (unless secret) followed. Cancellable until the manifest is committed. */
   | {
-      verb: 'record-own-channel'
-      channelKey: string
+      verb: 'create-channel'
       name: string
+      description?: string
       visibility: 'public' | 'private' | 'secret'
       showOnProfile: boolean
+      avatar?: ImagePick
+      cover?: ImagePick
     }
+  // INTERIM, until editing a channel is a whole Curator command: the frontend still does
+  // that flow and reports what it made.
   | { verb: 'rename-own-channel'; channelID: string; name: string }
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
@@ -135,6 +140,9 @@ export type CommentOn = {
 /** What a profile image save does to one image: set it to a staged picture, or clear it.
  *  Mirrors `pin_curator::pending::ImageChange`. */
 export type ImageChange = { set: string } | 'remove'
+
+/** A picked image for a new channel: the staged file and its type. */
+export type ImagePick = { stagedID: string; mimeType: string }
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
  *  `pin_curator::pending::PostFile`. */
@@ -246,6 +254,21 @@ export type PendingCommand = (
       savedAt: string
       device?: string
       uploaded: boolean
+    }
+  | {
+      verb: 'create-channel'
+      channelID: string
+      name: string
+      description: string
+      visibility: 'public' | 'private' | 'secret'
+      showOnProfile: boolean
+      avatar?: ImagePick
+      cover?: ImagePick
+      createdAt: string
+      device?: string
+      uploaded: boolean
+      /** Its manifest is committed; it can no longer be cancelled. */
+      committed?: boolean
     }
 ) & {
   id: string

@@ -34,7 +34,6 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { EngagementRow } from '../components/engagement/EngagementRow'
 import type { FeedEntry } from '../core/feed'
-import { command } from '../lib/api'
 import { resolveChannelViaLocator } from '../lib/channelLocator'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
@@ -48,6 +47,7 @@ import {
   mountAs,
   pendingWork,
   publishTextPost,
+  recordOwnChannel,
   resetAllStores,
   restoredAs,
 } from './setupFakeApp'
@@ -91,8 +91,7 @@ async function curatorOwns(
 ) {
   await restoredAs(me)
   for (const c of channels)
-    await command({
-      verb: 'record-own-channel',
+    await recordOwnChannel(me, {
       channelKey: c.channelKey,
       name: c.name,
       visibility: 'public',

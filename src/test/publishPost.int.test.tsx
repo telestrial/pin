@@ -53,6 +53,7 @@ import {
   type FakeAccount,
   loadChannelManifest,
   mountAs,
+  recordOwnChannel,
   resetAllStores,
   settingsFromCurator,
 } from './setupFakeApp'
@@ -79,9 +80,7 @@ async function owningAChannel() {
   channel = { channelID: created.channelID, channelKey: created.channelKey }
   mountAs(me)
   stops.push(await settingsFromCurator(me))
-  const { command } = await import('../lib/api')
-  await command({
-    verb: 'record-own-channel',
+  await recordOwnChannel(me, {
     channelKey: channel.channelKey,
     name: 'Mine',
     visibility: 'public',

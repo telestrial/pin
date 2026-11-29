@@ -484,6 +484,49 @@ pub fn api_plan_over(
     ))
 }
 
+/// What makes a channel this identity's own — owned, watched and, unless secret, followed
+/// (`pin_curator::api::own_channel_writes`) — as `{channelID, writes: [{collection, rkey,
+/// value}]}`, each value the exact text to store. For the integration tier's map and the sync
+/// harness, which stand up an owned channel with no Sia; the create-channel loop writes the
+/// same.
+#[wasm_bindgen]
+pub fn own_channel_writes(
+    app_key_hex: String,
+    channel_key_b64: String,
+    name: String,
+    visibility: String,
+    show_on_profile: bool,
+    at: String,
+) -> Result<String, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let k = pin_crypto::channel_key_from_base64(&channel_key_b64)
+        .ok_or_else(|| JsValue::from_str("not a channel key"))?;
+    let (channel_id, writes) = pin_curator::api::own_channel_writes(
+        &app_key,
+        &k,
+        &name,
+        &visibility,
+        show_on_profile,
+        &at,
+    )
+    .map_err(|e| JsValue::from_str(&e.message))?;
+    let writes: Vec<serde_json::Value> = writes
+        .into_iter()
+        .filter_map(|w| match w {
+            pin_curator::api::Write::Put {
+                collection,
+                rkey,
+                value,
+            } => {
+                Some(serde_json::json!({ "collection": collection, "rkey": rkey, "value": value }))
+            }
+            _ => None,
+        })
+        .collect();
+    out(&serde_json::json!({ "channelID": channel_id, "writes": writes }))
+}
+
 /// A pending record marked cancelled — what a `cancel` write does, for the integration
 /// tier's map. `None` when the record does not read.
 #[wasm_bindgen]

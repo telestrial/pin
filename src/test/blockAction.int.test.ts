@@ -81,6 +81,7 @@ import {
   heldSettings,
   mountAs,
   pendingWork,
+  recordOwnChannel,
   resetAllStores,
   restoredAs,
 } from './setupFakeApp'
@@ -117,8 +118,7 @@ describe('integration: blocking and unblocking', () => {
     })
     // Followed as the Curator holds it, and as the screen the block was pressed on saw it.
     await restoredAs(me)
-    await command({
-      verb: 'record-own-channel',
+    await recordOwnChannel(me, {
       channelKey: mine.channelKey,
       name: 'Mine',
       visibility: 'public',

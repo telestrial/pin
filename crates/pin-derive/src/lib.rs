@@ -152,6 +152,9 @@ pub const RENDEZVOUS_INFO: &[u8] = b"pin:iroh-rendezvous:v1";
 /// appended. Derived from the RENDEZVOUS seed rather than the AppKey, so the directory
 /// stays private to your own instances.
 pub const RENDEZVOUS_INSTANCE_INFO_PREFIX: &str = "pin:iroh-rendezvous-instance:v1:";
+/// HKDF `info` PREFIX for the key of a channel this identity creates; the command id of
+/// the `create-channel` that creates it is appended. See `created_channel_key`.
+pub const CREATED_CHANNEL_KEY_INFO_PREFIX: &str = "pin:created-channel-key:v1:";
 
 /// The settings-record encryption key.
 pub fn settings_key(app_key: &[u8]) -> [u8; 32] {
@@ -181,6 +184,17 @@ pub fn did_dht_seed(app_key: &[u8]) -> [u8; 32] {
 /// The identity's X25519 encryption seed.
 pub fn enc_key_seed(app_key: &[u8]) -> [u8; 32] {
     hkdf32(app_key, ENC_KEY_INFO)
+}
+
+/// The key K of the channel a `create-channel` command creates, from the AppKey and the
+/// command's id. Derived rather than drawn at random so the command names its channel the
+/// moment it is accepted, and a resend of the same command, which is the same act, names the
+/// same channel. Command ids are chosen at random by the client, so two commands never share
+/// one; and the HKDF output gives nothing of the AppKey away to the channel's readers, who
+/// all hold K.
+pub fn created_channel_key(app_key: &[u8], command_id: &str) -> [u8; 32] {
+    let info = format!("{CREATED_CHANNEL_KEY_INFO_PREFIX}{command_id}");
+    hkdf32(app_key, info.as_bytes())
 }
 
 /// A channel's pkarr locator seed, from its channel key K.

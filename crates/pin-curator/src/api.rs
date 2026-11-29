@@ -95,19 +95,28 @@ pub enum Command {
         seat_id: String,
     },
 
-    // INTERIM, until creating, editing and deleting a channel and setting profile images
-    // are whole commands here. Today the frontend still uploads the bytes and commits the
-    // manifest, then tells the Curator what it made with these. Each goes when its flow
-    // moves in, and none should gain a caller in the meantime.
-    /// A channel this identity just created: owned, watched (so its own voice is in its own
-    /// feed), and — when its directory lists it — followed, which is what puts its author
-    /// among its followers. INTERIM.
-    RecordOwnChannel {
-        channel_key: String,
+    /// Create a channel. Accepted at once, answering its `channelID`: its key is derived from
+    /// the app key and this command's id (`pin_derive::created_channel_key`), so the channel
+    /// is named before any byte moves and a resend names the same one. The pending loop
+    /// uploads the picked images from the device that staged them, commits the manifest,
+    /// then records the channel as owned, watched and — when its directory lists it —
+    /// followed. Recorded only once the manifest is committed, since an owned channel is one
+    /// the directory advertises. Cancellable until the commit.
+    CreateChannel {
         name: String,
+        #[serde(default)]
+        description: String,
         visibility: String,
         show_on_profile: bool,
+        #[serde(default)]
+        avatar: Option<crate::pending::ImagePick>,
+        #[serde(default)]
+        cover: Option<crate::pending::ImagePick>,
     },
+
+    // INTERIM, until editing a channel is a whole command here. Today the frontend still
+    // uploads the bytes and commits the manifest, then tells the Curator what it made with
+    // this. It goes when its flow moves in, and should gain no caller in the meantime.
     /// An owned channel's new name, once its manifest says so. INTERIM.
     RenameOwnChannel {
         #[serde(rename = "channelID")]
@@ -416,6 +425,70 @@ fn put_sealed<T: Serialize>(
     })
 }
 
+/// What makes a channel this identity's own: owned, watched (so its own voice is in its own
+/// feed), and — when its directory lists it, so public or private — followed, which is what
+/// puts its author among its followers. A follow names a channel through the directory, so a
+/// follow of a secret one would name nothing. Answers the channel's id beside the writes.
+///
+/// The one rule for it: the create-channel loop writes these, and the int tier and the sync
+/// harness use them (through `pin-core`) to stand up an owned channel with no Sia.
+pub fn own_channel_writes(
+    app_key: &[u8; 32],
+    channel_key: &[u8; 32],
+    name: &str,
+    visibility: &str,
+    show_on_profile: bool,
+    at: &str,
+) -> Result<(String, Vec<Write>), ApiError> {
+    use crate::settings::{FollowChannelRecord, OwnChannelRecord, WatchRecord};
+    use pin_derive::{
+        FOLLOW_CHANNEL_COLLECTION as FOLLOW_CHANNEL, OWN_CHANNEL_COLLECTION as OWN_CHANNEL,
+        WATCH_COLLECTION as WATCH,
+    };
+    if !matches!(visibility, "public" | "private" | "secret") {
+        return Err(invalid(format!("not a visibility: {visibility}")));
+    }
+    let channel_id = pin_crypto::channel_id(channel_key);
+    let key = pin_crypto::channel_key_to_base64(channel_key);
+    let me = crate::own_did(app_key);
+    let mut writes = vec![
+        put_sealed(
+            app_key,
+            OWN_CHANNEL,
+            &channel_id,
+            &OwnChannelRecord {
+                channel_key: key.clone(),
+                name: name.into(),
+                created_at: at.into(),
+                visibility: visibility.into(),
+                show_on_profile,
+            },
+        )?,
+        put_sealed(
+            app_key,
+            WATCH,
+            &channel_id,
+            &WatchRecord {
+                channel_key: key,
+                author: me.clone(),
+                at: at.into(),
+            },
+        )?,
+    ];
+    if visibility != "secret" {
+        writes.push(put_sealed(
+            app_key,
+            FOLLOW_CHANNEL,
+            &channel_id,
+            &FollowChannelRecord {
+                author: me,
+                at: at.into(),
+            },
+        )?);
+    }
+    Ok((channel_id, writes))
+}
+
 fn delete(collection: &str, rkey: &str) -> Write {
     Write::Delete {
         collection: collection.into(),
@@ -649,60 +722,63 @@ pub fn plan(
             ))
         }
 
-        Command::RecordOwnChannel {
-            channel_key,
+        Command::CreateChannel {
             name,
+            description,
             visibility,
             show_on_profile,
+            avatar,
+            cover,
         } => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(invalid("a channel has a name"));
+            }
             if !matches!(visibility.as_str(), "public" | "private" | "secret") {
                 return Err(invalid(format!("not a visibility: {visibility}")));
             }
-            let k = pin_crypto::channel_key_from_base64(channel_key)
-                .ok_or_else(|| invalid("channelKey is not a channel key"))?;
-            let channel_id = pin_crypto::channel_id(&k);
-            let ok = serde_json::json!({ "channelID": channel_id });
-            if held.own_channels.iter().any(|c| c.channel_id == channel_id) {
-                return Ok(Planned { ok, ..unchanged() });
+            let staged: Vec<&str> = [avatar, cover]
+                .into_iter()
+                .flatten()
+                .map(|p| p.staged_id.as_str())
+                .collect();
+            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("no staged file {missing} on this device"),
+                ));
             }
-            let me = crate::own_did(app_key);
-            let own = crate::settings::OwnChannelRecord {
-                channel_key: channel_key.clone(),
-                name: name.clone(),
-                created_at: now.into(),
-                visibility: visibility.clone(),
-                show_on_profile: *show_on_profile,
+            let channel_id = pin_crypto::channel_id(&pin_derive::created_channel_key(app_key, id));
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::CreateChannel {
+                    channel_id: channel_id.clone(),
+                    name: name.into(),
+                    description: description.trim().into(),
+                    visibility: visibility.clone(),
+                    show_on_profile: *show_on_profile,
+                    avatar: avatar.clone(),
+                    cover: cover.clone(),
+                    created_at: now.into(),
+                    device: if staged.is_empty() {
+                        None
+                    } else {
+                        local.device.clone()
+                    },
+                    upload: None,
+                    committed: false,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
             };
-            let mut writes = vec![
-                put_sealed(app_key, OWN_CHANNEL, &channel_id, &own)?,
-                put_sealed(
-                    app_key,
-                    WATCH,
-                    &channel_id,
-                    &WatchRecord {
-                        channel_key: channel_key.clone(),
-                        author: me.clone(),
-                        at: now.into(),
-                    },
-                )?,
-            ];
-            // Public and private are the two its directory lists. A follow names a channel
-            // through the directory, so a follow of a secret one would name nothing.
-            if visibility != "secret" {
-                writes.push(put_sealed(
-                    app_key,
-                    FOLLOW_CHANNEL,
-                    &channel_id,
-                    &FollowChannelRecord {
-                        author: me,
-                        at: now.into(),
-                    },
-                )?);
-            }
             Ok(Planned {
-                ok,
-                writes,
-                asks: vec![Ask::Directory, Ask::Engage, Ask::Pull],
+                ok: serde_json::json!({ "channelID": channel_id }),
+                writes: vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                asks: vec![Ask::Pending],
             })
         }
 
@@ -1111,6 +1187,15 @@ pub fn plan(
                 work: crate::pending::Work::Repost { .. } | crate::pending::Work::Unrepost { .. },
                 ..
             }) => Err(invalid("a repost is undone by pressing it again")),
+            Some(crate::pending::Pending {
+                work:
+                    crate::pending::Work::CreateChannel {
+                        committed: true, ..
+                    },
+                ..
+            }) => Err(invalid(
+                "the channel is already published; delete it to take it down",
+            )),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),
@@ -1387,6 +1472,17 @@ async fn local_for(
             }
         }
     }
+    if let Command::CreateChannel { avatar, cover, .. } = command {
+        for pick in [avatar, cover].into_iter().flatten() {
+            let held = staging
+                .size(&pick.staged_id)
+                .await
+                .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+            if held.is_some() {
+                staged.insert(pick.staged_id.clone());
+            }
+        }
+    }
     if let Command::SetProfileImages { avatar, cover } = command {
         for change in [avatar, cover].into_iter().flatten() {
             if let crate::pending::ImageChange::Set(staged_id) = change {
@@ -1584,6 +1680,7 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                     p.work,
                     crate::pending::Work::Comment { .. }
                         | crate::pending::Work::SetProfileImages { .. }
+                        | crate::pending::Work::CreateChannel { .. }
                 ) {
                     o.insert("uploaded".into(), false.into());
                 }
@@ -1839,6 +1936,34 @@ mod tests {
 
         async fn settings(&self) -> serde_json::Value {
             json(&read(&self.ctx, r#"{"read":"settings"}"#).await)["ok"].clone()
+        }
+
+        /// Make the channel under this key one of this identity's own, as a create does once
+        /// its manifest is committed.
+        async fn record_own(&self, key: &str, name: &str, visibility: &str) -> String {
+            let k = pin_crypto::channel_key_from_base64(key).unwrap();
+            let (channel_id, writes) =
+                own_channel_writes(&self.me.app_key, &k, name, visibility, true, NOW).unwrap();
+            for write in writes {
+                let Write::Put {
+                    collection,
+                    rkey,
+                    value,
+                } = write
+                else {
+                    panic!("only puts");
+                };
+                crate::write_record(
+                    &self.me.doc,
+                    self.me.author_id,
+                    &collection,
+                    &rkey,
+                    value.into_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+            channel_id
         }
 
         /// The content hash a record is held under, to tell a rewrite from no write.
@@ -2114,12 +2239,7 @@ mod tests {
         let s = Session::new().await;
         let ch = channel_of(KEY);
         let me = crate::own_did(&s.me.app_key);
-        let made = s
-            .send(&format!(
-                r#"{{"verb":"record-own-channel","channelKey":"{KEY}","name":"Mine","visibility":"public","showOnProfile":true}}"#
-            ))
-            .await;
-        assert_eq!(made["ok"]["channelID"], ch.as_str());
+        assert_eq!(s.record_own(KEY, "Mine", "public").await, ch);
         let got = s.settings().await;
         assert_eq!(got["ownChannels"][0]["name"], "Mine");
         assert_eq!(got["ownChannels"][0]["createdAt"], NOW);
@@ -2175,21 +2295,15 @@ mod tests {
     async fn a_secret_own_channel_is_not_followed() {
         // A follow names a channel through the directory, which never lists a secret one.
         let s = Session::new().await;
-        s.send(&format!(
-            r#"{{"verb":"record-own-channel","channelKey":"{KEY}","name":"Hidden","visibility":"secret","showOnProfile":true}}"#
-        ))
-        .await;
+        s.record_own(KEY, "Hidden", "secret").await;
         let got = s.settings().await;
         assert_eq!(got["ownChannels"].as_array().unwrap().len(), 1);
         assert_eq!(got["watches"].as_array().unwrap().len(), 1);
         assert_eq!(got["followedChannels"], serde_json::json!([]));
 
-        let bad = s
-            .send(&format!(
-                r#"{{"verb":"record-own-channel","channelKey":"{KEY}","name":"x","visibility":"open","showOnProfile":true}}"#
-            ))
-            .await;
-        assert_eq!(bad["error"]["kind"], "invalid");
+        let k = pin_crypto::channel_key_from_base64(KEY).unwrap();
+        let bad = own_channel_writes(&s.me.app_key, &k, "x", "open", true, NOW).unwrap_err();
+        assert_eq!(bad.kind, ErrorKind::Invalid);
     }
 
     #[tokio::test]

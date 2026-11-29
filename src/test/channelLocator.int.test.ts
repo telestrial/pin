@@ -24,12 +24,12 @@ vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
 
-import { createChannel, newChannelKey } from '../core/channels'
 import type { ChannelManifest, ItemRef } from '../core/types'
 import {
   commitChannelManifest,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
+import { createChannel, newChannelKey } from './createChannel'
 import { didOf } from './fakeModules'
 import { createFakeApp, FAKE_APP_KEY_HEX, resetAllStores } from './setupFakeApp'
 

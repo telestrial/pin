@@ -1,38 +1,22 @@
 import {
   manifest_append_item,
   manifest_build_item,
-  manifest_create_channel,
   manifest_delete_item,
   manifest_edit_channel,
   manifest_edit_item,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import {
-  channelKeyFromBase64,
-  channelKeyToBase64,
-  deriveChannelID,
-  generateChannelKey,
-} from './crypto'
+import { channelKeyFromBase64, deriveChannelID } from './crypto'
 import type { SiaClient } from './siaClient'
 import type {
   AttachmentRef,
   ChannelImage,
   ChannelManifest,
-  ChannelVisibility,
   Facet,
   ItemRef,
   ItemType,
   OwnedChannel,
 } from './types'
 import { ensureWasm } from './wasm'
-
-export type CreatedChannel = {
-  channelID: string
-  channelKey: string // base64
-  manifest: ChannelManifest
-  // No subscribeURL — the did:dht form needs the author's identity key (pkarr
-  // wasm, not available in core), so the caller builds it via lib/pkarr +
-  // buildSubscribeURL.
-}
 
 export type AttachmentSource =
   | {
@@ -63,71 +47,6 @@ export type ItemPayload = {
   // Mention (and future pin.itemLink) annotations over the body. Carried onto
   // the ItemRef by buildItemRef; the edit path preserves them via the passed ref.
   facets?: Facet[]
-}
-
-/** Mint a channel's K.
- *
- *  Its own function so there is one place a channel's identity comes into being. K both
- *  locates and decrypts, so `channelID` and the locator both fall out of it — which is
- *  what makes minting a second one the creation of a second channel rather than a retry
- *  of the first. */
-export async function newChannelKey(): Promise<string> {
-  return channelKeyToBase64(await generateChannelKey())
-}
-
-export async function createChannel(
-  client: SiaClient,
-  args: {
-    name: string
-    description: string
-    // Sticky-at-creation per the visibility design. Defaults to 'public'
-    // since starting fresh — every legacy channel was effectively obscure
-    // (no follow primitive existed) and the new shape leans toward
-    // discoverable-by-default for the Twitter-shape experience.
-    visibility?: ChannelVisibility
-    // Whether the channel takes comments. Absent means the default a new channel
-    // gets, which is on — one created now is created in a product that has them.
-    comments?: boolean
-    // Already on Sia, as for an edit — the upload is the journal's leg.
-    avatar?: ChannelImage
-    cover?: ChannelImage
-    // The channel's K, minted by the caller.
-    //
-    // Minted OUTSIDE so creating a channel can be resumed. A mint in here makes a second
-    // run a second channel, at a second address, with the first one's bytes already paid
-    // for. Held by the caller it also means the subscribe URL exists before any byte
-    // moves, so the form can hand it over while the images upload.
-    channelKey: string
-    // The author's did:dht (derived by the caller from the AppKey — core stays
-    // pure of the pkarr/wasm layer). Stamped into the manifest as the iroh-world
-    // author identity.
-    authorDidDht?: string
-  },
-): Promise<CreatedChannel> {
-  const channelKey = args.channelKey
-  const channelID = await deriveChannelID(channelKeyFromBase64(channelKey))
-  const { avatar, cover } = args
-
-  await ensureWasm()
-  const manifest: ChannelManifest = JSON.parse(
-    manifest_create_channel(
-      JSON.stringify({
-        name: args.name,
-        description: args.description,
-        visibility: args.visibility,
-        comments: args.comments,
-        authorPubkey: client.appKeyPublicKey(),
-        authorDidDht: args.authorDidDht,
-        avatar,
-        cover,
-      }),
-      stamp(),
-    ),
-  )
-
-  // No atproto write — the caller commits this manifest to the channel's pkarr
-  // locator (Sia object + K-derived DHT pointer) via lib/channelWrites.
-  return { channelID, channelKey, manifest }
 }
 
 export type EditChannelPatch = {

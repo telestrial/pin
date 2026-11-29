@@ -236,6 +236,55 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Vec<String>>,
     },
+    /// Create a channel. Its key is not held here: it is derived again from the app key and
+    /// this record's command id (`pin_derive::created_channel_key`).
+    #[serde(rename_all = "camelCase")]
+    CreateChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        name: String,
+        description: String,
+        visibility: String,
+        show_on_profile: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<ImagePick>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<ImagePick>,
+        /// When it was accepted: the manifest's first `publishedAt`, and the moment the
+        /// channel is recorded as created, so a step run again writes the same.
+        created_at: String,
+        /// The store holding the picked images, while any are to upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// What the upload made, recorded before the manifest names any of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload: Option<ChannelUpload>,
+        /// The manifest is committed: from here a cancel is refused, and the channel is
+        /// taken down by deleting it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        committed: bool,
+    },
+}
+
+/// A picked image for a new channel: the staged file and its type.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ImagePick {
+    #[serde(rename = "stagedID")]
+    pub staged_id: String,
+    #[serde(rename = "mimeType")]
+    pub mime_type: String,
+}
+
+/// What a new channel's upload made: its images, as its manifest will name them, and the
+/// objects holding them, which a cancel gives back.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ChannelUpload {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<pin_manifest::ChannelImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<pin_manifest::ChannelImage>,
 }
 
 /// What a profile image save does to one image: set it to a staged picture, or clear it.
@@ -429,6 +478,16 @@ impl Work {
                     Some(ImageChange::Set(staged_id)) => Some(staged_id.as_str()),
                     _ => None,
                 })
+                .collect(),
+            Work::CreateChannel {
+                avatar,
+                cover,
+                upload: None,
+                ..
+            } => [avatar, cover]
+                .into_iter()
+                .flatten()
+                .map(|p| p.staged_id.as_str())
                 .collect(),
             _ => Vec::new(),
         }
@@ -641,6 +700,7 @@ pub async fn finish<P: Publisher>(
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
             Work::Repost { .. } | Work::Unrepost { .. } => set_repost(ctx, &pending, now).await?,
             Work::SetProfileImages { .. } => set_profile_images(ctx, id, pending, now).await?,
+            Work::CreateChannel { .. } => create_channel(ctx, id, pending).await?,
         }
     }
     delete_record(
@@ -1456,6 +1516,9 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     if let Work::SetProfileImages { .. } = &pending.work {
         return cancel_profile_images(ctx, pending).await;
     }
+    if let Work::CreateChannel { .. } = &pending.work {
+        return cancel_create_channel(ctx, pending).await;
+    }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
             Work::PublishPost {
@@ -1953,10 +2016,38 @@ async fn upload_images<P: Publisher>(
     if avatar.is_none() && cover.is_none() {
         return Ok(ProfileUpload::default());
     }
+    let staged: Vec<&str> = avatar
+        .iter()
+        .chain(cover.iter())
+        .map(String::as_str)
+        .collect();
+    let mut uploaded = upload_staged(ctx, id, &staged, device)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u.item_url));
+    let mut next = || uploaded.next().ok_or("the upload answered too few objects");
+    Ok(ProfileUpload {
+        avatar: avatar.map(|_| next()).transpose()?,
+        cover: cover.map(|_| next()).transpose()?,
+    })
+}
+
+/// Upload these staged files in one packed upload, in order, reporting progress under the
+/// command's id. Read on the device holding them; elsewhere this answers `WAITING_ON_DEVICE`.
+/// None uploads nothing.
+async fn upload_staged<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    staged: &[&str],
+    device: Option<&str>,
+) -> Result<Vec<pin_sia::Uploaded>, String> {
+    if staged.is_empty() {
+        return Ok(Vec::new());
+    }
     let here = ctx.staging_of(device).ok_or(WAITING_ON_DEVICE)?;
     let mut readers = Vec::new();
     let mut total = 0;
-    for staged_id in avatar.iter().chain(cover.iter()) {
+    for staged_id in staged {
         total += here.size(staged_id).await?.unwrap_or(0);
         readers.push(here.reader(staged_id).await?);
     }
@@ -1966,12 +2057,203 @@ async fn upload_images<P: Publisher>(
     let on_shard: pin_sia::ShardCallback = Arc::new(move || progress.sent(&shard_of));
     let uploaded = ctx.publisher.upload(readers, Some(on_shard)).await;
     ctx.progress.end(id);
-    let mut uploaded = uploaded?.into_iter().map(|u| (u.id, u.item_url));
-    let mut next = || uploaded.next().ok_or("the upload answered too few objects");
-    Ok(ProfileUpload {
-        avatar: avatar.map(|_| next()).transpose()?,
-        cover: cover.map(|_| next()).transpose()?,
-    })
+    let uploaded = uploaded?;
+    if uploaded.len() != staged.len() {
+        return Err("the upload answered too few objects".into());
+    }
+    Ok(uploaded)
+}
+
+/// The steps of creating a channel, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the picked images, in one packed upload, and record them — only on the device
+///    holding them, when there are any.
+/// 2. COMMIT the channel's first manifest, unless the doc already holds one for it, and
+///    record that it is committed. A cancel is honoured up to here and refused after.
+/// 3. RECORD the channel as owned, watched and, when its directory lists it, followed
+///    (`api::own_channel_writes`) — after the commit, since an owned channel is one the
+///    directory advertises and readers must find its manifest.
+/// 4. RELEASE the staged images, on the device holding them.
+async fn create_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+) -> Result<(), String> {
+    let Work::CreateChannel {
+        channel_id,
+        name,
+        description,
+        visibility,
+        show_on_profile,
+        avatar,
+        cover,
+        created_at,
+        device,
+        upload,
+        committed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let k = pin_derive::created_channel_key(&ctx.app_key, id);
+    if pin_crypto::channel_id(&k) != channel_id {
+        return Err(format!("command {id} does not name channel {channel_id}"));
+    }
+
+    // 1. Upload.
+    let upload = match upload {
+        Some(upload) => upload,
+        None => {
+            let picks: Vec<&ImagePick> = [&avatar, &cover].into_iter().flatten().collect();
+            let staged: Vec<&str> = picks.iter().map(|p| p.staged_id.as_str()).collect();
+            let uploaded = upload_staged(ctx, id, &staged, device.as_deref()).await?;
+            let objects = uploaded.iter().map(|u| u.id.clone()).collect();
+            let mut uploaded = uploaded.into_iter();
+            let mut image = |pick: &Option<ImagePick>| {
+                pick.as_ref()
+                    .map(|p| {
+                        uploaded
+                            .next()
+                            .map(|u| pin_manifest::ChannelImage {
+                                item_url: u.item_url,
+                                mime_type: p.mime_type.clone(),
+                                content_hash: Some(u.content_hash),
+                                byte_size: Some(u.byte_size),
+                            })
+                            .ok_or("the upload answered too few objects")
+                    })
+                    .transpose()
+            };
+            let upload = ChannelUpload {
+                avatar: image(&avatar)?,
+                cover: image(&cover)?,
+                objects,
+            };
+            if let Work::CreateChannel { upload: slot, .. } = &mut pending.work {
+                *slot = Some(upload.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            upload
+        }
+    };
+
+    // 2. Commit.
+    if !committed {
+        if cancelled_now(ctx, id).await {
+            let mut cancelled = pending.clone();
+            cancelled.cancelled = true;
+            return cancel_create_channel(ctx, &cancelled).await;
+        }
+        if own_manifest(ctx, &channel_id, &k).await.is_none() {
+            let visibility = match visibility.as_str() {
+                "private" => pin_manifest::ChannelVisibility::Private,
+                "secret" => pin_manifest::ChannelVisibility::Secret,
+                _ => pin_manifest::ChannelVisibility::Public,
+            };
+            let manifest = pin_manifest::create_channel(
+                pin_manifest::NewChannel {
+                    name: name.clone(),
+                    description,
+                    comments: None,
+                    visibility: Some(visibility),
+                    author_pubkey: pin_sia::public_key(&ctx.app_key),
+                    author_did_dht: Some(crate::own_did(&ctx.app_key)),
+                    avatar: upload.avatar,
+                    cover: upload.cover,
+                },
+                &created_at,
+            );
+            let json =
+                serde_json::to_string(&manifest).map_err(|e| format!("encode manifest: {e}"))?;
+            ctx.publisher.commit(&k, &json).await?;
+        }
+        if let Work::CreateChannel {
+            committed: slot, ..
+        } = &mut pending.work
+        {
+            *slot = true;
+        }
+        write_pending(ctx, id, &pending).await?;
+    }
+
+    // 3. Record.
+    let (_, writes) = crate::api::own_channel_writes(
+        &ctx.app_key,
+        &k,
+        &name,
+        &visibility,
+        show_on_profile,
+        &created_at,
+    )
+    .map_err(|e| e.message)?;
+    for write in writes {
+        if let crate::api::Write::Put {
+            collection,
+            rkey,
+            value,
+        } = write
+        {
+            write_record(
+                &ctx.doc,
+                ctx.author_id,
+                &collection,
+                &rkey,
+                value.into_bytes(),
+            )
+            .await?;
+        }
+    }
+    ctx.asks.publish_directory();
+    ctx.asks.engage();
+    ctx.asks.climb();
+
+    // 4. Release.
+    release_picks(ctx, &pending.work).await
+}
+
+/// Release a new channel's staged images, when they are here.
+async fn release_picks<P: Publisher>(ctx: &PendingContext<P>, work: &Work) -> Result<(), String> {
+    let Work::CreateChannel {
+        avatar,
+        cover,
+        device,
+        ..
+    } = work
+    else {
+        return Ok(());
+    };
+    if let Some(here) = ctx.staging_of(device.as_deref()) {
+        for pick in [avatar, cover].into_iter().flatten() {
+            here.remove(&pick.staged_id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Give back what a cancelled channel's upload made. Only reached before the commit — the
+/// cancel is refused after it — so nothing names those images yet.
+async fn cancel_create_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    release_picks(ctx, &pending.work).await?;
+    let Work::CreateChannel {
+        upload: Some(upload),
+        committed: false,
+        ..
+    } = &pending.work
+    else {
+        return Ok(());
+    };
+    let failed = ctx.publisher.delete_objects(upload.objects.clone()).await;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} uploaded image(s) not deleted yet",
+            failed.len()
+        ))
+    }
 }
 
 /// Release a profile image save's staged images, when they are here.
@@ -2686,6 +2968,8 @@ mod tests {
         failing_channel: Option<String>,
         /// A command to cancel as soon as one commit lands: a cancel arriving mid-pass.
         cancel_after_commit: Option<String>,
+        /// A command to cancel as soon as one upload lands.
+        cancel_after_upload: Option<String>,
         /// Commits still to fail before one succeeds.
         failing_commits: usize,
         /// Objects whose delete fails.
@@ -2699,6 +2983,32 @@ mod tests {
         steps: Vec<String>,
         /// Marks still to fail before one succeeds.
         failing_marks: usize,
+    }
+
+    impl FakePublisher {
+        /// Mark a pending command cancelled, as a `cancel` arriving now would.
+        async fn mark_cancelled(&self, id: &str) {
+            let rkey = pin_derive::pending_rkey(id);
+            let raw = read_record(
+                &self.doc,
+                &self.blobs,
+                self.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &rkey,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            write_record(
+                &self.doc,
+                self.author_id,
+                pin_derive::PENDING_COLLECTION,
+                &rkey,
+                cancelled_record(&raw).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
     }
 
     impl Publisher for FakePublisher {
@@ -2746,6 +3056,11 @@ mod tests {
                 })
                 .collect();
             s.uploads.push(objects);
+            let cancel = s.cancel_after_upload.take();
+            drop(s);
+            if let Some(id) = cancel {
+                self.mark_cancelled(&id).await;
+            }
             Ok(out)
         }
 
@@ -2773,26 +3088,7 @@ mod tests {
             .await;
             let cancel = self.state.lock().unwrap().cancel_after_commit.take();
             if let Some(id) = cancel {
-                let rkey = pin_derive::pending_rkey(&id);
-                let raw = read_record(
-                    &self.doc,
-                    &self.blobs,
-                    self.author_id,
-                    pin_derive::PENDING_COLLECTION,
-                    &rkey,
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                write_record(
-                    &self.doc,
-                    self.author_id,
-                    pin_derive::PENDING_COLLECTION,
-                    &rkey,
-                    cancelled_record(&raw).unwrap(),
-                )
-                .await
-                .unwrap();
+                self.mark_cancelled(&id).await;
             }
             Ok(())
         }
@@ -5595,6 +5891,388 @@ mod tests {
                     Some(staging.device())
                 )
             );
+        }
+    }
+
+    mod create_channel {
+        use super::*;
+
+        fn creating(
+            app_key: &[u8; 32],
+            name: &str,
+            visibility: &str,
+            avatar: Option<&str>,
+            cover: Option<&str>,
+            device: Option<&str>,
+        ) -> Work {
+            let pick = |id: Option<&str>| {
+                id.map(|staged_id| ImagePick {
+                    staged_id: staged_id.into(),
+                    mime_type: "image/png".into(),
+                })
+            };
+            Work::CreateChannel {
+                channel_id: pin_crypto::channel_id(&pin_derive::created_channel_key(app_key, "c1")),
+                name: name.into(),
+                description: "a description".into(),
+                visibility: visibility.into(),
+                show_on_profile: true,
+                avatar: pick(avatar),
+                cover: pick(cover),
+                created_at: NOW.into(),
+                device: device.map(str::to_string),
+                upload: None,
+                committed: false,
+            }
+        }
+
+        impl Scene {
+            fn created_key(&self) -> [u8; 32] {
+                pin_derive::created_channel_key(&self.me.app_key, "c1")
+            }
+
+            async fn owned(&self) -> Vec<crate::settings::OwnChannel> {
+                crate::settings::read(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &self.me.app_key,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .own_channels
+            }
+
+            async fn create_call(
+                &self,
+                staging: &Staging,
+                command: serde_json::Value,
+            ) -> serde_json::Value {
+                let request = serde_json::json!({ "id": "c1", "command": command }).to_string();
+                serde_json::from_str(
+                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                )
+                .unwrap()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_channel_is_committed_with_its_images_then_recorded_as_owned() {
+            let s = Scene::new().await;
+            let staging = Arc::new(Staging::memory());
+            let avatar = staged(&staging, b"a face").await;
+            let cover = staged(&staging, b"a view").await;
+            s.accept_work(
+                "c1",
+                creating(
+                    &s.me.app_key,
+                    "Mine",
+                    "public",
+                    Some(&avatar),
+                    Some(&cover),
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            let ctx = s.ctx_with(&staging);
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            let k = s.created_key();
+            let id = pin_crypto::channel_id(&k);
+            assert_eq!(
+                s.uploads(),
+                vec![vec![b"a face".to_vec(), b"a view".to_vec()]]
+            );
+            assert_eq!(s.commits(), [id.clone()]);
+            let manifest = s.manifest_of(&k).await;
+            assert_eq!(manifest.name, "Mine");
+            assert_eq!(manifest.description, "a description");
+            assert_eq!(manifest.published_at, NOW);
+            assert_eq!(
+                manifest.visibility,
+                Some(pin_manifest::ChannelVisibility::Public)
+            );
+            assert_eq!(
+                manifest.author_did_dht.as_deref(),
+                Some(crate::own_did(&s.me.app_key).as_str())
+            );
+            assert_eq!(manifest.author_pubkey, pin_sia::public_key(&s.me.app_key));
+            let avatar = manifest.avatar.expect("an avatar");
+            assert_eq!(avatar.item_url, "sia://up0-0");
+            assert_eq!(avatar.mime_type, "image/png");
+            assert_eq!(avatar.byte_size, Some(6));
+            assert_eq!(
+                avatar.content_hash.as_deref(),
+                Some(pin_crypto::content_hash(b"a face").as_str())
+            );
+            assert_eq!(manifest.cover.expect("a cover").item_url, "sia://up0-1");
+
+            let owned = s.owned().await;
+            let mine = owned
+                .iter()
+                .find(|c| c.channel_id == id)
+                .expect("recorded as owned");
+            assert_eq!(mine.record.name, "Mine");
+            assert_eq!(mine.record.created_at, NOW);
+            assert_eq!(
+                pin_crypto::channel_key_from_base64(&mine.record.channel_key),
+                Some(k)
+            );
+            let settings =
+                crate::settings::read(&s.me.doc, &s.me.blobs, s.me.author_id, &s.me.app_key)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(
+                settings.watches.iter().any(|w| w.channel_id == id),
+                "watched"
+            );
+            assert!(
+                settings
+                    .followed_channels
+                    .iter()
+                    .any(|f| f.channel_id == id),
+                "followed"
+            );
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_secret_channel_is_owned_and_watched_and_not_followed() {
+            let s = Scene::new().await;
+            s.accept_work(
+                "c1",
+                creating(&s.me.app_key, "Hidden", "secret", None, None, None),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert!(s.uploads().is_empty());
+            assert_eq!(s.commits(), [id.clone()]);
+            let settings =
+                crate::settings::read(&s.me.doc, &s.me.blobs, s.me.author_id, &s.me.app_key)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(settings.own_channels.iter().any(|c| c.channel_id == id));
+            assert!(settings.watches.iter().any(|w| w.channel_id == id));
+            assert!(!settings
+                .followed_channels
+                .iter()
+                .any(|f| f.channel_id == id));
+        }
+
+        #[tokio::test]
+        async fn a_manifest_already_committed_is_not_committed_again() {
+            // A crash between the commit and recording it runs the step again.
+            let s = Scene::new().await;
+            let k = s.created_key();
+            write_manifest(
+                &s.me.doc,
+                s.me.author_id,
+                &s.me.app_key,
+                &k,
+                &serde_json::to_string(&pin_manifest::create_channel(
+                    pin_manifest::NewChannel {
+                        name: "Mine".into(),
+                        description: String::new(),
+                        comments: None,
+                        visibility: None,
+                        author_pubkey: "ed25519:aa".into(),
+                        author_did_dht: None,
+                        avatar: None,
+                        cover: None,
+                    },
+                    NOW,
+                ))
+                .unwrap(),
+            )
+            .await;
+            s.accept_work(
+                "c1",
+                creating(&s.me.app_key, "Mine", "public", None, None, None),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert!(s.commits().is_empty());
+            let id = pin_crypto::channel_id(&k);
+            assert!(s.owned().await.iter().any(|c| c.channel_id == id));
+        }
+
+        #[tokio::test]
+        async fn images_on_another_device_wait_for_it_and_nothing_is_committed() {
+            let s = Scene::new().await;
+            let holder = Arc::new(Staging::memory());
+            let picked = staged(&holder, b"a face").await;
+            s.accept_work(
+                "c1",
+                creating(
+                    &s.me.app_key,
+                    "Mine",
+                    "public",
+                    Some(&picked),
+                    None,
+                    Some(holder.device()),
+                ),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            assert_eq!(
+                s.pending().await[0].1.last_error.as_deref(),
+                Some(WAITING_ON_DEVICE)
+            );
+            assert!(s.commits().is_empty());
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert!(!s.owned().await.iter().any(|c| c.channel_id == id));
+        }
+
+        #[tokio::test]
+        async fn a_create_cancelled_before_its_commit_gives_back_its_upload_and_records_nothing() {
+            let s = Scene::new().await;
+            let mut work = creating(&s.me.app_key, "Mine", "public", Some("x"), None, None);
+            if let Work::CreateChannel { upload, .. } = &mut work {
+                *upload = Some(ChannelUpload {
+                    avatar: Some(pin_manifest::ChannelImage {
+                        item_url: "sia://made".into(),
+                        mime_type: "image/png".into(),
+                        content_hash: None,
+                        byte_size: None,
+                    }),
+                    cover: None,
+                    objects: vec!["made".into()],
+                });
+            }
+            s.accept_work("c1", work).await;
+            assert!(s.cancel("c1").await.get("error").is_none());
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.deleted(), ["made"]);
+            assert!(s.commits().is_empty());
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert!(!s.owned().await.iter().any(|c| c.channel_id == id));
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_landing_during_the_upload_stops_the_commit_and_gives_the_upload_back() {
+            let s = Scene::new().await;
+            let staging = Arc::new(Staging::memory());
+            let picked = staged(&staging, b"a face").await;
+            s.accept_work(
+                "c1",
+                creating(
+                    &s.me.app_key,
+                    "Mine",
+                    "public",
+                    Some(&picked),
+                    None,
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            s.publisher.state.lock().unwrap().cancel_after_upload = Some("c1".into());
+            let ctx = s.ctx_with(&staging);
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert!(s.commits().is_empty());
+            assert_eq!(s.deleted(), ["up0-0"]);
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert!(!s.owned().await.iter().any(|c| c.channel_id == id));
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+        }
+
+        #[tokio::test]
+        async fn a_cancel_is_refused_once_committed_and_one_landing_during_the_commit_is_too_late()
+        {
+            let s = Scene::new().await;
+            s.accept_work(
+                "c1",
+                creating(&s.me.app_key, "Mine", "public", None, None, None),
+            )
+            .await;
+            s.publisher.state.lock().unwrap().cancel_after_commit = Some("c1".into());
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert!(
+                s.owned().await.iter().any(|c| c.channel_id == id),
+                "the published channel is recorded"
+            );
+
+            let mut committed = creating(&s.me.app_key, "Again", "public", None, None, None);
+            if let Work::CreateChannel {
+                committed: slot, ..
+            } = &mut committed
+            {
+                *slot = true;
+            }
+            s.accept_work("c1", committed).await;
+            assert_eq!(s.cancel("c1").await["error"]["kind"], "invalid");
+        }
+
+        #[tokio::test]
+        async fn a_create_is_refused_what_it_cannot_do_and_names_its_channel_at_once() {
+            let s = Scene::new().await;
+            let staging = Staging::memory();
+            let picked = staged(&staging, b"a face").await;
+            let base = |over: serde_json::Value| {
+                let mut c = serde_json::json!({
+                    "verb": "create-channel",
+                    "name": "Mine",
+                    "visibility": "public",
+                    "showOnProfile": true,
+                });
+                for (k, v) in over.as_object().unwrap() {
+                    c[k] = v.clone();
+                }
+                c
+            };
+
+            let unnamed = s
+                .create_call(&staging, base(serde_json::json!({ "name": "  " })))
+                .await;
+            assert_eq!(unnamed["error"]["kind"], "invalid", "{unnamed}");
+            let open = s
+                .create_call(&staging, base(serde_json::json!({ "visibility": "open" })))
+                .await;
+            assert_eq!(open["error"]["kind"], "invalid", "{open}");
+            let missing = s
+                .create_call(
+                    &staging,
+                    base(serde_json::json!({ "avatar": { "stagedID": "nope", "mimeType": "image/png" } })),
+                )
+                .await;
+            assert_eq!(missing["error"]["kind"], "not-found", "{missing}");
+            assert!(s.pending().await.is_empty());
+
+            let command = base(serde_json::json!({
+                "description": " a description ",
+                "avatar": { "stagedID": picked, "mimeType": "image/png" },
+            }));
+            let accepted = s.create_call(&staging, command.clone()).await;
+            let id = pin_crypto::channel_id(&s.created_key());
+            assert_eq!(accepted["ok"]["channelID"], id.as_str(), "{accepted}");
+            assert_eq!(
+                s.pending().await[0].1.work,
+                creating(
+                    &s.me.app_key,
+                    "Mine",
+                    "public",
+                    Some(&picked),
+                    None,
+                    Some(staging.device())
+                )
+            );
+            let again = s.create_call(&staging, command).await;
+            assert_eq!(
+                again["ok"]["channelID"],
+                id.as_str(),
+                "a resend names the same channel"
+            );
+            assert_eq!(s.pending().await.len(), 1);
         }
     }
 }

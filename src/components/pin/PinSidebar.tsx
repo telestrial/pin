@@ -191,7 +191,11 @@ export function PinSidebar({
   const tasks = useActionStore((s) => s.actions)
   // Commands the Curator is finishing, from any device of this identity. It retries them
   // itself, so a row has nothing to offer but what is happening and, while failing, why.
-  const pendingCommands = usePendingStore((s) => s.commands)
+  // A channel being created is shown where the channel will be, in the left sidebar's
+  // Channels list, with its own cancel — so it is left out here rather than shown twice.
+  const pendingCommands = usePendingStore((s) => s.commands).filter(
+    (c) => c.verb !== 'create-channel',
+  )
   const uploadProgress = usePendingProgress()
   const retryTask = useActionStore((s) => s.retry)
   const removeTask = useActionStore((s) => s.remove)
@@ -231,11 +235,9 @@ export function PinSidebar({
     return () => window.removeEventListener('keydown', onKey)
   }, [armedItem, disarm])
 
-  // A channel being created is shown where the channel will be, in the left sidebar's
-  // Channels list, with its own retry — so it is left out here rather than shown twice.
-  const inFlight = tasks
-    .filter((t) => t.kind !== 'channel-create')
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const inFlight = [...tasks].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
+  )
 
   const myChannelIDSet = useMemo(
     () => new Set(myChannels.map((c) => c.channelID)),

@@ -10,12 +10,9 @@
 
 import {
   appendItemToChannel,
-  type CreatedChannel,
-  createChannel,
   type EditChannelPatch,
   editChannel,
 } from '../core/channels'
-import type { SiaClient } from '../core/siaClient'
 import type { ChannelManifest, ItemRef } from '../core/types'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
@@ -110,16 +107,6 @@ function reflectInFeed(channelID: string, manifest: ChannelManifest): void {
     .subscriptions.find((s) => s.channelID === channelID)
   if (sub) feed.applyManifest(sub, manifest)
   else feed.setManifest(channelID, manifest)
-}
-
-export async function createAndPublishChannel(
-  client: SiaClient,
-  args: Parameters<typeof createChannel>[1],
-): Promise<CreatedChannel> {
-  const created = await createChannel(client, args)
-  await commitChannelManifest(appKey(), created.channelKey, created.manifest)
-  useFeedStore.getState().setManifest(created.channelID, created.manifest)
-  return created
 }
 
 export async function saveChannelEdits(

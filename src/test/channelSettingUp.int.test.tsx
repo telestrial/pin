@@ -1,15 +1,21 @@
 // A channel being set up, and where its link lives once it is.
 //
-// Creating a channel is a journaled action: K and the channelID are minted at enqueue, and
-// the channel enters settings only once its manifest is published, because settings is
-// what the identity loop advertises. So the sidebar draws a channel still being set up
-// from the JOURNAL, under the channelID the finished entry will take — which is what lets
+// Creating a channel is a Curator command: it answers the channelID at once, and the
+// channel enters settings only once its manifest is published, because settings is what
+// the identity loop advertises. So the sidebar draws a channel still being set up from the
+// PENDING command, under the channelID the finished entry will take — which is what lets
 // the create put you straight back where you were rather than holding you on a
 // confirmation screen.
 //
 // And with that screen gone, the share link lives on the page of a channel you own.
 
-import { cleanup, render, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,50 +31,48 @@ vi.mock('../lib/pkarr', async () =>
 vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { ChannelView } from '../components/channel/ChannelView'
 import { PinSidebar } from '../components/pin/PinSidebar'
 import { Sidebar } from '../components/Sidebar'
 import { buildSubscribeURL } from '../core/channels'
 import type { ChannelManifest, ChannelVisibility } from '../core/types'
-import {
-  type ChannelCreateAction,
-  CREATE_PHASE_PUBLISHING,
-  CREATE_PHASE_UPLOADING,
-  useActionStore,
-} from '../stores/actionQueue'
+import { command, type PendingCommand } from '../lib/api'
+import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
-import { fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import { usePendingStore, WAITING_ON_DEVICE } from '../stores/pending'
+import { fakeDocStore as docStore, fakeProgress } from './fakeModules'
+import {
+  createFakeApp,
+  mountAs,
+  pendingWork,
+  resetAllStores,
+  restoredAs,
+} from './setupFakeApp'
 
 const ME = 'did:dht:me'
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
 const CHANNEL = 'newchannel000001'
 
 function creating(
-  state: ChannelCreateAction['state'],
-  name = 'Fresh voice',
-): ChannelCreateAction {
+  over: Partial<Extract<PendingCommand, { verb: 'create-channel' }>> = {},
+): PendingCommand {
   return {
-    id: `act-${state}`,
-    kind: 'channel-create',
-    state,
-    progress: 0,
+    verb: 'create-channel',
+    id: 'c1',
+    at: '2026-09-28T00:00:00.000Z',
+    channelID: CHANNEL,
+    name: 'Fresh voice',
+    description: '',
+    visibility: 'public',
+    showOnProfile: true,
     createdAt: '2026-09-28T00:00:00.000Z',
-    title: name,
-    successLabel: 'Created',
-    failLabel: 'Create',
-    intent: {
-      channelKey: KEY,
-      channelID: CHANNEL,
-      name,
-      description: '',
-      visibility: 'public',
-      showOnProfile: true,
-      authorDidDht: ME,
-    },
-    ledger: {},
+    uploaded: false,
+    ...over,
   }
 }
 
@@ -94,6 +98,7 @@ describe('integration: a channel being set up', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
+    for (const k of Object.keys(fakeProgress)) delete fakeProgress[k]
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
     )
@@ -101,92 +106,104 @@ describe('integration: a channel being set up', () => {
   })
   afterEach(cleanup)
 
-  it('appears in your channels the moment it is queued', () => {
-    // Before any byte moves and before settings knows about it: the journal holds the
-    // intent, and that is enough to show the channel as active.
-    useActionStore.setState({ actions: [creating('pending')] })
+  it('appears in your channels the moment it is accepted', () => {
+    usePendingStore.getState().apply([creating()])
 
     sidebar()
 
     const list = yourChannels()
     expect(list.getByText('Fresh voice')).toBeInTheDocument()
-    expect(list.getByText('Starting…')).toBeInTheDocument()
-    expect(list.queryByRole('button', { name: /Retry setting up/ })).toBeNull()
+    expect(list.getByText('Setting up…')).toBeInTheDocument()
   })
 
-  it('says it is waiting when another action holds the runner', () => {
-    // The journal runs one action at a time, so a create queued behind a post still
-    // uploading has not started — and a row that said "Starting…" for a minute would
-    // read as stuck.
-    const post = { ...creating('running'), id: 'act-post', kind: 'publish' }
-    useActionStore.setState({
-      actions: [post as never, creating('pending')],
-    })
+  it('reports its images uploading with their progress', async () => {
+    fakeProgress.c1 = [3, 6]
+    usePendingStore
+      .getState()
+      .apply([creating({ avatar: { stagedID: 's1', mimeType: 'image/png' } })])
 
     sidebar()
 
     expect(
-      yourChannels().getByText('Waiting for another upload…'),
+      await yourChannels().findByText('Uploading · 50%'),
     ).toBeInTheDocument()
   })
 
-  it('reports the upload with its progress, then the publish', () => {
-    const uploading = {
-      ...creating('running'),
-      phase: CREATE_PHASE_UPLOADING,
-      progress: 41.6,
+  it('says it is retrying while a step fails, with the reason on hover', () => {
+    usePendingStore
+      .getState()
+      .apply([creating({ lastError: 'Sia is not reachable' })])
+
+    sidebar()
+
+    const status = yourChannels().getByText("Couldn't set up yet — retrying")
+    expect(status).toHaveAttribute('title', 'Sia is not reachable')
+  })
+
+  it('says when it waits on the device holding its images', () => {
+    usePendingStore.getState().apply([
+      creating({
+        avatar: { stagedID: 's1', mimeType: 'image/png' },
+        lastError: WAITING_ON_DEVICE,
+      }),
+    ])
+
+    sidebar()
+
+    expect(
+      yourChannels().getByText('Waiting on the device that has its images'),
+    ).toBeInTheDocument()
+  })
+
+  it('offers a cancel until its manifest is committed, and the cancel reaches the Curator', async () => {
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    await restoredAs(me)
+    useAuthStore.setState({ myChannels: [] })
+    await command({
+      verb: 'create-channel',
+      name: 'Fresh voice',
+      visibility: 'public',
+      showOnProfile: true,
+    })
+    const stop = keepPendingCurrent(me.appKeyHex)
+    try {
+      sidebar()
+      await userEvent.click(
+        await screen.findByRole('button', {
+          name: 'Cancel setting up Fresh voice',
+        }),
+      )
+      await waitFor(() => {
+        const [record] = [...docStore.entries()]
+          .filter(([k]) => k.startsWith('pending/'))
+          .map(([, v]) => JSON.parse(new TextDecoder().decode(v)))
+        expect(record.cancelled).toBe(true)
+      })
+      expect(pendingWork()).toHaveLength(1)
+    } finally {
+      stop()
     }
-    useActionStore.setState({ actions: [uploading] })
-    const { unmount } = sidebar()
-    expect(
-      yourChannels().getByText('Uploading images · 42%'),
-    ).toBeInTheDocument()
-    unmount()
-
-    useActionStore.setState({
-      actions: [{ ...uploading, phase: CREATE_PHASE_PUBLISHING, progress: 97 }],
-    })
-    sidebar()
-    expect(
-      yourChannels().getByText('Publishing to the network…'),
-    ).toBeInTheDocument()
   })
 
-  it('offers a retry and a dismiss when setting up failed', async () => {
-    // A journaled action can exhaust, and a spinner with no failure branch would spin
-    // forever. The two gestures are the journal's own.
-    useActionStore.setState({
-      actions: [{ ...creating('failed'), error: 'Sia is not connected' }],
-    })
+  it('offers no cancel once its manifest is committed', () => {
+    usePendingStore.getState().apply([creating({ committed: true })])
 
     sidebar()
 
-    const list = yourChannels()
-    expect(list.getByText("Couldn't set up")).toHaveAttribute(
-      'title',
-      'Sia is not connected',
-    )
-    await userEvent.click(
-      list.getByRole('button', { name: 'Retry setting up Fresh voice' }),
-    )
-    expect(useActionStore.getState().actions[0].state).toBe('pending')
-  })
-
-  it('dismissing a failed set-up removes it', async () => {
-    useActionStore.setState({ actions: [creating('failed')] })
-
-    sidebar()
-
-    await userEvent.click(
-      yourChannels().getByRole('button', { name: 'Dismiss Fresh voice' }),
-    )
-    expect(useActionStore.getState().actions).toEqual([])
+    expect(yourChannels().getByText('Fresh voice')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Cancel setting up Fresh voice' }),
+    ).toBeNull()
   })
 
   it('gives way to the real entry under the same channelID', () => {
-    // The commit writes the settings entry before the action reports success, so for a
-    // moment both exist. One row, and it is the real one.
-    useActionStore.setState({ actions: [creating('running')] })
+    // The channel is recorded before the pending command is dropped, so for a moment both
+    // exist. One row, and it is the real one.
+    usePendingStore.getState().apply([creating({ committed: true })])
     useAuthStore.setState({
       myChannels: [
         {
@@ -217,24 +234,25 @@ describe('integration: the in-flight list leaves a create to the sidebar', () =>
   })
   afterEach(cleanup)
 
-  it('lists other actions and not a channel being created', () => {
-    // The channel's row in the Channels list is where it is shown, retry included;
+  it('lists other commands and not a channel being created', () => {
+    // The channel's row in the Channels list is where it is shown, cancel included;
     // showing it in the right sidebar too would be the same fact twice.
-    const post = {
-      ...creating('pending', 'A post'),
-      id: 'act-post',
-      kind: 'publish',
-      title: 'A post in flight',
-    }
-    useActionStore.setState({
-      actions: [post as never, creating('pending', 'Fresh voice')],
-    })
+    usePendingStore.getState().apply([
+      {
+        verb: 'delete-post',
+        id: 'd1',
+        at: '2026-09-28T00:00:00.000Z',
+        channelID: 'other',
+        publishedAt: '2026-09-27T00:00:00.000Z',
+      },
+      creating(),
+    ])
 
     render(<PinSidebar />)
 
     const queue = within(screen.getByRole('list', { name: 'Upload queue' }))
-    expect(queue.getByText('A post in flight')).toBeInTheDocument()
-    expect(queue.queryByText('Fresh voice')).toBeNull()
+    expect(queue.getByText('Deleting a post')).toBeInTheDocument()
+    expect(queue.getAllByRole('listitem')).toHaveLength(1)
   })
 })
 

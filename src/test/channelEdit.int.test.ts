@@ -26,7 +26,6 @@ import {
   type ChannelEditContext,
   runChannelEdit,
 } from '../lib/actions/channelEdit'
-import { command } from '../lib/api'
 import type { ChannelEditAction } from '../stores/actionQueue'
 import { useActionStore } from '../stores/actionQueue'
 import { useFeedStore } from '../stores/feed'
@@ -37,6 +36,7 @@ import {
   createFakeApp,
   heldSettings,
   mountAs,
+  recordOwnChannel,
   resetAllStores,
   restoredAs,
 } from './setupFakeApp'
@@ -89,8 +89,7 @@ describe('integration: a channel edit through the journal', () => {
     channelID = created.channelID
     channelKey = created.channelKey
     useFeedStore.getState().setManifest(channelID, created.manifest)
-    await command({
-      verb: 'record-own-channel',
+    await recordOwnChannel(author, {
       channelKey,
       name: 'A channel',
       visibility: 'public',

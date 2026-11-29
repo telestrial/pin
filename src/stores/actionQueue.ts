@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ItemPayload } from '../core/channels'
 import type { Undo } from '../core/moderation'
-import type { ChannelImage, ChannelVisibility, ItemRef } from '../core/types'
+import type { ChannelImage, ItemRef } from '../core/types'
 import {
   clearPersistedActions,
   deletePersistedAction,
@@ -122,43 +122,6 @@ export type ChannelEditAction = ActionBase & {
   ledger: ChannelEditLedger
 }
 
-// Creating a channel: its images, its manifest, and its place in settings.
-//
-// THE CHANNEL'S K IS MINTED AT ENQUEUE and carried here, which is what makes this
-// resumable at all. K decides the channelID and the locator, so a handler minting its
-// own would answer a retry with a SECOND channel at a second address, leaving the first
-// one's images paid for and unreferenced. Held in the intent, every run writes the same
-// channel to the same place.
-export type ChannelCreateIntent = {
-  channelKey: string
-  channelID: string
-  name: string
-  description: string
-  visibility: ChannelVisibility
-  showOnProfile: boolean
-  authorDidDht: string
-  avatar?: ChannelImageSource
-  cover?: ChannelImageSource
-}
-
-export type ChannelCreateLedger = {
-  uploaded?: boolean
-  avatar?: ChannelImage
-  cover?: ChannelImage
-}
-
-// The stages a create reports, named for the person watching its sidebar row, which
-// tells the upload (a real percentage) from the publish (one call that uploads the
-// manifest and announces its locator, with nothing to count).
-export const CREATE_PHASE_UPLOADING = 'Uploading images'
-export const CREATE_PHASE_PUBLISHING = 'Publishing to the network'
-
-export type ChannelCreateAction = ActionBase & {
-  kind: 'channel-create'
-  intent: ChannelCreateIntent
-  ledger: ChannelCreateLedger
-}
-
 // Blocking a person, and lifting a block.
 //
 // WHAT THE BLOCK TAKES AWAY IS DECIDED AT ENQUEUE and carried here, with the moment it was
@@ -202,7 +165,6 @@ export type Action =
   | PublishAction
   | DeleteObjectsAction
   | ChannelEditAction
-  | ChannelCreateAction
   | BlockAction
   | UnblockAction
 
@@ -213,7 +175,6 @@ export const ACTION_KINDS = [
   'publish',
   'delete-objects',
   'channel-edit',
-  'channel-create',
   'block',
   'unblock',
 ] as const
@@ -242,12 +203,6 @@ function publishLabels(intent: PublishIntent): {
 // reads uploadedItemRef and never re-uploads. Drop them from the persisted copy
 // so IDB doesn't hold a redundant (potentially large) byte payload.
 function persistableSnapshot(action: Action): Action {
-  if (action.kind === 'channel-create' && action.ledger.uploaded) {
-    return {
-      ...action,
-      intent: { ...action.intent, avatar: undefined, cover: undefined },
-    }
-  }
   if (action.kind === 'channel-edit' && action.ledger.uploaded) {
     return {
       ...action,
@@ -318,8 +273,6 @@ type ActionQueueState = {
   }) => string
   // Enqueue a channel's settings save, images and all.
   enqueueChannelEdit: (intent: ChannelEditIntent, title: string) => string
-  // Enqueue a channel's creation. Its K and channelID are minted by the caller.
-  enqueueChannelCreate: (intent: ChannelCreateIntent) => string
   enqueueBlock: (intent: BlockIntent) => string
   enqueueUnblock: (intent: UnblockIntent) => string
   retry: (id: string) => void
@@ -332,11 +285,6 @@ type ActionQueueState = {
   markBlockStep: (id: string, step: string) => void
   // The same checkpoint for a channel edit: the images its upload produced.
   checkpointChannelEdit: (
-    id: string,
-    images: { avatar?: ChannelImage; cover?: ChannelImage },
-  ) => void
-  // The same checkpoint for a channel's creation.
-  checkpointChannelCreate: (
     id: string,
     images: { avatar?: ChannelImage; cover?: ChannelImage },
   ) => void
@@ -406,24 +354,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       title,
       successLabel: 'Saved',
       failLabel: 'Save',
-      intent,
-      ledger: {},
-    }
-    set((s) => ({ actions: [...s.actions, action] }))
-    persistResumable(action)
-    return id
-  },
-  enqueueChannelCreate: (intent) => {
-    const id = newId()
-    const action: ChannelCreateAction = {
-      id,
-      kind: 'channel-create',
-      state: 'pending',
-      progress: 0,
-      createdAt: new Date().toISOString(),
-      title: intent.name,
-      successLabel: 'Created',
-      failLabel: 'Create',
       intent,
       ledger: {},
     }
@@ -547,17 +477,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
     set((s) => {
       const actions = s.actions.map((a) =>
         a.id === id && a.kind === 'channel-edit'
-          ? { ...a, ledger: { ...a.ledger, ...images, uploaded: true } }
-          : a,
-      )
-      const updated = actions.find((a) => a.id === id)
-      if (updated) persistResumable(updated)
-      return { actions }
-    }),
-  checkpointChannelCreate: (id, images) =>
-    set((s) => {
-      const actions = s.actions.map((a) =>
-        a.id === id && a.kind === 'channel-create'
           ? { ...a, ledger: { ...a.ledger, ...images, uploaded: true } }
           : a,
       )

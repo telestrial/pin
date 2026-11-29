@@ -3,14 +3,12 @@
 // NOT from a vi.mock factory (the factory would race the production
 // modules it's replacing). See fakeModules.ts for the lean mock side.
 
+import { own_channel_writes } from '../../crates/pin-core/pkg/pin_core.js'
 import {
   appendItemToChannel,
   buildItemRef,
-  type CreatedChannel,
-  createChannel,
   deletePublishedItem,
   editItem,
-  newChannelKey,
 } from '../core/channels'
 import type {
   ChannelManifest,
@@ -29,9 +27,15 @@ import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
+import { usePendingStore } from '../stores/pending'
 import { usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
+import {
+  type CreatedChannel,
+  createChannel,
+  newChannelKey,
+} from './createChannel'
 import {
   didOfSync,
   fakeDocStore,
@@ -115,6 +119,7 @@ export function resetAllStores(): void {
   useToastStore.setState({ toasts: [] })
   useReadingStore.setState({ channels: null })
   useModerationStore.setState({ moderation: null })
+  usePendingStore.setState({ commands: [] })
   // The persist middleware re-reads localStorage on rehydrate; nuke it
   // so the next test starts genuinely clean.
   localStorage.clear()
@@ -272,6 +277,37 @@ export async function retractTextPost(
   const current = await loadChannelManifest(author, channel)
   const { manifest } = await deletePublishedItem(current, itemID)
   await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
+}
+
+/** Make the channel under this key one of `account`'s own — owned, watched and, unless
+ *  secret, followed — as the Curator's create-channel loop does once its manifest is
+ *  committed, by the same rule (`own_channel_writes`). */
+export async function recordOwnChannel(
+  account: FakeAccount,
+  channel: {
+    channelKey: string
+    name: string
+    visibility?: 'public' | 'private' | 'secret'
+    showOnProfile?: boolean
+  },
+): Promise<string> {
+  const { putRecord } = await import('../lib/docs')
+  const { channelID, writes } = JSON.parse(
+    own_channel_writes(
+      account.appKeyHex,
+      channel.channelKey,
+      channel.name,
+      channel.visibility ?? 'public',
+      channel.showOnProfile ?? true,
+      new Date().toISOString(),
+    ),
+  ) as {
+    channelID: string
+    writes: { collection: string; rkey: string; value: string }[]
+  }
+  for (const w of writes)
+    await putRecord(w.collection, w.rkey, new TextEncoder().encode(w.value))
+  return channelID
 }
 
 export async function authorCreateChannel(

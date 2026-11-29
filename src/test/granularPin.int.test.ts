@@ -19,13 +19,12 @@ vi.mock('../lib/channelLocatorNative', async () =>
 import {
   appendItemToChannel,
   buildItemRef,
-  createChannel,
   deletePublishedItem,
-  newChannelKey,
 } from '../core/channels'
 import type { AttachmentRef, ChannelManifest, ItemRef } from '../core/types'
 import { runDeleteObjects } from '../lib/actions/deleteObjects'
 import type { DeleteObjectsAction } from '../stores/actionQueue'
+import { createChannel, newChannelKey } from './createChannel'
 import { createFakeApp, type FakeAccount, resetAllStores } from './setupFakeApp'
 
 // Upload a post's content bytes (attachments + body) into the author's Sia

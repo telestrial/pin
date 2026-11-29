@@ -43,6 +43,7 @@ import {
   type FakeAccount,
   mountAs,
   publishTextPost,
+  recordOwnChannel,
   resetAllStores,
   settingsFromCurator,
 } from './setupFakeApp'
@@ -66,8 +67,7 @@ async function owningAPost() {
   post = await publishTextPost(me, channel, BODY)
   mountAs(me)
   stops.push(await settingsFromCurator(me))
-  await command({
-    verb: 'record-own-channel',
+  await recordOwnChannel(me, {
     channelKey: channel.channelKey,
     name: 'Mine',
     visibility: 'public',

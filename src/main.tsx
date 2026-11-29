@@ -154,7 +154,7 @@ if (import.meta.env.DEV || inTauri()) {
         await import('./lib/docs')
       const { ensureWasm } = await import('./core/wasm')
       await ensureWasm()
-      const { channel_seal } = await import(
+      const { channel_seal, own_channel_writes } = await import(
         '../crates/pin-core/pkg/pin_core.js'
       )
 
@@ -197,13 +197,20 @@ if (import.meta.env.DEV || inTauri()) {
       )
       // And what tells the loop this channel is ours to serve.
       await command({ verb: 'mark-restored' })
-      await command({
-        verb: 'record-own-channel',
-        channelKey,
-        name,
-        visibility: 'public',
-        showOnProfile: true,
-      })
+      // By the rule the Curator's create-channel loop writes them with, once a manifest is
+      // committed — this probe commits none to Sia.
+      const own = JSON.parse(
+        own_channel_writes(
+          hex,
+          channelKey,
+          name,
+          'public',
+          true,
+          new Date().toISOString(),
+        ),
+      ) as { writes: { collection: string; rkey: string; value: string }[] }
+      for (const w of own.writes)
+        await putRecord(w.collection, w.rkey, enc.encode(w.value))
 
       // The namespace the loop will serve this channel under, so the subscriber's
       // import can be checked against it. Opening is idempotent — the loop imports the

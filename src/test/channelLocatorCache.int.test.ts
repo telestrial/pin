@@ -23,7 +23,6 @@ vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
 
-import { createChannel, newChannelKey } from '../core/channels'
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
 import {
@@ -38,6 +37,7 @@ import {
   applyIfChanged,
 } from '../lib/channelRevalidate'
 import { useFeedStore } from '../stores/feed'
+import { createChannel, newChannelKey } from './createChannel'
 import { fakeDocStore as docStore, sealAsAuthor } from './fakeModules'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
 

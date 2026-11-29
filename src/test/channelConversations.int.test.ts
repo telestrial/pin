@@ -21,7 +21,6 @@ vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
 
-import { createChannel, newChannelKey } from '../core/channels'
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import {
@@ -30,6 +29,7 @@ import {
 } from '../lib/channelConversations'
 import { commitChannelManifest } from '../lib/channelLocator'
 import { readTally, warmChannelTallies } from '../lib/channelTallies'
+import { createChannel, newChannelKey } from './createChannel'
 import {
   fakeDocStore as docStore,
   publishFakeConversations,
