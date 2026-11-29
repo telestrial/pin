@@ -15,6 +15,7 @@ import {
   CHANNEL_MANIFEST_VERSION,
   type ChannelManifest,
   type FollowEdge,
+  type OwnedChannel,
 } from '../core/types'
 import {
   type ChannelProfile,
@@ -228,14 +229,18 @@ type State =
  *  written as part of the commit that publishes a channel, so its absence means a channel
  *  this device has not synced, and one missing hero card is a better answer than a network
  *  round trip on a screen that is otherwise instant. */
-async function readOwnDirectory(): Promise<{
+async function readOwnDirectory(
+  profile: DisplayProfile | null,
+  myChannels: OwnedChannel[],
+  follows: FollowEdge[],
+  handleFollows: string[],
+): Promise<{
   profile: DisplayProfile | null
   ownChannels: ChannelEntry[]
   follows: FollowEdge[]
   handleFollows: string[]
 }> {
-  const { profile, myChannels, follows, handleFollows, storedKeyHex } =
-    useAuthStore.getState()
+  const { storedKeyHex } = useAuthStore.getState()
   const advertised = advertisedChannels(myChannels)
   const resolved = storedKeyHex
     ? await Promise.all(
@@ -331,7 +336,8 @@ export function HandleDirectory({
         if (!cancelled) setState({ kind: 'not-found' })
         return
       }
-      // YOUR OWN directory is assembled here rather than resolved. Every part of it is
+      // YOUR OWN directory is assembled from local state, by the effect below, rather
+      // than resolved here. Every part of it is
       // something the Curator publishes FROM: the profile, the advertised set and the
       // follow edges are settings, and each manifest is in the doc under `channel/<id>`.
       // So resolving your own did:dht spends a DHT lookup and a Sia download to learn
@@ -342,11 +348,7 @@ export function HandleDirectory({
       // What this gives up is that your profile page no longer doubles as proof that the
       // publish is working. That belongs on the Curate page, which reports the identity
       // loop's every pass, rather than being inferred from a screen that has another job.
-      if (handle === useAuthStore.getState().myDidDht) {
-        const local = await readOwnDirectory()
-        if (!cancelled) setState({ kind: 'loaded', did: handle, ...local })
-        return
-      }
+      if (handle === useAuthStore.getState().myDidDht) return
 
       // Rung one: what the crawl already recorded. The header and the follow list are on
       // screen for the price of a doc read, where they used to wait on a DHT lookup and a
@@ -452,6 +454,33 @@ export function HandleDirectory({
   }, [handle])
 
   const isSelf = !!myDidDht && myDidDht === handle
+  // Your own directory is read again whenever the settings it is built from move, since
+  // they move while the page is open: a profile's images land when their upload finishes,
+  // after the save has returned you here, and a channel is recorded when its commit lands.
+  // No loading state on a re-read, so the page does not flash.
+  const ownProfile = useAuthStore((s) => s.profile)
+  const ownChannels = useAuthStore((s) => s.myChannels)
+  const ownFollows = useAuthStore((s) => s.follows)
+  const ownHandleFollows = useAuthStore((s) => s.handleFollows)
+  useEffect(() => {
+    if (!isSelf) return
+    let cancelled = false
+    readOwnDirectory(ownProfile, ownChannels, ownFollows, ownHandleFollows)
+      .then((local) => {
+        if (!cancelled) setState({ kind: 'loaded', did: handle, ...local })
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setState({
+            kind: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isSelf, handle, ownProfile, ownChannels, ownFollows, ownHandleFollows])
   // A did:dht is a long key; show a short readable form in the status/heading
   // copy (`did:dht:…db4o`), falling back to the raw value for anything else.
   const shortHandle = handle.startsWith('did:dht:')

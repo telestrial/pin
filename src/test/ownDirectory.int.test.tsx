@@ -285,6 +285,39 @@ describe('integration: your own directory comes from local state', () => {
     expect(visitPerson).not.toHaveBeenCalled()
   })
 
+  it('follows a profile change that lands while the page is open', async () => {
+    // A profile's images land when their upload finishes, after the save has returned and
+    // the page is back on screen; the settings read is what brings them, so the page has
+    // to follow it rather than keep what it read on opening.
+    signedInWith([])
+    render(directory(ME))
+    await waitFor(() => expect(screen.getByText('Me')).toBeInTheDocument())
+
+    useAuthStore.setState({
+      profile: {
+        $type: 'dev.sia.pin.profile',
+        username: 'me',
+        displayName: 'Renamed',
+        updatedAt: '2026-08-27T10:05:00.000Z',
+      },
+    })
+
+    await waitFor(() => expect(screen.getByText('Renamed')).toBeInTheDocument())
+  })
+
+  it('follows a channel created while the page is open', async () => {
+    signedInWith([])
+    render(directory(ME))
+    await waitFor(() => expect(screen.getByText('Me')).toBeInTheDocument())
+
+    await inTheDoc('chan1', 'A channel')
+    useAuthStore.setState({ myChannels: [owned()] })
+
+    await waitFor(() =>
+      expect(screen.getByText('A channel')).toBeInTheDocument(),
+    )
+  })
+
   it('shows only what the directory would advertise', async () => {
     // The published set and the local one have to agree, or your own profile tells you
     // something about your reach that isn't true. Unlisted is the half that matters most:
