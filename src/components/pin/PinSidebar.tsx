@@ -9,7 +9,11 @@ import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
 import { useFeedStore } from '../../stores/feed'
-import { usePendingStore, WAITING_ON_DEVICE } from '../../stores/pending'
+import {
+  usePendingStore,
+  WAITING_ON_DEVICE,
+  WAITING_ON_EARLIER_EDIT,
+} from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 import { useStorageActivityStore } from '../../stores/storageActivity'
 import { useToastStore } from '../../stores/toast'
@@ -36,40 +40,52 @@ function PendingRow({
           ? 'Posting a comment'
           : c.verb === 'set-profile-images'
             ? 'Saving profile images'
-            : c.verb === 'delete-channel'
-              ? 'Deleting a channel'
-              : c.verb === 'remove-file'
-                ? 'Removing a file'
-                : c.verb === 'repost'
-                  ? 'Reposting'
-                  : c.verb === 'unrepost'
-                    ? 'Removing a repost'
-                    : 'Deleting a post'
+            : c.verb === 'edit-channel'
+              ? 'Saving a channel'
+              : c.verb === 'delete-channel'
+                ? 'Deleting a channel'
+                : c.verb === 'remove-file'
+                  ? 'Removing a file'
+                  : c.verb === 'repost'
+                    ? 'Reposting'
+                    : c.verb === 'unrepost'
+                      ? 'Removing a repost'
+                      : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
       ? 'Waiting on the device that has its files'
-      : c.lastError
-        ? `Retrying — ${c.lastError}`
-        : uploads && 'uploaded' in c
-          ? c.uploaded
-            ? c.verb === 'comment'
-              ? 'Adding it…'
-              : c.verb === 'set-profile-images'
-                ? 'Updating your profile…'
-                : c.verb === 'edit-post'
-                  ? 'Updating its channel…'
-                  : 'Adding it to its channel…'
-            : progress
-              ? `Uploading ${percentOf(progress)}%`
-              : 'Uploading…'
-          : c.verb === 'repost' ||
-              c.verb === 'unrepost' ||
-              c.verb === 'remove-file'
-            ? 'Updating its channel…'
-            : 'Taking it down everywhere…'
+      : c.lastError === WAITING_ON_EARLIER_EDIT
+        ? 'Waiting on an earlier save of this channel'
+        : c.lastError
+          ? `Retrying — ${c.lastError}`
+          : uploads && 'uploaded' in c
+            ? c.uploaded
+              ? c.verb === 'comment'
+                ? 'Adding it…'
+                : c.verb === 'set-profile-images'
+                  ? 'Updating your profile…'
+                  : c.verb === 'edit-channel'
+                    ? 'Updating the channel…'
+                    : c.verb === 'edit-post'
+                      ? 'Updating its channel…'
+                      : 'Adding it to its channel…'
+              : progress
+                ? `Uploading ${percentOf(progress)}%`
+                : 'Uploading…'
+            : c.verb === 'repost' ||
+                c.verb === 'unrepost' ||
+                c.verb === 'remove-file'
+              ? 'Updating its channel…'
+              : 'Taking it down everywhere…'
   const failing =
-    !c.cancelled && !!c.lastError && c.lastError !== WAITING_ON_DEVICE
+    !c.cancelled &&
+    !!c.lastError &&
+    c.lastError !== WAITING_ON_DEVICE &&
+    c.lastError !== WAITING_ON_EARLIER_EDIT
+  // A channel edit is published once committed, and a cancel is refused from there.
+  const cancellable =
+    uploads && !c.cancelled && !('committed' in c && c.committed)
 
   async function cancel() {
     const answer = await call({ verb: 'cancel', commandID: c.id })
@@ -99,7 +115,7 @@ function PendingRow({
             {status}
           </p>
         </div>
-        {uploads && !c.cancelled && (
+        {cancellable && (
           <button
             type="button"
             onClick={() => void cancel()}

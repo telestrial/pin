@@ -208,7 +208,8 @@ export function uploadsBytes(c: PendingCommand): boolean {
     c.verb === 'edit-post' ||
     c.verb === 'comment' ||
     c.verb === 'set-profile-images' ||
-    c.verb === 'create-channel'
+    c.verb === 'create-channel' ||
+    c.verb === 'edit-channel'
   )
 }
 

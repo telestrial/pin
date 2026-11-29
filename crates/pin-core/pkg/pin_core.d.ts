@@ -636,11 +636,6 @@ export function manifest_create_channel(new_channel_json: string, now: string): 
 export function manifest_delete_item(manifest_json: string, item_id: string, protected_object_ids: string[], now: string): string;
 
 /**
- * Apply a patch to a channel's details, reporting the images it left behind.
- */
-export function manifest_edit_channel(manifest_json: string, patch_json: string, now: string): string;
-
-/**
  * Replace an item's content, keeping its place in the channel's chronology.
  */
 export function manifest_edit_item(manifest_json: string, old_item_id: string, new_item_json: string, removed_attachment_object_ids: string[], now: string): string;
@@ -1358,7 +1353,6 @@ export interface InitOutput {
     readonly manifest_build_item: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_create_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly manifest_delete_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
-    readonly manifest_edit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly manifest_edit_item: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly manifest_stamp_conversations: (a: number, b: number, c: number) => [number, number, number, number];
     readonly max_comment_attachments: () => number;

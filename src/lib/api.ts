@@ -57,9 +57,19 @@ export type Command =
       avatar?: ImagePick
       cover?: ImagePick
     }
-  // INTERIM, until editing a channel is a whole Curator command: the frontend still does
-  // that flow and reports what it made.
-  | { verb: 'rename-own-channel'; channelID: string; name: string }
+  /** Change one of this identity's channels; a field left out is not touched. Accepted at
+   *  once; its images upload from the device that staged them, then the Curator commits the
+   *  edited manifest (after any earlier edit of the same channel), renames it and frees the
+   *  images it replaces. Cancellable until the commit. */
+  | {
+      verb: 'edit-channel'
+      channelID: string
+      name?: string
+      description?: string
+      comments?: boolean
+      avatar?: ChannelImageChange
+      cover?: ChannelImageChange
+    }
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
@@ -141,8 +151,11 @@ export type CommentOn = {
  *  Mirrors `pin_curator::pending::ImageChange`. */
 export type ImageChange = { set: string } | 'remove'
 
-/** A picked image for a new channel: the staged file and its type. */
+/** A picked image for a channel: the staged file and its type. */
 export type ImagePick = { stagedID: string; mimeType: string }
+
+/** What a channel edit does to one of its images. */
+export type ChannelImageChange = { set: ImagePick } | 'remove'
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
  *  `pin_curator::pending::PostFile`. */
@@ -268,6 +281,19 @@ export type PendingCommand = (
       device?: string
       uploaded: boolean
       /** Its manifest is committed; it can no longer be cancelled. */
+      committed?: boolean
+    }
+  | {
+      verb: 'edit-channel'
+      channelID: string
+      name?: string
+      description?: string
+      comments?: boolean
+      avatar?: ChannelImageChange
+      cover?: ChannelImageChange
+      device?: string
+      uploaded: boolean
+      /** The edited manifest is committed; it can no longer be cancelled. */
       committed?: boolean
     }
 ) & {

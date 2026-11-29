@@ -114,14 +114,25 @@ pub enum Command {
         cover: Option<crate::pending::ImagePick>,
     },
 
-    // INTERIM, until editing a channel is a whole command here. Today the frontend still
-    // uploads the bytes and commits the manifest, then tells the Curator what it made with
-    // this. It goes when its flow moves in, and should gain no caller in the meantime.
-    /// An owned channel's new name, once its manifest says so. INTERIM.
-    RenameOwnChannel {
+    /// Change one of this identity's channels: its name, description, whether it takes
+    /// comments, its avatar and cover (`{"set": {stagedID, mimeType}}` or `"remove"`). A field
+    /// left out is not touched. Accepted at once; the pending loop uploads the picked images
+    /// from the device that staged them, commits the edited manifest — after any earlier edit
+    /// of the same channel — renames the owned record, and frees what the images replace.
+    /// Cancellable until the commit.
+    EditChannel {
         #[serde(rename = "channelID")]
         channel_id: String,
-        name: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        comments: Option<bool>,
+        #[serde(default)]
+        avatar: Option<crate::pending::ChannelImageChange>,
+        #[serde(default)]
+        cover: Option<crate::pending::ChannelImageChange>,
     },
 
     /// Set or clear the profile's avatar and cover: `{"set": "<staged id>"}` or `"remove"`,
@@ -836,25 +847,78 @@ pub fn plan(
             ))
         }
 
-        Command::RenameOwnChannel { channel_id, name } => {
-            let Some(owned) = held
+        Command::EditChannel {
+            channel_id,
+            name,
+            description,
+            comments,
+            avatar,
+            cover,
+        } => {
+            if !held
                 .own_channels
                 .iter()
-                .find(|c| &c.channel_id == channel_id)
-            else {
+                .any(|c| &c.channel_id == channel_id)
+            {
                 return Err(ApiError::new(
                     ErrorKind::NotFound,
                     format!("{channel_id} is not a channel this identity owns"),
                 ));
-            };
-            if &owned.record.name == name {
-                return Ok(unchanged());
             }
-            let mut record = owned.record.clone();
-            record.name = name.clone();
+            let name = name.as_deref().map(str::trim);
+            if name == Some("") {
+                return Err(invalid("a channel has a name"));
+            }
+            if name.is_none()
+                && description.is_none()
+                && comments.is_none()
+                && avatar.is_none()
+                && cover.is_none()
+            {
+                return Err(invalid("an edit changes at least one thing"));
+            }
+            let staged: Vec<&str> = [avatar, cover]
+                .into_iter()
+                .flatten()
+                .filter_map(|c| match c {
+                    crate::pending::ChannelImageChange::Set(pick) => Some(pick.staged_id.as_str()),
+                    crate::pending::ChannelImageChange::Remove => None,
+                })
+                .collect();
+            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("no staged file {missing} on this device"),
+                ));
+            }
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::EditChannel {
+                    channel_id: channel_id.clone(),
+                    name: name.map(str::to_string),
+                    description: description.as_deref().map(|d| d.trim().to_string()),
+                    comments: *comments,
+                    avatar: avatar.clone(),
+                    cover: cover.clone(),
+                    device: if staged.is_empty() {
+                        None
+                    } else {
+                        local.device.clone()
+                    },
+                    upload: None,
+                    removed: None,
+                    committed: false,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
+            };
             Ok(changed(
-                vec![put_sealed(app_key, OWN_CHANNEL, channel_id, &record)?],
-                vec![Ask::Directory],
+                vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                vec![Ask::Pending],
             ))
         }
 
@@ -1196,6 +1260,13 @@ pub fn plan(
             }) => Err(invalid(
                 "the channel is already published; delete it to take it down",
             )),
+            Some(crate::pending::Pending {
+                work:
+                    crate::pending::Work::EditChannel {
+                        committed: true, ..
+                    },
+                ..
+            }) => Err(invalid("the edit is already published")),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),
@@ -1472,6 +1543,19 @@ async fn local_for(
             }
         }
     }
+    if let Command::EditChannel { avatar, cover, .. } = command {
+        for change in [avatar, cover].into_iter().flatten() {
+            if let crate::pending::ChannelImageChange::Set(pick) = change {
+                let held = staging
+                    .size(&pick.staged_id)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+                if held.is_some() {
+                    staged.insert(pick.staged_id.clone());
+                }
+            }
+        }
+    }
     if let Command::CreateChannel { avatar, cover, .. } = command {
         for pick in [avatar, cover].into_iter().flatten() {
             let held = staging
@@ -1681,6 +1765,7 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                     crate::pending::Work::Comment { .. }
                         | crate::pending::Work::SetProfileImages { .. }
                         | crate::pending::Work::CreateChannel { .. }
+                        | crate::pending::Work::EditChannel { .. }
                 ) {
                     o.insert("uploaded".into(), false.into());
                 }
@@ -2245,12 +2330,6 @@ mod tests {
         assert_eq!(got["ownChannels"][0]["createdAt"], NOW);
         assert_eq!(got["watches"][0]["author"], me.as_str());
         assert_eq!(got["followedChannels"][0]["author"], me.as_str());
-
-        s.send(&format!(
-            r#"{{"verb":"rename-own-channel","channelID":"{ch}","name":"Renamed"}}"#
-        ))
-        .await;
-        assert_eq!(s.settings().await["ownChannels"][0]["name"], "Renamed");
 
         // Deleting takes all three at once; the rest is the pending loop's.
         let deleting = s

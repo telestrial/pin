@@ -256,6 +256,45 @@ describe('integration: the in-flight list leaves a create to the sidebar', () =>
   })
 })
 
+describe('integration: a channel edit in flight', () => {
+  beforeEach(() => {
+    resetAllStores()
+    docStore.clear()
+    mountAs(
+      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
+    )
+  })
+  afterEach(cleanup)
+
+  const edit = (committed: boolean): PendingCommand => ({
+    verb: 'edit-channel',
+    id: 'e1',
+    at: '2026-09-28T00:00:00.000Z',
+    channelID: CHANNEL,
+    name: 'Renamed',
+    uploaded: true,
+    committed,
+  })
+
+  it('can be cancelled until its manifest is committed', () => {
+    usePendingStore.getState().apply([edit(false)])
+    render(<PinSidebar />)
+    expect(screen.getByText('Saving a channel')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Cancel saving a channel' }),
+    ).toBeInTheDocument()
+  })
+
+  it('offers no cancel once committed', () => {
+    usePendingStore.getState().apply([edit(true)])
+    render(<PinSidebar />)
+    expect(screen.getByText('Saving a channel')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Cancel saving a channel' }),
+    ).toBeNull()
+  })
+})
+
 describe('integration: the link to a channel you own', () => {
   const writeText = vi.fn<(text: string) => Promise<void>>()
 

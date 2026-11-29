@@ -16,6 +16,11 @@ type PendingState = {
  *  Mirrors `pin_curator::pending::WAITING_ON_DEVICE`. */
 export const WAITING_ON_DEVICE = 'waiting on the device that holds its files'
 
+/** What a channel edit says while an earlier edit of the same channel is pending.
+ *  Mirrors `pin_curator::pending::WAITING_ON_EARLIER_EDIT`. */
+export const WAITING_ON_EARLIER_EDIT =
+  'waiting on an earlier edit of this channel'
+
 export const usePendingStore = create<PendingState>((set) => ({
   commands: [],
   apply: (commands) => set({ commands }),

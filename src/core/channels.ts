@@ -2,14 +2,12 @@ import {
   manifest_append_item,
   manifest_build_item,
   manifest_delete_item,
-  manifest_edit_channel,
   manifest_edit_item,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64, deriveChannelID } from './crypto'
 import type { SiaClient } from './siaClient'
 import type {
   AttachmentRef,
-  ChannelImage,
   ChannelManifest,
   Facet,
   ItemRef,
@@ -47,50 +45,6 @@ export type ItemPayload = {
   // Mention (and future pin.itemLink) annotations over the body. Carried onto
   // the ItemRef by buildItemRef; the edit path preserves them via the passed ref.
   facets?: Facet[]
-}
-
-export type EditChannelPatch = {
-  name?: string
-  description?: string
-  // Absent leaves it as it stands, like every other field here.
-  comments?: boolean
-  // Already on Sia. The upload is the action journal's leg — it packs both images into
-  // one slab and checkpoints their URLs before anything names them — so what arrives
-  // here is a reference, and this function moves no bytes.
-  avatar?: ChannelImage
-  cover?: ChannelImage
-  removeAvatar?: boolean
-  removeCover?: boolean
-}
-
-export async function editChannel(
-  current: ChannelManifest,
-  patch: EditChannelPatch,
-): Promise<{ manifest: ChannelManifest; reclaimURLs: string[] }> {
-  // pin_manifest settles which image survives and which bytes the edit orphaned. Those
-  // orphans are why the caller gets `reclaimURLs` back: per-object Sia encryption gives
-  // every upload its own object, so an old avatar is never shared with anything else and
-  // can be journaled for cleanup without a refcount check.
-  const avatar = patch.removeAvatar ? undefined : patch.avatar
-  const cover = patch.removeCover ? undefined : patch.cover
-
-  await ensureWasm()
-  const { manifest, reclaimURLs } = JSON.parse(
-    manifest_edit_channel(
-      JSON.stringify(current),
-      JSON.stringify({
-        name: patch.name,
-        description: patch.description,
-        comments: patch.comments,
-        avatar,
-        cover,
-        removeAvatar: patch.removeAvatar ?? false,
-        removeCover: patch.removeCover ?? false,
-      }),
-      stamp(),
-    ),
-  )
-  return { manifest, reclaimURLs }
 }
 
 // --- manifest transforms -------------------------------------------------------

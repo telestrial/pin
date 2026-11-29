@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ItemPayload } from '../core/channels'
 import type { Undo } from '../core/moderation'
-import type { ChannelImage, ItemRef } from '../core/types'
+import type { ItemRef } from '../core/types'
 import {
   clearPersistedActions,
   deletePersistedAction,
@@ -92,36 +92,6 @@ export type DeleteObjectsAction = ActionBase & {
   ledger: DeleteObjectsLedger
 }
 
-// An image a channel save has to put on Sia before the manifest can name it.
-export type ChannelImageSource = { bytes: Uint8Array; mimeType: string }
-
-// Saving a channel's settings, with whatever images the edit brought. A channel's name
-// lives in its MANIFEST, so the whole patch is the slow leg and only the store's cached
-// copy of the name is applied at enqueue.
-export type ChannelEditIntent = {
-  channelID: string
-  channelKey: string
-  name?: string
-  description?: string
-  comments?: boolean
-  avatar?: ChannelImageSource
-  cover?: ChannelImageSource
-  removeAvatar?: boolean
-  removeCover?: boolean
-}
-
-export type ChannelEditLedger = {
-  uploaded?: boolean
-  avatar?: ChannelImage
-  cover?: ChannelImage
-}
-
-export type ChannelEditAction = ActionBase & {
-  kind: 'channel-edit'
-  intent: ChannelEditIntent
-  ledger: ChannelEditLedger
-}
-
 // Blocking a person, and lifting a block.
 //
 // WHAT THE BLOCK TAKES AWAY IS DECIDED AT ENQUEUE and carried here, with the moment it was
@@ -164,7 +134,6 @@ export type UnblockAction = ActionBase & {
 export type Action =
   | PublishAction
   | DeleteObjectsAction
-  | ChannelEditAction
   | BlockAction
   | UnblockAction
 
@@ -174,7 +143,6 @@ export type Action =
 export const ACTION_KINDS = [
   'publish',
   'delete-objects',
-  'channel-edit',
   'block',
   'unblock',
 ] as const
@@ -203,12 +171,6 @@ function publishLabels(intent: PublishIntent): {
 // reads uploadedItemRef and never re-uploads. Drop them from the persisted copy
 // so IDB doesn't hold a redundant (potentially large) byte payload.
 function persistableSnapshot(action: Action): Action {
-  if (action.kind === 'channel-edit' && action.ledger.uploaded) {
-    return {
-      ...action,
-      intent: { ...action.intent, avatar: undefined, cover: undefined },
-    }
-  }
   if (action.kind === 'publish' && action.ledger.uploadedItemRef) {
     return {
       ...action,
@@ -271,8 +233,6 @@ type ActionQueueState = {
     urls?: string[]
     label: string
   }) => string
-  // Enqueue a channel's settings save, images and all.
-  enqueueChannelEdit: (intent: ChannelEditIntent, title: string) => string
   enqueueBlock: (intent: BlockIntent) => string
   enqueueUnblock: (intent: UnblockIntent) => string
   retry: (id: string) => void
@@ -283,11 +243,6 @@ type ActionQueueState = {
   // Record the post-upload checkpoint so a resume skips re-uploading.
   checkpoint: (id: string, uploadedItemRef: ItemRef) => void
   markBlockStep: (id: string, step: string) => void
-  // The same checkpoint for a channel edit: the images its upload produced.
-  checkpointChannelEdit: (
-    id: string,
-    images: { avatar?: ChannelImage; cover?: ChannelImage },
-  ) => void
   // Mark one channel published (and persist) before moving to the next.
   markChannelPublished: (id: string, channelID: string) => void
   // Mark one delete-objects intent key (object ID or URL) reclaimed.
@@ -337,24 +292,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       failLabel: 'Reclaim',
       silent: true,
       intent: { objectIDs, urls },
-      ledger: {},
-    }
-    set((s) => ({ actions: [...s.actions, action] }))
-    persistResumable(action)
-    return id
-  },
-  enqueueChannelEdit: (intent, title) => {
-    const id = newId()
-    const action: ChannelEditAction = {
-      id,
-      kind: 'channel-edit',
-      state: 'pending',
-      progress: 0,
-      createdAt: new Date().toISOString(),
-      title,
-      successLabel: 'Saved',
-      failLabel: 'Save',
-      intent,
       ledger: {},
     }
     set((s) => ({ actions: [...s.actions, action] }))
@@ -467,17 +404,6 @@ export const useActionStore = create<ActionQueueState>()((set) => ({
       const actions = s.actions.map((a) =>
         a.id === id && a.kind === 'publish'
           ? { ...a, ledger: { ...a.ledger, uploadedItemRef } }
-          : a,
-      )
-      const updated = actions.find((a) => a.id === id)
-      if (updated) persistResumable(updated)
-      return { actions }
-    }),
-  checkpointChannelEdit: (id, images) =>
-    set((s) => {
-      const actions = s.actions.map((a) =>
-        a.id === id && a.kind === 'channel-edit'
-          ? { ...a, ledger: { ...a.ledger, ...images, uploaded: true } }
           : a,
       )
       const updated = actions.find((a) => a.id === id)

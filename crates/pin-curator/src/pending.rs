@@ -264,6 +264,36 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         committed: bool,
     },
+    /// Change one of this identity's channels: its name, description, whether it takes
+    /// comments, its images. A field left out is not touched.
+    #[serde(rename_all = "camelCase")]
+    EditChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comments: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<ChannelImageChange>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<ChannelImageChange>,
+        /// The store holding the picked images, while any are to upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// What the upload made, recorded before the manifest names any of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload: Option<ChannelUpload>,
+        /// The images the edit replaces or clears, as object ids, recorded BEFORE the
+        /// manifest stops naming them — once it does, nothing says what they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<String>>,
+        /// The edited manifest is committed: from here a cancel is refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        committed: bool,
+    },
 }
 
 /// A picked image for a new channel: the staged file and its type.
@@ -273,6 +303,23 @@ pub struct ImagePick {
     pub staged_id: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
+}
+
+/// What a channel edit does to one of its images: set it to a picked one, or clear it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelImageChange {
+    Set(ImagePick),
+    Remove,
+}
+
+impl ChannelImageChange {
+    fn pick(&self) -> Option<&ImagePick> {
+        match self {
+            ChannelImageChange::Set(pick) => Some(pick),
+            ChannelImageChange::Remove => None,
+        }
+    }
 }
 
 /// What a new channel's upload made: its images, as its manifest will name them, and the
@@ -489,6 +536,17 @@ impl Work {
                 .flatten()
                 .map(|p| p.staged_id.as_str())
                 .collect(),
+            Work::EditChannel {
+                avatar,
+                cover,
+                upload: None,
+                ..
+            } => [avatar, cover]
+                .into_iter()
+                .flatten()
+                .filter_map(ChannelImageChange::pick)
+                .map(|p| p.staged_id.as_str())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -701,6 +759,7 @@ pub async fn finish<P: Publisher>(
             Work::Repost { .. } | Work::Unrepost { .. } => set_repost(ctx, &pending, now).await?,
             Work::SetProfileImages { .. } => set_profile_images(ctx, id, pending, now).await?,
             Work::CreateChannel { .. } => create_channel(ctx, id, pending).await?,
+            Work::EditChannel { .. } => edit_channel(ctx, id, pending, now).await?,
         }
     }
     delete_record(
@@ -1519,6 +1578,9 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     if let Work::CreateChannel { .. } = &pending.work {
         return cancel_create_channel(ctx, pending).await;
     }
+    if let Work::EditChannel { .. } = &pending.work {
+        return cancel_edit_channel(ctx, pending).await;
+    }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
             Work::PublishPost {
@@ -2104,31 +2166,9 @@ async fn create_channel<P: Publisher>(
     let upload = match upload {
         Some(upload) => upload,
         None => {
-            let picks: Vec<&ImagePick> = [&avatar, &cover].into_iter().flatten().collect();
-            let staged: Vec<&str> = picks.iter().map(|p| p.staged_id.as_str()).collect();
-            let uploaded = upload_staged(ctx, id, &staged, device.as_deref()).await?;
-            let objects = uploaded.iter().map(|u| u.id.clone()).collect();
-            let mut uploaded = uploaded.into_iter();
-            let mut image = |pick: &Option<ImagePick>| {
-                pick.as_ref()
-                    .map(|p| {
-                        uploaded
-                            .next()
-                            .map(|u| pin_manifest::ChannelImage {
-                                item_url: u.item_url,
-                                mime_type: p.mime_type.clone(),
-                                content_hash: Some(u.content_hash),
-                                byte_size: Some(u.byte_size),
-                            })
-                            .ok_or("the upload answered too few objects")
-                    })
-                    .transpose()
-            };
-            let upload = ChannelUpload {
-                avatar: image(&avatar)?,
-                cover: image(&cover)?,
-                objects,
-            };
+            let upload =
+                upload_channel_images(ctx, id, avatar.as_ref(), cover.as_ref(), device.as_deref())
+                    .await?;
             if let Work::CreateChannel { upload: slot, .. } = &mut pending.work {
                 *slot = Some(upload.clone());
             }
@@ -2211,19 +2251,273 @@ async fn create_channel<P: Publisher>(
     release_picks(ctx, &pending.work).await
 }
 
-/// Release a new channel's staged images, when they are here.
-async fn release_picks<P: Publisher>(ctx: &PendingContext<P>, work: &Work) -> Result<(), String> {
-    let Work::CreateChannel {
+/// Upload a channel's picked images in one packed upload, the avatar first, as its manifest
+/// will name them. Neither picked uploads nothing.
+async fn upload_channel_images<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    avatar: Option<&ImagePick>,
+    cover: Option<&ImagePick>,
+    device: Option<&str>,
+) -> Result<ChannelUpload, String> {
+    let staged: Vec<&str> = avatar
+        .iter()
+        .chain(cover.iter())
+        .map(|p| p.staged_id.as_str())
+        .collect();
+    let uploaded = upload_staged(ctx, id, &staged, device).await?;
+    let objects = uploaded.iter().map(|u| u.id.clone()).collect();
+    let mut uploaded = uploaded.into_iter();
+    let mut image = |pick: Option<&ImagePick>| {
+        pick.map(|p| {
+            uploaded
+                .next()
+                .map(|u| pin_manifest::ChannelImage {
+                    item_url: u.item_url,
+                    mime_type: p.mime_type.clone(),
+                    content_hash: Some(u.content_hash),
+                    byte_size: Some(u.byte_size),
+                })
+                .ok_or("the upload answered too few objects")
+        })
+        .transpose()
+    };
+    Ok(ChannelUpload {
+        avatar: image(avatar)?,
+        cover: image(cover)?,
+        objects,
+    })
+}
+
+/// The steps of a channel edit, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the picked images, in one packed upload, and record them — only on the device
+///    holding them, when there are any.
+/// 2. Wait while an EARLIER edit of the same channel is pending: the loop does not run
+///    commands in the order they were accepted, and an older edit committed last would
+///    put back what a newer one changed.
+/// 3. RECORD the images the edit replaces or clears, then COMMIT the edited manifest
+///    (`pin_manifest::edit_channel`), and record that it is committed. A cancel is honoured
+///    up to here and refused after.
+/// 4. RENAME the owned channel's record when the name changed.
+/// 5. FREE what step 3 recorded, less anything referenced now. What fails stays recorded.
+/// 6. RELEASE the staged images, on the device holding them.
+///
+/// A channel deleted meanwhile has nothing to edit: the upload is given back and the
+/// command ends.
+async fn edit_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::EditChannel {
+        channel_id,
+        name,
+        description,
+        comments,
         avatar,
         cover,
         device,
+        upload,
+        removed,
+        committed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let Some(owned) = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+    else {
+        log::info!("curator pending: {channel_id} is no longer owned; its edit is dropped");
+        return cancel_edit_channel(ctx, &pending).await;
+    };
+    let k = pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+        .ok_or_else(|| format!("{channel_id}: not a channel key"))?;
+
+    // 1. Upload.
+    let upload = match upload {
+        Some(upload) => upload,
+        None => {
+            let upload = upload_channel_images(
+                ctx,
+                id,
+                avatar.as_ref().and_then(ChannelImageChange::pick),
+                cover.as_ref().and_then(ChannelImageChange::pick),
+                device.as_deref(),
+            )
+            .await?;
+            if let Work::EditChannel { upload: slot, .. } = &mut pending.work {
+                *slot = Some(upload.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            upload
+        }
+    };
+
+    let mut removed = removed;
+    if !committed {
+        if cancelled_now(ctx, id).await {
+            let mut cancelled = pending.clone();
+            cancelled.cancelled = true;
+            return cancel_edit_channel(ctx, &cancelled).await;
+        }
+        // 2. Wait for an earlier edit of the same channel.
+        let earlier = list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+            .await?
+            .into_iter()
+            .any(|(other, p)| {
+                other != id
+                    && !p.cancelled
+                    && matches!(&p.work, Work::EditChannel { channel_id: c, .. } if c == &channel_id)
+                    && (p.at.as_str(), other.as_str()) < (pending.at.as_str(), id)
+            });
+        if earlier {
+            return Err(WAITING_ON_EARLIER_EDIT.into());
+        }
+
+        // 3. Record what it replaces, then commit.
+        let current = own_manifest(ctx, &channel_id, &k)
+            .await
+            .ok_or_else(|| format!("{channel_id}: manifest will not open"))?;
+        let edited = pin_manifest::edit_channel(
+            &current,
+            pin_manifest::ChannelPatch {
+                name: name.clone(),
+                description,
+                avatar: upload.avatar.clone(),
+                cover: upload.cover.clone(),
+                remove_avatar: avatar == Some(ChannelImageChange::Remove),
+                remove_cover: cover == Some(ChannelImageChange::Remove),
+                comments,
+            },
+            now,
+        );
+        if removed.is_none() {
+            // Its own upload is never what it replaces: a step run again after its commit
+            // finds the manifest already naming it.
+            let made: HashSet<&String> = upload.objects.iter().collect();
+            let replaced: Vec<String> = edited
+                .reclaim_urls
+                .iter()
+                .filter_map(|url| share_url_object_id(url))
+                .filter(|o| !made.contains(o))
+                .collect();
+            if let Work::EditChannel { removed: slot, .. } = &mut pending.work {
+                *slot = Some(replaced.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            removed = Some(replaced);
+        }
+        let json =
+            serde_json::to_string(&edited.manifest).map_err(|e| format!("encode manifest: {e}"))?;
+        ctx.publisher.commit(&k, &json).await?;
+        if let Work::EditChannel {
+            committed: slot, ..
+        } = &mut pending.work
+        {
+            *slot = true;
+        }
+        write_pending(ctx, id, &pending).await?;
+    }
+
+    // 4. Rename.
+    if let Some(name) = &name {
+        if &owned.record.name != name {
+            let mut record = owned.record.clone();
+            record.name = name.clone();
+            let json = serde_json::to_vec(&record).map_err(|e| format!("encode channel: {e}"))?;
+            let sealed = pin_crypto::encrypt(&pin_derive::settings_key(&ctx.app_key), &json)?;
+            write_record(
+                &ctx.doc,
+                ctx.author_id,
+                pin_derive::OWN_CHANNEL_COLLECTION,
+                &channel_id,
+                sealed.into_bytes(),
+            )
+            .await?;
+        }
+    }
+    ctx.asks.publish_directory();
+
+    // 5. Free.
+    let removed = removed.unwrap_or_default();
+    let failed = free(ctx, &settings, &removed).await?;
+    if !failed.is_empty() {
+        if let Work::EditChannel { removed: slot, .. } = &mut pending.work {
+            *slot = Some(failed.clone());
+        }
+        write_pending(ctx, id, &pending).await?;
+        return Err(format!(
+            "{} replaced image(s) not deleted yet",
+            failed.len()
+        ));
+    }
+
+    // 6. Release.
+    release_picks(ctx, &pending.work).await
+}
+
+/// What an edit says while an earlier edit of the same channel is still pending.
+pub const WAITING_ON_EARLIER_EDIT: &str = "waiting on an earlier edit of this channel";
+
+/// Give back what a channel edit's upload made, when its manifest never named it: a
+/// cancelled edit (refused once committed), or one whose channel is gone.
+async fn cancel_edit_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    release_picks(ctx, &pending.work).await?;
+    let Work::EditChannel {
+        upload: Some(upload),
+        committed: false,
         ..
-    } = work
+    } = &pending.work
     else {
         return Ok(());
     };
+    let failed = ctx.publisher.delete_objects(upload.objects.clone()).await;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} uploaded image(s) not deleted yet",
+            failed.len()
+        ))
+    }
+}
+
+/// Release a new or edited channel's staged images, when they are here.
+async fn release_picks<P: Publisher>(ctx: &PendingContext<P>, work: &Work) -> Result<(), String> {
+    let (picks, device): (Vec<&ImagePick>, _) = match work {
+        Work::CreateChannel {
+            avatar,
+            cover,
+            device,
+            ..
+        } => ([avatar, cover].into_iter().flatten().collect(), device),
+        Work::EditChannel {
+            avatar,
+            cover,
+            device,
+            ..
+        } => (
+            [avatar, cover]
+                .into_iter()
+                .flatten()
+                .filter_map(ChannelImageChange::pick)
+                .collect(),
+            device,
+        ),
+        _ => return Ok(()),
+    };
     if let Some(here) = ctx.staging_of(device.as_deref()) {
-        for pick in [avatar, cover].into_iter().flatten() {
+        for pick in picks {
             here.remove(&pick.staged_id).await?;
         }
     }
@@ -2970,6 +3264,9 @@ mod tests {
         cancel_after_commit: Option<String>,
         /// A command to cancel as soon as one upload lands.
         cancel_after_upload: Option<String>,
+        /// Commits still to land and then report failure, as a pass dying after the
+        /// commit and before it is recorded would leave things.
+        landing_then_failing_commits: usize,
         /// Commits still to fail before one succeeds.
         failing_commits: usize,
         /// Objects whose delete fails.
@@ -3089,6 +3386,13 @@ mod tests {
             let cancel = self.state.lock().unwrap().cancel_after_commit.take();
             if let Some(id) = cancel {
                 self.mark_cancelled(&id).await;
+            }
+            {
+                let mut s = self.state.lock().unwrap();
+                if s.landing_then_failing_commits > 0 {
+                    s.landing_then_failing_commits -= 1;
+                    return Err("the pass died after the commit".into());
+                }
             }
             Ok(())
         }
@@ -6273,6 +6577,436 @@ mod tests {
                 "a resend names the same channel"
             );
             assert_eq!(s.pending().await.len(), 1);
+        }
+    }
+
+    mod edit_channel {
+        use super::*;
+
+        const OLD_AVATAR: &str = "sia://host/objects/old-avatar/shared#encryption_key=a";
+        const OLD_COVER: &str = "sia://host/objects/old-cover/shared#encryption_key=c";
+
+        fn editing(channel_id: String) -> Work {
+            Work::EditChannel {
+                channel_id,
+                name: None,
+                description: None,
+                comments: None,
+                avatar: None,
+                cover: None,
+                device: None,
+                upload: None,
+                removed: None,
+                committed: false,
+            }
+        }
+
+        fn set(staged_id: &str) -> Option<ChannelImageChange> {
+            Some(ChannelImageChange::Set(ImagePick {
+                staged_id: staged_id.into(),
+                mime_type: "image/png".into(),
+            }))
+        }
+
+        impl Scene {
+            /// The main channel, with both images set.
+            async fn with_images(&self) {
+                let mut m: serde_json::Value = serde_json::from_str(&manifest(
+                    serde_json::json!([
+                        item("kept", KEPT_AT, None),
+                        item("body", POST_AT, Some(("photo", "hash-photo"))),
+                    ]),
+                    None,
+                ))
+                .unwrap();
+                m["avatar"] = serde_json::json!({ "itemURL": OLD_AVATAR, "mimeType": "image/png" });
+                m["cover"] = serde_json::json!({ "itemURL": OLD_COVER, "mimeType": "image/png" });
+                write_manifest(
+                    &self.me.doc,
+                    self.me.author_id,
+                    &self.me.app_key,
+                    &self.main,
+                    &m.to_string(),
+                )
+                .await;
+            }
+
+            async fn main_name(&self) -> String {
+                crate::settings::read(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &self.me.app_key,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .own_channels
+                .into_iter()
+                .find(|c| c.channel_id == self.main_id())
+                .unwrap()
+                .record
+                .name
+            }
+
+            async fn edit_call(
+                &self,
+                staging: &Staging,
+                command: serde_json::Value,
+            ) -> serde_json::Value {
+                let request = serde_json::json!({ "id": "e1", "command": command }).to_string();
+                serde_json::from_str(
+                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                )
+                .unwrap()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_new_avatar_and_name_are_committed_and_the_old_avatar_freed() {
+            let s = Scene::new().await;
+            s.with_images().await;
+            let staging = Arc::new(Staging::memory());
+            let picked = staged(&staging, b"a face").await;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel {
+                name,
+                avatar,
+                device,
+                ..
+            } = &mut work
+            {
+                *name = Some("Renamed".into());
+                *avatar = set(&picked);
+                *device = Some(staging.device().into());
+            }
+            s.accept_work("e1", work).await;
+            let ctx = s.ctx_with(&staging);
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.uploads(), vec![vec![b"a face".to_vec()]]);
+            assert_eq!(s.commits(), [s.main_id()]);
+            let m = s.manifest_of(&s.main).await;
+            assert_eq!(m.name, "Renamed");
+            assert_eq!(m.avatar.unwrap().item_url, "sia://up0-0");
+            assert_eq!(
+                m.cover.unwrap().item_url,
+                OLD_COVER,
+                "the cover is untouched"
+            );
+            assert_eq!(m.items.len(), 2, "the posts are kept");
+            assert_eq!(s.main_name().await, "Renamed");
+            assert_eq!(s.deleted(), ["old-avatar"]);
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_removed_cover_and_comments_turned_off_upload_nothing_and_free_the_cover() {
+            let s = Scene::new().await;
+            s.with_images().await;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel {
+                cover, comments, ..
+            } = &mut work
+            {
+                *cover = Some(ChannelImageChange::Remove);
+                *comments = Some(false);
+            }
+            s.accept_work("e1", work).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert!(s.uploads().is_empty());
+            let m = s.manifest_of(&s.main).await;
+            assert_eq!(m.cover, None);
+            assert_eq!(m.avatar.unwrap().item_url, OLD_AVATAR);
+            assert_eq!(m.comments, Some(false));
+            assert_eq!(m.name, "A channel");
+            assert_eq!(s.main_name().await, "A channel");
+            assert_eq!(s.deleted(), ["old-cover"]);
+        }
+
+        #[tokio::test]
+        async fn an_edit_waits_for_an_earlier_one_of_the_same_channel() {
+            let s = Scene::new().await;
+            let holder = Arc::new(Staging::memory());
+            let picked = staged(&holder, b"a face").await;
+            // The earlier edit, stuck waiting on the device holding its image.
+            let mut earlier = editing(s.main_id());
+            if let Work::EditChannel { avatar, device, .. } = &mut earlier {
+                *avatar = set(&picked);
+                *device = Some(holder.device().into());
+            }
+            s.accept_work("a1", earlier).await;
+            let mut later = editing(s.main_id());
+            if let Work::EditChannel { name, .. } = &mut later {
+                *name = Some("Later".into());
+            }
+            s.accept_work("b1", later).await;
+            // An edit of another channel does not wait on it.
+            let mut elsewhere = editing(pin_crypto::channel_id(&s.other));
+            if let Work::EditChannel { name, .. } = &mut elsewhere {
+                *name = Some("Elsewhere".into());
+            }
+            s.accept_work("c1", elsewhere).await;
+
+            let mut schedule = HashMap::new();
+            let first = pass(&s, &mut schedule, 0).await;
+            assert_eq!(first.failed, 2);
+            assert_eq!(first.finished, 1);
+            let pending = s.pending().await;
+            let error_of = |id: &str| {
+                pending
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .and_then(|(_, p)| p.last_error.clone())
+            };
+            assert_eq!(error_of("b1").as_deref(), Some(WAITING_ON_EARLIER_EDIT));
+            assert_eq!(s.commits(), [pin_crypto::channel_id(&s.other)]);
+
+            assert!(s.cancel("a1").await.get("error").is_none());
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 2);
+            assert_eq!(s.manifest_of(&s.main).await.name, "Later");
+        }
+
+        #[tokio::test]
+        async fn an_edit_cancelled_before_its_commit_gives_back_its_upload() {
+            let s = Scene::new().await;
+            s.with_images().await;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel { avatar, upload, .. } = &mut work {
+                *avatar = set("x");
+                *upload = Some(ChannelUpload {
+                    avatar: Some(pin_manifest::ChannelImage {
+                        item_url: "sia://made".into(),
+                        mime_type: "image/png".into(),
+                        content_hash: None,
+                        byte_size: None,
+                    }),
+                    cover: None,
+                    objects: vec!["made".into()],
+                });
+            }
+            s.accept_work("e1", work).await;
+            assert!(s.cancel("e1").await.get("error").is_none());
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.deleted(), ["made"]);
+            assert!(s.commits().is_empty());
+            assert_eq!(
+                s.manifest_of(&s.main).await.avatar.unwrap().item_url,
+                OLD_AVATAR
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cancel_landing_during_the_upload_stops_the_commit() {
+            let s = Scene::new().await;
+            s.with_images().await;
+            let staging = Arc::new(Staging::memory());
+            let picked = staged(&staging, b"a face").await;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel { avatar, device, .. } = &mut work {
+                *avatar = set(&picked);
+                *device = Some(staging.device().into());
+            }
+            s.accept_work("e1", work).await;
+            s.publisher.state.lock().unwrap().cancel_after_upload = Some("e1".into());
+            let ctx = s.ctx_with(&staging);
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert!(s.commits().is_empty());
+            assert_eq!(s.deleted(), ["up0-0"]);
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_a_channel_deleted_meanwhile_gives_back_its_upload_and_ends() {
+            let s = Scene::new().await;
+            let gone = pin_crypto::channel_id(&pin_derive::hkdf32(b"elsewhere", b"x"));
+            let mut work = editing(gone);
+            if let Work::EditChannel { upload, .. } = &mut work {
+                *upload = Some(ChannelUpload {
+                    avatar: None,
+                    cover: None,
+                    objects: vec!["made".into()],
+                });
+            }
+            s.accept_work("e1", work).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(s.deleted(), ["made"]);
+            assert!(s.commits().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_commit_run_again_does_not_free_its_own_upload() {
+            // A crash after the commit and before it was recorded: the manifest already
+            // names this edit's upload, and the step that records what it replaces runs again.
+            let s = Scene::new().await;
+            s.with_images().await;
+            let mine = "sia://host/objects/mine/shared#encryption_key=m";
+            let mut m = s.manifest_of(&s.main).await;
+            m.avatar = Some(pin_manifest::ChannelImage {
+                item_url: mine.into(),
+                mime_type: "image/png".into(),
+                content_hash: None,
+                byte_size: None,
+            });
+            write_manifest(
+                &s.me.doc,
+                s.me.author_id,
+                &s.me.app_key,
+                &s.main,
+                &serde_json::to_string(&m).unwrap(),
+            )
+            .await;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel { avatar, upload, .. } = &mut work {
+                *avatar = set("x");
+                *upload = Some(ChannelUpload {
+                    avatar: m.avatar.clone(),
+                    cover: None,
+                    objects: vec!["mine".into()],
+                });
+            }
+            s.accept_work("e1", work).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.deleted().is_empty(), "{:?}", s.deleted());
+            assert_eq!(s.manifest_of(&s.main).await.avatar.unwrap().item_url, mine);
+        }
+
+        #[tokio::test]
+        async fn what_an_edit_replaces_is_freed_even_when_its_commit_landed_unrecorded() {
+            // Once the commit lands, the manifest no longer names the old cover: only the
+            // record made before it says what to free.
+            let s = Scene::new().await;
+            s.with_images().await;
+            s.publisher
+                .state
+                .lock()
+                .unwrap()
+                .landing_then_failing_commits = 1;
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel { cover, .. } = &mut work {
+                *cover = Some(ChannelImageChange::Remove);
+            }
+            s.accept_work("e1", work).await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            assert_eq!(
+                s.manifest_of(&s.main).await.cover,
+                None,
+                "the commit landed"
+            );
+            assert!(s.deleted().is_empty());
+
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(s.deleted(), ["old-cover"]);
+        }
+
+        #[tokio::test]
+        async fn a_replaced_image_that_will_not_delete_stays_recorded_and_is_retried() {
+            let s = Scene::new().await;
+            s.with_images().await;
+            s.publisher
+                .state
+                .lock()
+                .unwrap()
+                .failing_deletes
+                .insert("old-cover".into());
+            let mut work = editing(s.main_id());
+            if let Work::EditChannel { cover, .. } = &mut work {
+                *cover = Some(ChannelImageChange::Remove);
+            }
+            s.accept_work("e1", work).await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            assert_eq!(s.manifest_of(&s.main).await.cover, None, "committed first");
+
+            s.publisher.state.lock().unwrap().failing_deletes.clear();
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(s.deleted(), ["old-cover"]);
+            assert_eq!(s.commits().len(), 1, "not committed again");
+        }
+
+        #[tokio::test]
+        async fn an_edit_is_refused_what_it_cannot_do_and_a_committed_one_cannot_be_cancelled() {
+            let s = Scene::new().await;
+            let staging = Staging::memory();
+            let picked = staged(&staging, b"a face").await;
+            let main = s.main_id();
+
+            let stranger = s
+                .edit_call(
+                    &staging,
+                    serde_json::json!({ "verb": "edit-channel", "channelID": "nope", "name": "x" }),
+                )
+                .await;
+            assert_eq!(stranger["error"]["kind"], "not-found", "{stranger}");
+            let unnamed = s
+                .edit_call(
+                    &staging,
+                    serde_json::json!({ "verb": "edit-channel", "channelID": main, "name": "  " }),
+                )
+                .await;
+            assert_eq!(unnamed["error"]["kind"], "invalid", "{unnamed}");
+            let nothing = s
+                .edit_call(
+                    &staging,
+                    serde_json::json!({ "verb": "edit-channel", "channelID": main }),
+                )
+                .await;
+            assert_eq!(nothing["error"]["kind"], "invalid", "{nothing}");
+            let missing = s
+                .edit_call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-channel",
+                        "channelID": main,
+                        "avatar": { "set": { "stagedID": "nope", "mimeType": "image/png" } },
+                    }),
+                )
+                .await;
+            assert_eq!(missing["error"]["kind"], "not-found", "{missing}");
+            assert!(s.pending().await.is_empty());
+
+            let accepted = s
+                .edit_call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "edit-channel",
+                        "channelID": main,
+                        "name": " Renamed ",
+                        "description": " about ",
+                        "avatar": { "set": { "stagedID": picked, "mimeType": "image/png" } },
+                        "cover": "remove",
+                    }),
+                )
+                .await;
+            assert!(accepted.get("error").is_none(), "{accepted}");
+            let mut expected = editing(main.clone());
+            if let Work::EditChannel {
+                name,
+                description,
+                avatar,
+                cover,
+                device,
+                ..
+            } = &mut expected
+            {
+                *name = Some("Renamed".into());
+                *description = Some("about".into());
+                *avatar = set(&picked);
+                *cover = Some(ChannelImageChange::Remove);
+                *device = Some(staging.device().into());
+            }
+            assert_eq!(s.pending().await[0].1.work, expected);
+
+            if let Work::EditChannel { committed, .. } = &mut expected {
+                *committed = true;
+            }
+            s.accept_work("e1", expected).await;
+            assert_eq!(s.cancel("e1").await["error"]["kind"], "invalid");
         }
     }
 }

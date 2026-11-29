@@ -8,11 +8,7 @@
 // are both live. This is where orchestration lives so core stays pure of the
 // pkarr/wasm layer and components/actions stay thin.
 
-import {
-  appendItemToChannel,
-  type EditChannelPatch,
-  editChannel,
-} from '../core/channels'
+import { appendItemToChannel } from '../core/channels'
 import type { ChannelManifest, ItemRef } from '../core/types'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
@@ -107,17 +103,6 @@ function reflectInFeed(channelID: string, manifest: ChannelManifest): void {
     .subscriptions.find((s) => s.channelID === channelID)
   if (sub) feed.applyManifest(sub, manifest)
   else feed.setManifest(channelID, manifest)
-}
-
-export async function saveChannelEdits(
-  channel: Channel,
-  patch: EditChannelPatch,
-): Promise<{ manifest: ChannelManifest; reclaimURLs: string[] }> {
-  const current = await loadCurrentManifest(channel)
-  const { manifest, reclaimURLs } = await editChannel(current, patch)
-  await commitChannelManifest(appKey(), channel.channelKey, manifest)
-  reflectInFeed(channel.channelID, manifest)
-  return { manifest, reclaimURLs }
 }
 
 export async function publishItemToChannel(

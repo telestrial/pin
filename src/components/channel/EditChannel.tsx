@@ -1,12 +1,8 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
-import { command } from '../../lib/api'
+import { type ChannelImageChange, command, stage } from '../../lib/api'
 import { makeLocatorReader } from '../../lib/channelLocator'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
-import {
-  type ChannelEditIntent,
-  useActionStore,
-} from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
 import { FormCard } from '../ui/FormCard'
@@ -29,7 +25,6 @@ export function EditChannel({
   rightSidebar?: React.ReactNode
 }) {
   const client = useAuthStore((s) => s.client)
-  const enqueueChannelEdit = useActionStore((s) => s.enqueueChannelEdit)
   const setChannelShowOnProfile = (channelID: string, on: boolean) =>
     void command({ verb: 'set-show-on-profile', channelID, on }).catch((e) =>
       console.warn('could not change whether it shows on your profile:', e),
@@ -135,32 +130,39 @@ export function EditChannel({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!client || !original) return
+    if (!original) return
     const trimmedName = name.trim()
     if (!trimmedName) return
     setSubmitting(true)
     setError(null)
     try {
-      const toSource = async (f: File) => ({
-        bytes: new Uint8Array(await f.arrayBuffer()),
-        mimeType: f.type,
-      })
-      const intent: ChannelEditIntent = {
-        channelID,
-        channelKey,
-        name: trimmedName !== original.name ? trimmedName : undefined,
-        description:
-          description.trim() !== original.description
-            ? description.trim()
-            : undefined,
-        comments:
-          comments !== (original.comments === true) ? comments : undefined,
-        avatar: newAvatarFile ? await toSource(newAvatarFile) : undefined,
-        cover: newCoverFile ? await toSource(newCoverFile) : undefined,
-        removeAvatar: !newAvatarFile && removeAvatar,
-        removeCover: !newCoverFile && removeCover,
+      // A picked image is handed to the Curator on this device; the command names it and
+      // carries only what changed. The Curator uploads the images, commits the edited
+      // manifest and frees what they replace; the channel shows its old self until then.
+      const image = async (
+        file: File | null,
+        remove: boolean,
+      ): Promise<ChannelImageChange | undefined> => {
+        if (file) {
+          const staged = await stage(file)
+          if (staged.error) throw new Error(staged.error.message)
+          return { set: { stagedID: staged.ok.stagedID, mimeType: file.type } }
+        }
+        return remove ? 'remove' : undefined
       }
-      enqueueChannelEdit(intent, trimmedName)
+      const avatar = await image(newAvatarFile, removeAvatar)
+      const cover = await image(newCoverFile, removeCover)
+      const edit = {
+        ...(trimmedName !== original.name ? { name: trimmedName } : {}),
+        ...(description.trim() !== original.description
+          ? { description: description.trim() }
+          : {}),
+        ...(comments !== (original.comments === true) ? { comments } : {}),
+        ...(avatar ? { avatar } : {}),
+        ...(cover ? { cover } : {}),
+      }
+      if (Object.keys(edit).length > 0)
+        await command({ verb: 'edit-channel', channelID, ...edit })
       onSaved()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save changes')
