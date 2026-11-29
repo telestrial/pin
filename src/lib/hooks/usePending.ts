@@ -200,18 +200,24 @@ export function usePublishing(): FeedEntry[] {
  *  smoothly at the ~3 MB/s a tab uploads at; asked only while something is uploading. */
 export const PROGRESS_EVERY_MS = 500
 
+/** Whether a command uploads bytes the person picked before it can finish: what lets it be
+ *  cancelled, and what its progress is asked for. */
+export function uploadsBytes(c: PendingCommand): boolean {
+  return (
+    c.verb === 'publish-post' ||
+    c.verb === 'edit-post' ||
+    c.verb === 'comment' ||
+    c.verb === 'set-profile-images'
+  )
+}
+
 /** How far each upload this device is running has got, by command id, asked of the
- *  Curator while any publish or edit is still uploading. Progress is memory only on the Curator's
+ *  Curator while any command is still uploading. Progress is memory only on the Curator's
  *  side, so it cannot arrive with the doc's changes the way the commands do. */
 export function usePendingProgress(): Record<string, [number, number]> {
   const uploading = usePendingStore((s) =>
     s.commands.some(
-      (c) =>
-        (c.verb === 'publish-post' ||
-          c.verb === 'edit-post' ||
-          c.verb === 'comment') &&
-        !c.uploaded &&
-        !c.cancelled,
+      (c) => uploadsBytes(c) && 'uploaded' in c && !c.uploaded && !c.cancelled,
     ),
   )
   const [progress, setProgress] = useState<Record<string, [number, number]>>({})

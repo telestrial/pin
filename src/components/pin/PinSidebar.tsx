@@ -4,7 +4,7 @@ import type { ItemRef } from '../../core/types'
 import { call, type PendingCommand } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useFadeCancelUnpin } from '../../lib/hooks/useFadeCancelUnpin'
-import { usePendingProgress } from '../../lib/hooks/usePending'
+import { uploadsBytes, usePendingProgress } from '../../lib/hooks/usePending'
 import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
@@ -26,8 +26,7 @@ function PendingRow({
   progress?: [number, number]
 }) {
   const addToast = useToastStore((s) => s.addToast)
-  const uploads =
-    c.verb === 'publish-post' || c.verb === 'edit-post' || c.verb === 'comment'
+  const uploads = uploadsBytes(c)
   const title =
     c.verb === 'publish-post'
       ? 'Publishing a post'
@@ -35,28 +34,32 @@ function PendingRow({
         ? 'Saving a post'
         : c.verb === 'comment'
           ? 'Posting a comment'
-          : c.verb === 'delete-channel'
-            ? 'Deleting a channel'
-            : c.verb === 'remove-file'
-              ? 'Removing a file'
-              : c.verb === 'repost'
-                ? 'Reposting'
-                : c.verb === 'unrepost'
-                  ? 'Removing a repost'
-                  : 'Deleting a post'
+          : c.verb === 'set-profile-images'
+            ? 'Saving profile images'
+            : c.verb === 'delete-channel'
+              ? 'Deleting a channel'
+              : c.verb === 'remove-file'
+                ? 'Removing a file'
+                : c.verb === 'repost'
+                  ? 'Reposting'
+                  : c.verb === 'unrepost'
+                    ? 'Removing a repost'
+                    : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
       ? 'Waiting on the device that has its files'
       : c.lastError
         ? `Retrying — ${c.lastError}`
-        : uploads
+        : uploads && 'uploaded' in c
           ? c.uploaded
             ? c.verb === 'comment'
               ? 'Adding it…'
-              : c.verb === 'edit-post'
-                ? 'Updating its channel…'
-                : 'Adding it to its channel…'
+              : c.verb === 'set-profile-images'
+                ? 'Updating your profile…'
+                : c.verb === 'edit-post'
+                  ? 'Updating its channel…'
+                  : 'Adding it to its channel…'
             : progress
               ? `Uploading ${percentOf(progress)}%`
               : 'Uploading…'

@@ -16,6 +16,10 @@ export type ProfileRecord = {
   // same shape as ChannelImage.itemURL. Bytes live on Sia.
   avatarURL?: string
   coverURL?: string
+  // When the save that set each image was accepted: the Curator's own bookkeeping, so a
+  // late save does not overwrite a newer one. Read from settings, never published.
+  avatarAt?: string
+  coverAt?: string
   updatedAt: string
 }
 

@@ -45,8 +45,8 @@ export type Command =
   | { verb: 'set-theme'; theme: string }
   | { verb: 'set-show-on-profile'; channelID: string; on: boolean }
   | { verb: 'dismiss-invitation'; channelID: string; seatID: string }
-  // INTERIM, until creating, editing and deleting a channel and setting profile images are
-  // whole Curator commands: the frontend still does those flows and reports what it made.
+  // INTERIM, until creating and editing a channel are whole Curator commands: the frontend
+  // still does those flows and reports what it made.
   | {
       verb: 'record-own-channel'
       channelKey: string
@@ -55,16 +55,13 @@ export type Command =
       showOnProfile: boolean
     }
   | { verb: 'rename-own-channel'; channelID: string; name: string }
-  | {
-      verb: 'set-profile-images'
-      avatarURL?: string
-      coverURL?: string
-      removeAvatar?: boolean
-      removeCover?: boolean
-    }
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Set or clear the profile's avatar and cover; a field left out is not touched. Accepted
+   *  at once; the picked images upload from the device that staged them, then the profile
+   *  names them and what they replace is freed. Cancellable until the profile names them. */
+  | { verb: 'set-profile-images'; avatar?: ImageChange; cover?: ImageChange }
   /** Say something on a post, or reply to something said on one. Accepted at once with the
    *  moment it was said, which is its address; its words and files go up from the device that
    *  staged them, then the Curator writes the signed record — sealed, and naming whose post
@@ -134,6 +131,10 @@ export type CommentOn = {
   publishedAt: string
   comment?: { actor: string; createdAt: string }
 }
+
+/** What a profile image save does to one image: set it to a staged picture, or clear it.
+ *  Mirrors `pin_curator::pending::ImageChange`. */
+export type ImageChange = { set: string } | 'remove'
 
 /** One of a post's files: staged on this device (`stage`), or already on Sia. Mirrors
  *  `pin_curator::pending::PostFile`. */
@@ -238,6 +239,14 @@ export type PendingCommand = (
       contentHash?: string
     }
   | { verb: 'unrepost'; channelID: string; target: PortalTarget }
+  | {
+      verb: 'set-profile-images'
+      avatar?: ImageChange
+      cover?: ImageChange
+      savedAt: string
+      device?: string
+      uploaded: boolean
+    }
 ) & {
   id: string
   at: string

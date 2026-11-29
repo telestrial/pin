@@ -92,6 +92,13 @@ pub struct ProfileRecord {
     pub avatar_url: Option<String>,
     #[serde(default, rename = "coverURL", skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
+    /// When the save that set (or cleared) the avatar was accepted, and the cover's: what
+    /// lets a profile image save that runs late leave alone an image a newer save has set
+    /// (`pending::Work::SetProfileImages`). This identity's own bookkeeping, never published.
+    #[serde(default, rename = "avatarAt", skip_serializing_if = "Option::is_none")]
+    pub avatar_at: Option<String>,
+    #[serde(default, rename = "coverAt", skip_serializing_if = "Option::is_none")]
+    pub cover_at: Option<String>,
     #[serde(rename = "updatedAt")]
     pub updated_at: String,
 }
@@ -179,6 +186,8 @@ impl From<&Settings> for SettingsView {
             .map(|p| serde_json::to_value(p).expect("a profile serializes"));
         // Published as it always has been: readers tell a profile by its type.
         if let Some(serde_json::Value::Object(p)) = profile.as_mut() {
+            p.remove("avatarAt");
+            p.remove("coverAt");
             p.insert(
                 "$type".into(),
                 serde_json::Value::String("dev.sia.pin.profile".into()),
@@ -663,6 +672,8 @@ mod tests {
                 bio: Some("b".into()),
                 avatar_url: Some("a".into()),
                 cover_url: Some("c".into()),
+                avatar_at: Some(AT.into()),
+                cover_at: Some(AT.into()),
                 updated_at: AT.into(),
             }),
             preferences: PreferencesRecord {
@@ -721,6 +732,24 @@ mod tests {
         assert_eq!(
             keys(&json["profile"]),
             [
+                "avatarAt",
+                "avatarURL",
+                "bio",
+                "coverAt",
+                "coverURL",
+                "displayName",
+                "updatedAt",
+                "username"
+            ]
+        );
+        assert_eq!(keys(&json["preferences"]), ["theme"]);
+
+        // What is PUBLISHED, in the directory: the save stamps are this identity's own.
+        let view = crate::SettingsView::from(&settings);
+        assert_eq!(
+            keys(view.profile.as_ref().expect("a profile")),
+            [
+                "$type",
                 "avatarURL",
                 "bio",
                 "coverURL",
@@ -729,6 +758,5 @@ mod tests {
                 "username"
             ]
         );
-        assert_eq!(keys(&json["preferences"]), ["theme"]);
     }
 }

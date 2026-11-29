@@ -212,6 +212,48 @@ pub enum Work {
         channel_id: String,
         target: pin_manifest::PortalAddress,
     },
+    /// Set or clear the profile's avatar and cover. A picked image goes up from the device
+    /// that staged it, then the profile names it, then what it replaced is freed. A field
+    /// left out is not touched.
+    SetProfileImages {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<ImageChange>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<ImageChange>,
+        /// When it was accepted, which orders it against another save of the same image: the
+        /// profile records the moment of the save that set each one (`ProfileRecord`), and an
+        /// older save finding a newer one there leaves that image alone.
+        #[serde(rename = "savedAt")]
+        saved_at: String,
+        /// The store holding the picked images, while any are to upload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// What the upload made, recorded before the profile names any of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload: Option<ProfileUpload>,
+        /// The objects the save frees: the images it replaces or clears, recorded BEFORE the
+        /// profile stops naming them — once it does, nothing says what they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<String>>,
+    },
+}
+
+/// What a profile image save does to one image: set it to a staged picture, or clear it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImageChange {
+    /// The staged id of the picked image.
+    Set(String),
+    Remove,
+}
+
+/// What a profile image save's upload made: each image's object as `(id, url)`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ProfileUpload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<(String, String)>,
 }
 
 /// What a deleted channel leaves to clean up, recorded while its manifest still says.
@@ -374,6 +416,18 @@ impl Work {
                 .filter_map(|f| match f {
                     PostFile::Staged { staged_id, .. } => Some(staged_id.as_str()),
                     PostFile::Held(_) => None,
+                })
+                .collect(),
+            Work::SetProfileImages {
+                avatar,
+                cover,
+                upload: None,
+                ..
+            } => [avatar, cover]
+                .into_iter()
+                .filter_map(|c| match c {
+                    Some(ImageChange::Set(staged_id)) => Some(staged_id.as_str()),
+                    _ => None,
                 })
                 .collect(),
             _ => Vec::new(),
@@ -586,6 +640,7 @@ pub async fn finish<P: Publisher>(
             Work::EditPost { .. } => edit_post(ctx, id, pending, now).await?,
             Work::DeleteChannel { .. } => delete_channel(ctx, id, pending, now).await?,
             Work::Repost { .. } | Work::Unrepost { .. } => set_repost(ctx, &pending, now).await?,
+            Work::SetProfileImages { .. } => set_profile_images(ctx, id, pending, now).await?,
         }
     }
     delete_record(
@@ -1398,6 +1453,9 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     if let Work::Comment { .. } = &pending.work {
         return cancel_comment(ctx, pending).await;
     }
+    if let Work::SetProfileImages { .. } = &pending.work {
+        return cancel_profile_images(ctx, pending).await;
+    }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
             Work::PublishPost {
@@ -1710,6 +1768,262 @@ async fn cancel_comment<P: Publisher>(
     } else {
         Err(format!(
             "{} uploaded object(s) not deleted yet",
+            failed.len()
+        ))
+    }
+}
+
+/// The steps of a profile image save, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the picked images in one packed upload — on the device holding them — and
+///    record what it made. An image a newer save has already set is not uploaded.
+/// 2. WRITE the profile: each image this save still owns set or cleared, and stamped with
+///    the moment the save was accepted. What that replaces is recorded first, as the profile
+///    names it just before the write, since afterwards nothing says what it was. An image a
+///    newer save set meanwhile is left alone, and its upload given back.
+/// 3. FREE what was recorded, less anything this identity references now. What fails to
+///    delete stays recorded for the retry.
+/// 4. RELEASE the staged images.
+async fn set_profile_images<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::SetProfileImages {
+        avatar,
+        cover,
+        saved_at,
+        device,
+        upload,
+        removed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let owns = |at: &Option<String>| at.as_deref().is_none_or(|a| a <= saved_at.as_str());
+    let profile = read_profile(ctx).await?;
+
+    // 1. Upload.
+    let upload = match upload {
+        Some(upload) => upload,
+        None => {
+            let upload = upload_images(
+                ctx,
+                id,
+                avatar.as_ref().filter(|_| owns(&profile.avatar_at)),
+                cover.as_ref().filter(|_| owns(&profile.cover_at)),
+                device.as_deref(),
+            )
+            .await?;
+            if let Work::SetProfileImages { upload: slot, .. } = &mut pending.work {
+                *slot = Some(upload.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            upload
+        }
+    };
+    if cancelled_now(ctx, id).await {
+        let mut cancelled = pending.clone();
+        cancelled.cancelled = true;
+        return cancel_profile_images(ctx, &cancelled).await;
+    }
+
+    // 2. Write.
+    let current = read_profile(ctx).await?;
+    let mut next = current.clone();
+    let mut removed = removed.unwrap_or_default();
+    let mut superseded = Vec::new();
+    for (change, made, url, at) in [
+        (
+            &avatar,
+            &upload.avatar,
+            &mut next.avatar_url,
+            &mut next.avatar_at,
+        ),
+        (
+            &cover,
+            &upload.cover,
+            &mut next.cover_url,
+            &mut next.cover_at,
+        ),
+    ] {
+        let Some(change) = change else { continue };
+        if !owns(at) {
+            superseded.extend(made.iter().map(|(object, _)| object.clone()));
+            continue;
+        }
+        let image = match change {
+            ImageChange::Set(_) => Some(
+                made.as_ref()
+                    .map(|(_, url)| url.clone())
+                    .ok_or("the upload made no image")?,
+            ),
+            ImageChange::Remove => None,
+        };
+        if let Some(old) = url.as_deref().and_then(share_url_object_id) {
+            if made.as_ref().map(|(object, _)| object) != Some(&old) && !removed.contains(&old) {
+                removed.push(old);
+            }
+        }
+        *url = image;
+        *at = Some(saved_at.clone());
+    }
+    let recorded = match &pending.work {
+        Work::SetProfileImages { removed, .. } => removed.clone().unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    if removed != recorded {
+        if let Work::SetProfileImages { removed: slot, .. } = &mut pending.work {
+            *slot = Some(removed.clone());
+        }
+        write_pending(ctx, id, &pending).await?;
+    }
+    if next != current {
+        next.updated_at = now.into();
+        let json = serde_json::to_vec(&next).map_err(|e| format!("encode profile: {e}"))?;
+        let sealed = pin_crypto::encrypt(&pin_derive::settings_key(&ctx.app_key), &json)?;
+        write_record(
+            &ctx.doc,
+            ctx.author_id,
+            pin_derive::PROFILE_COLLECTION,
+            pin_derive::SELF_RKEY,
+            sealed.into_bytes(),
+        )
+        .await?;
+        ctx.asks.publish_directory();
+    }
+    if !superseded.is_empty() {
+        let failed = ctx.publisher.delete_objects(superseded).await;
+        if !failed.is_empty() {
+            return Err(format!(
+                "{} uploaded image(s) not deleted yet",
+                failed.len()
+            ));
+        }
+    }
+
+    // 3. Free.
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let failed = free(ctx, &settings, &removed).await?;
+    if !failed.is_empty() {
+        if let Work::SetProfileImages { removed: slot, .. } = &mut pending.work {
+            *slot = Some(failed.clone());
+        }
+        write_pending(ctx, id, &pending).await?;
+        return Err(format!(
+            "{} replaced image(s) not deleted yet",
+            failed.len()
+        ));
+    }
+
+    // 4. Release.
+    release_images(ctx, &pending.work).await
+}
+
+/// This identity's profile as its settings hold it, empty when it has none.
+async fn read_profile<P: Publisher>(
+    ctx: &PendingContext<P>,
+) -> Result<crate::settings::ProfileRecord, String> {
+    Ok(
+        crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+            .await?
+            .ok_or("settings not loaded yet")?
+            .profile
+            .unwrap_or_default(),
+    )
+}
+
+/// Upload a save's picked images in one packed upload, the avatar first. Read on the device
+/// holding them; elsewhere this answers `WAITING_ON_DEVICE`. Neither picked uploads nothing.
+async fn upload_images<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    avatar: Option<&ImageChange>,
+    cover: Option<&ImageChange>,
+    device: Option<&str>,
+) -> Result<ProfileUpload, String> {
+    let picked = |c: Option<&ImageChange>| match c {
+        Some(ImageChange::Set(staged_id)) => Some(staged_id.clone()),
+        _ => None,
+    };
+    let (avatar, cover) = (picked(avatar), picked(cover));
+    if avatar.is_none() && cover.is_none() {
+        return Ok(ProfileUpload::default());
+    }
+    let here = ctx.staging_of(device).ok_or(WAITING_ON_DEVICE)?;
+    let mut readers = Vec::new();
+    let mut total = 0;
+    for staged_id in avatar.iter().chain(cover.iter()) {
+        total += here.size(staged_id).await?.unwrap_or(0);
+        readers.push(here.reader(staged_id).await?);
+    }
+    ctx.progress.start(id, pin_sia::packed_upload_shards(total));
+    let progress = ctx.progress.clone();
+    let shard_of = id.to_string();
+    let on_shard: pin_sia::ShardCallback = Arc::new(move || progress.sent(&shard_of));
+    let uploaded = ctx.publisher.upload(readers, Some(on_shard)).await;
+    ctx.progress.end(id);
+    let mut uploaded = uploaded?.into_iter().map(|u| (u.id, u.item_url));
+    let mut next = || uploaded.next().ok_or("the upload answered too few objects");
+    Ok(ProfileUpload {
+        avatar: avatar.map(|_| next()).transpose()?,
+        cover: cover.map(|_| next()).transpose()?,
+    })
+}
+
+/// Release a profile image save's staged images, when they are here.
+async fn release_images<P: Publisher>(ctx: &PendingContext<P>, work: &Work) -> Result<(), String> {
+    let Work::SetProfileImages {
+        avatar,
+        cover,
+        device,
+        ..
+    } = work
+    else {
+        return Ok(());
+    };
+    if let Some(here) = ctx.staging_of(device.as_deref()) {
+        for change in [avatar, cover].into_iter().flatten() {
+            if let ImageChange::Set(staged_id) = change {
+                here.remove(staged_id).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give back what a cancelled profile image save's upload made — less any image the profile
+/// already names, which the save reached first and which stays. Its staged images are
+/// released here when they are here.
+async fn cancel_profile_images<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    release_images(ctx, &pending.work).await?;
+    let Work::SetProfileImages {
+        upload: Some(upload),
+        ..
+    } = &pending.work
+    else {
+        return Ok(());
+    };
+    let profile = read_profile(ctx).await?;
+    let named = [profile.avatar_url, profile.cover_url];
+    let made: Vec<String> = [&upload.avatar, &upload.cover]
+        .into_iter()
+        .flatten()
+        .filter(|(_, url)| !named.contains(&Some(url.clone())))
+        .map(|(object, _)| object.clone())
+        .collect();
+    let failed = ctx.publisher.delete_objects(made).await;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} uploaded image(s) not deleted yet",
             failed.len()
         ))
     }
@@ -4964,5 +5278,323 @@ mod tests {
             .await;
         assert_eq!(cancel["error"]["kind"], "invalid", "{cancel}");
         assert_eq!(s.pending().await.len(), 1);
+    }
+
+    mod profile_images {
+        use super::*;
+
+        const OLD_AVATAR: &str = "sia://host/objects/old-avatar/shared#encryption_key=a";
+        const OLD_COVER: &str = "sia://host/objects/old-cover/shared#encryption_key=c";
+        const EARLIER: &str = "2026-11-01T00:00:00.000Z";
+        const LATER: &str = "2026-11-03T00:00:00.000Z";
+
+        fn save(
+            avatar: Option<ImageChange>,
+            cover: Option<ImageChange>,
+            saved_at: &str,
+            device: Option<&str>,
+        ) -> Work {
+            Work::SetProfileImages {
+                avatar,
+                cover,
+                saved_at: saved_at.into(),
+                device: device.map(str::to_string),
+                upload: None,
+                removed: None,
+            }
+        }
+
+        fn uploaded(mut work: Work, avatar: (&str, &str)) -> Work {
+            if let Work::SetProfileImages { upload, .. } = &mut work {
+                *upload = Some(ProfileUpload {
+                    avatar: Some((avatar.0.into(), avatar.1.into())),
+                    cover: None,
+                });
+            }
+            work
+        }
+
+        impl Scene {
+            /// A profile with both images set.
+            async fn with_profile(&self, profile: serde_json::Value) {
+                self.me
+                    .set_settings(serde_json::json!({ "myChannels": [], "profile": profile }))
+                    .await;
+            }
+
+            async fn with_both_images(&self) {
+                self.with_profile(serde_json::json!({
+                    "username": "me",
+                    "avatarURL": OLD_AVATAR,
+                    "coverURL": OLD_COVER,
+                    "updatedAt": EARLIER,
+                }))
+                .await;
+            }
+
+            async fn profile(&self) -> crate::settings::ProfileRecord {
+                read_profile(&self.ctx()).await.unwrap()
+            }
+
+            async fn save_call(
+                &self,
+                staging: &Staging,
+                command: serde_json::Value,
+            ) -> serde_json::Value {
+                let request = serde_json::json!({ "id": "i1", "command": command }).to_string();
+                serde_json::from_str(
+                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                )
+                .unwrap()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_new_avatar_is_uploaded_named_and_the_old_one_freed() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            let staging = Arc::new(Staging::memory());
+            let picked = staged(&staging, b"a face").await;
+            s.accept_work(
+                "i1",
+                save(
+                    Some(ImageChange::Set(picked)),
+                    None,
+                    NOW,
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            let ctx = s.ctx_with(&staging);
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.uploads(), vec![vec![b"a face".to_vec()]]);
+            let profile = s.profile().await;
+            assert_eq!(profile.avatar_url.as_deref(), Some("sia://up0-0"));
+            assert_eq!(profile.avatar_at.as_deref(), Some(NOW));
+            assert_eq!(
+                profile.cover_url.as_deref(),
+                Some(OLD_COVER),
+                "the cover is untouched"
+            );
+            assert_eq!(profile.cover_at, None);
+            assert_eq!(profile.username.as_deref(), Some("me"), "the text is kept");
+            assert_eq!(s.deleted(), ["old-avatar"]);
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_removed_cover_uploads_nothing_and_frees_the_old_one() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            s.accept_work("i1", save(None, Some(ImageChange::Remove), NOW, None))
+                .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert!(s.uploads().is_empty());
+            let profile = s.profile().await;
+            assert_eq!(profile.cover_url, None);
+            assert_eq!(profile.cover_at.as_deref(), Some(NOW));
+            assert_eq!(profile.avatar_url.as_deref(), Some(OLD_AVATAR));
+            assert_eq!(s.deleted(), ["old-cover"]);
+        }
+
+        #[tokio::test]
+        async fn a_save_that_runs_after_a_newer_one_leaves_its_image_alone() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            let staging = Arc::new(Staging::memory());
+            let older = staged(&staging, b"older face").await;
+            let newer = staged(&staging, b"newer face").await;
+            let ctx = s.ctx_with(&staging);
+            s.accept_work(
+                "newer",
+                save(
+                    Some(ImageChange::Set(newer)),
+                    None,
+                    LATER,
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+            s.accept_work(
+                "older",
+                save(
+                    Some(ImageChange::Set(older)),
+                    Some(ImageChange::Remove),
+                    EARLIER,
+                    Some(staging.device()),
+                ),
+            )
+            .await;
+            assert_eq!(pass_with(&ctx, &mut HashMap::new(), 0).await.finished, 1);
+
+            let profile = s.profile().await;
+            assert_eq!(
+                profile.avatar_url.as_deref(),
+                Some("sia://up0-0"),
+                "the newer image stays"
+            );
+            assert_eq!(profile.avatar_at.as_deref(), Some(LATER));
+            assert_eq!(
+                profile.cover_url, None,
+                "the cover no newer save touched is cleared"
+            );
+            assert_eq!(
+                s.uploads().len(),
+                1,
+                "an image a newer save set is not uploaded"
+            );
+            assert_eq!(s.deleted(), ["old-avatar", "old-cover"]);
+            assert!(
+                staging.finished().await.unwrap().is_empty(),
+                "both released"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_upload_made_before_a_newer_save_landed_is_given_back() {
+            let s = Scene::new().await;
+            s.with_profile(serde_json::json!({
+                "avatarURL": "sia://newest",
+                "avatarAt": LATER,
+                "updatedAt": LATER,
+            }))
+            .await;
+            s.accept_work(
+                "i1",
+                uploaded(
+                    save(Some(ImageChange::Set("gone".into())), None, EARLIER, None),
+                    ("late-face", "sia://late-face"),
+                ),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(
+                s.profile().await.avatar_url.as_deref(),
+                Some("sia://newest")
+            );
+            assert_eq!(s.deleted(), ["late-face"]);
+        }
+
+        #[tokio::test]
+        async fn a_replaced_image_that_will_not_delete_stays_recorded_and_is_freed_on_a_retry() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            s.publisher
+                .state
+                .lock()
+                .unwrap()
+                .failing_deletes
+                .insert("old-cover".into());
+            s.accept_work("i1", save(None, Some(ImageChange::Remove), NOW, None))
+                .await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            assert_eq!(
+                s.profile().await.cover_url,
+                None,
+                "the profile is written first"
+            );
+            let Work::SetProfileImages { removed, .. } = &s.pending().await[0].1.work else {
+                panic!("not a profile image save")
+            };
+            assert_eq!(removed.as_deref(), Some(&["old-cover".to_string()][..]));
+
+            s.publisher.state.lock().unwrap().failing_deletes.clear();
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(s.deleted(), ["old-cover"]);
+        }
+
+        #[tokio::test]
+        async fn images_on_another_device_wait_for_it() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            let holder = Arc::new(Staging::memory());
+            let picked = staged(&holder, b"a face").await;
+            s.accept_work(
+                "i1",
+                save(
+                    Some(ImageChange::Set(picked)),
+                    None,
+                    NOW,
+                    Some(holder.device()),
+                ),
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.failed, 1);
+            assert_eq!(
+                s.pending().await[0].1.last_error.as_deref(),
+                Some(WAITING_ON_DEVICE)
+            );
+            assert_eq!(s.profile().await.avatar_url.as_deref(), Some(OLD_AVATAR));
+        }
+
+        #[tokio::test]
+        async fn a_save_cancelled_after_its_upload_gives_it_back_and_keeps_the_old_images() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            s.accept_work(
+                "i1",
+                uploaded(
+                    save(Some(ImageChange::Set("x".into())), None, NOW, None),
+                    ("made", "sia://made"),
+                ),
+            )
+            .await;
+            assert!(s.cancel("i1").await.get("error").is_none());
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(s.profile().await.avatar_url.as_deref(), Some(OLD_AVATAR));
+            assert_eq!(s.deleted(), ["made"]);
+        }
+
+        #[tokio::test]
+        async fn a_save_is_refused_what_it_cannot_do_and_accepted_with_its_moment() {
+            let s = Scene::new().await;
+            s.with_both_images().await;
+            let staging = Staging::memory();
+            let picked = staged(&staging, b"a face").await;
+
+            let empty = s
+                .save_call(
+                    &staging,
+                    serde_json::json!({ "verb": "set-profile-images" }),
+                )
+                .await;
+            assert_eq!(empty["error"]["kind"], "invalid", "{empty}");
+            let missing = s
+                .save_call(
+                    &staging,
+                    serde_json::json!({ "verb": "set-profile-images", "avatar": { "set": "nope" } }),
+                )
+                .await;
+            assert_eq!(missing["error"]["kind"], "not-found", "{missing}");
+            assert!(s.pending().await.is_empty());
+
+            let accepted = s
+                .save_call(
+                    &staging,
+                    serde_json::json!({
+                        "verb": "set-profile-images",
+                        "avatar": { "set": picked },
+                        "cover": "remove",
+                    }),
+                )
+                .await;
+            assert!(accepted.get("error").is_none(), "{accepted}");
+            assert_eq!(
+                s.pending().await[0].1.work,
+                save(
+                    Some(ImageChange::Set(picked)),
+                    Some(ImageChange::Remove),
+                    NOW,
+                    Some(staging.device())
+                )
+            );
+        }
     }
 }

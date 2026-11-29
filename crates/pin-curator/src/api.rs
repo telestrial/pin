@@ -114,19 +114,17 @@ pub enum Command {
         channel_id: String,
         name: String,
     },
-    /// The profile's avatar and cover, once their bytes are on Sia. A field left out keeps
-    /// its value; a remove clears it. INTERIM.
-    SetProfileImages {
-        #[serde(default, rename = "avatarURL")]
-        avatar_url: Option<String>,
-        #[serde(default, rename = "coverURL")]
-        cover_url: Option<String>,
-        #[serde(default)]
-        remove_avatar: bool,
-        #[serde(default)]
-        remove_cover: bool,
-    },
 
+    /// Set or clear the profile's avatar and cover: `{"set": "<staged id>"}` or `"remove"`,
+    /// and a field left out is not touched. Accepted at once; the pending loop uploads the
+    /// picked images from the device that staged them, points the profile at them and frees
+    /// what they replace. Cancellable until the profile names them.
+    SetProfileImages {
+        #[serde(default)]
+        avatar: Option<crate::pending::ImageChange>,
+        #[serde(default)]
+        cover: Option<crate::pending::ImageChange>,
+    },
     /// Take one of this identity's channels down: off every screen and out of its directory
     /// at once — its settings entries, owned, watched and followed, go when the command is
     /// accepted — then marked deleted, its posts' endorsements withdrawn, reposts of them
@@ -784,36 +782,48 @@ pub fn plan(
             ))
         }
 
-        Command::SetProfileImages {
-            avatar_url,
-            cover_url,
-            remove_avatar,
-            remove_cover,
-        } => {
-            let current = held.profile.clone().unwrap_or_default();
-            let image = |given: &Option<String>, remove: bool, held: &Option<String>| {
-                if remove {
-                    None
-                } else {
-                    given.clone().or_else(|| held.clone())
-                }
-            };
-            let avatar = image(avatar_url, *remove_avatar, &current.avatar_url);
-            let cover = image(cover_url, *remove_cover, &current.cover_url);
-            if held.profile.is_some() && avatar == current.avatar_url && cover == current.cover_url
-            {
-                return Ok(unchanged());
+        Command::SetProfileImages { avatar, cover } => {
+            if avatar.is_none() && cover.is_none() {
+                return Err(invalid(
+                    "a profile image save sets or clears at least one image",
+                ));
             }
-            let next = ProfileRecord {
-                avatar_url: avatar,
-                cover_url: cover,
-                updated_at: now.into(),
-                ..current
+            let staged: Vec<&String> = [avatar, cover]
+                .into_iter()
+                .flatten()
+                .filter_map(|c| match c {
+                    crate::pending::ImageChange::Set(staged_id) => Some(staged_id),
+                    crate::pending::ImageChange::Remove => None,
+                })
+                .collect();
+            if let Some(missing) = staged.iter().find(|id| !local.staged.contains(**id)) {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("no staged file {missing} on this device"),
+                ));
+            }
+            let pending = crate::pending::Pending {
+                work: crate::pending::Work::SetProfileImages {
+                    avatar: avatar.clone(),
+                    cover: cover.clone(),
+                    saved_at: now.into(),
+                    device: (!staged.is_empty()).then(|| local.device.clone()).flatten(),
+                    upload: None,
+                    removed: None,
+                },
+                at: now.into(),
+                last_error: None,
+                cancelled: false,
             };
-            Ok(changed(
-                vec![put_sealed(app_key, PROFILE, SELF_RKEY, &next)?],
-                vec![Ask::Directory],
-            ))
+            Ok(Planned {
+                ok: serde_json::json!({}),
+                writes: vec![Write::Create {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(id),
+                    value: serde_json::to_string(&pending).expect("a pending record serializes"),
+                }],
+                asks: vec![Ask::Pending],
+            })
         }
 
         Command::DeletePost {
@@ -1377,6 +1387,19 @@ async fn local_for(
             }
         }
     }
+    if let Command::SetProfileImages { avatar, cover } = command {
+        for change in [avatar, cover].into_iter().flatten() {
+            if let crate::pending::ImageChange::Set(staged_id) = change {
+                let held = staging
+                    .size(staged_id)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+                if held.is_some() {
+                    staged.insert(staged_id.clone());
+                }
+            }
+        }
+    }
     Ok(Local {
         device: Some(staging.device().to_string()),
         staged,
@@ -1557,7 +1580,11 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                     if let Some(attachments) = upload.get("attachments").cloned() {
                         o.insert("attachments".into(), attachments);
                     }
-                } else if matches!(p.work, crate::pending::Work::Comment { .. }) {
+                } else if matches!(
+                    p.work,
+                    crate::pending::Work::Comment { .. }
+                        | crate::pending::Work::SetProfileImages { .. }
+                ) {
                     o.insert("uploaded".into(), false.into());
                 }
                 if let Some(attachments) = o.get("item").and_then(|i| i.get("attachments")).cloned()
@@ -2163,23 +2190,6 @@ mod tests {
             ))
             .await;
         assert_eq!(bad["error"]["kind"], "invalid");
-    }
-
-    #[tokio::test]
-    async fn profile_images_change_only_what_they_name() {
-        let s = Session::new().await;
-        s.send(r#"{"verb":"edit-profile","username":"me"}"#).await;
-        s.send(r#"{"verb":"set-profile-images","avatarURL":"sia://a","coverURL":"sia://c"}"#)
-            .await;
-        let p = &s.settings().await["profile"];
-        assert_eq!(p["username"], "me", "the text kept");
-        assert_eq!(p["avatarURL"], "sia://a");
-
-        s.send(r#"{"verb":"set-profile-images","removeCover":true}"#)
-            .await;
-        let p = &s.settings().await["profile"];
-        assert_eq!(p["avatarURL"], "sia://a");
-        assert!(p.get("coverURL").is_none());
     }
 
     #[tokio::test]

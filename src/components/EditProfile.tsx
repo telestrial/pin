@@ -1,8 +1,7 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 import type { ProfileRecord } from '../core/profile'
-import { command } from '../lib/api'
+import { command, type ImageChange, stage } from '../lib/api'
 import { useItemBlobURL } from '../lib/hooks/useItemBytes'
-import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { FormCard } from './ui/FormCard'
 
@@ -19,9 +18,6 @@ export function EditProfile({
   sidebar?: React.ReactNode
   rightSidebar?: React.ReactNode
 }) {
-  const client = useAuthStore((s) => s.client)
-  const enqueueImages = useActionStore((s) => s.enqueueProfileImages)
-
   const [loading, setLoading] = useState(true)
   const [original, setOriginal] = useState<ProfileRecord | null>(null)
   const [username, setUsername] = useState('')
@@ -123,10 +119,6 @@ export function EditProfile({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!client) {
-      setError('Sia session not active. Reload and reconnect.')
-      return
-    }
     setSubmitting(true)
     setError(null)
     try {
@@ -140,26 +132,29 @@ export function EditProfile({
         bio: bio.trim(),
       })
 
-      // The images, through the journal: bytes are the unbounded, failure-prone half, and
-      // reading them here rather than in the handler keeps the File out of a record that
-      // has to survive a reload. The old URLs ride along so the reclaim happens after the
-      // record naming the new ones has landed.
-      const reclaimURLs: string[] = []
-      if ((newAvatarFile || removeExistingAvatar) && original?.avatarURL)
-        reclaimURLs.push(original.avatarURL)
-      if ((newCoverFile || removeExistingCover) && original?.coverURL)
-        reclaimURLs.push(original.coverURL)
-      const toSource = async (f: File) => ({
-        bytes: new Uint8Array(await f.arrayBuffer()),
-        mimeType: f.type,
-      })
-      enqueueImages({
-        avatar: newAvatarFile ? await toSource(newAvatarFile) : undefined,
-        cover: newCoverFile ? await toSource(newCoverFile) : undefined,
-        removeAvatar: removeExistingAvatar,
-        removeCover: removeExistingCover,
-        reclaimURLs,
-      })
+      // The images: handed to the Curator on this device, then one command. It uploads
+      // them, points the profile at them and frees what they replace; the old images show
+      // until it has.
+      const change = async (
+        file: File | null,
+        remove: boolean,
+      ): Promise<ImageChange | undefined> => {
+        if (file) {
+          const staged = await stage(file)
+          if (staged.error) throw new Error(staged.error.message)
+          return { set: staged.ok.stagedID }
+        }
+        return remove ? 'remove' : undefined
+      }
+      const avatar = await change(newAvatarFile, removeExistingAvatar)
+      const cover = await change(newCoverFile, removeExistingCover)
+      if (avatar || cover) {
+        await command({
+          verb: 'set-profile-images',
+          ...(avatar ? { avatar } : {}),
+          ...(cover ? { cover } : {}),
+        })
+      }
 
       onSaved()
     } catch (e) {
