@@ -1,8 +1,9 @@
 // Mutes and blocks, written and read in a real browser.
 //
 // The lists are Curator records reached in a tab through wasm exports over the tab's own
-// doc. Compiling for wasm is not evidence of running there, so this blocks and mutes in a
-// fresh identity's doc through the same seam the app uses, reads them back, and lifts them.
+// doc, and a block is a command the tab's own pending loop finishes. Compiling for wasm is
+// not evidence of running there, so this blocks and mutes in a fresh identity's doc through
+// the same seams the app uses, reads them back, and lifts them.
 //
 // Credential-free like the rest of this tier: the doc is pure HKDF plus an iroh bind.
 
@@ -23,7 +24,8 @@ type SyncHarness = {
     id: string,
     on: boolean,
   ) => Promise<boolean>
-  block: (hex: string, did: string, undoJson: string) => Promise<boolean>
+  apiCall: (commandJson: string) => Promise<string>
+  startPending: (hex: string) => Promise<void>
 }
 declare global {
   interface Window {
@@ -57,51 +59,56 @@ test('a block and two mutes are written, read back, and lifted', async ({
     JSON.parse(
       await page.evaluate((h) => window.__pinSync!.moderation(h), hex),
     )
+  const command = async (c: unknown) =>
+    JSON.parse(
+      await page.evaluate(
+        (json) => window.__pinSync!.apiCall(json),
+        JSON.stringify(c),
+      ),
+    ) as { ok?: unknown; error?: { message: string } }
 
   expect(await read()).toEqual({
     blocked: {},
     mutedPeople: [],
     mutedChannels: [],
   })
-  const undo = {
-    person: true,
-    follows: [],
-    likes: [],
-    reposts: [],
-    members: [],
-    left: [],
-  }
-  const block = () =>
-    page.evaluate(
-      ({ h, did, undo }) => window.__pinSync!.block(h, did, undo),
-      { h: hex, did: alice, undo: JSON.stringify(undo) },
-    )
-  expect(await block()).toBe(true)
+  expect((await command({ verb: 'mark-restored' })).error).toBeUndefined()
+  await page.evaluate((h) => window.__pinSync!.startPending(h), hex)
+
+  expect((await command({ verb: 'block', did: alice })).error).toBeUndefined()
   expect(
     await set('block', alice, true).catch(() => 'refused'),
-    'a block is never made without what it took away',
+    'a block is made by the command, never through the list',
   ).toBe('refused')
   expect(await set('mute-person', bob, true)).toBe(true)
   expect(await set('mute-channel', channel, true)).toBe(true)
-  // Blocking again writes nothing.
-  expect(await block()).toBe(false)
 
+  await expect
+    .poll(async () => Object.keys((await read()).blocked), { timeout: 30_000 })
+    .toEqual([alice])
   const held = await read()
-  expect(Object.keys(held.blocked)).toEqual([alice])
   expect(held.blocked[alice]?.at).toMatch(/^\d{4}-\d\d-\d\dT/)
-  expect(
-    held.blocked[alice]?.undo,
-    'what it took away comes back intact',
-  ).toEqual(undo)
+  expect(held.blocked[alice]?.undo, 'nothing to take from a stranger').toEqual(
+    {
+      person: false,
+      follows: [],
+      likes: [],
+      reposts: [],
+      members: [],
+      left: [],
+    },
+  )
   expect(held.mutedPeople).toEqual([bob])
   expect(held.mutedChannels).toEqual([channel])
 
-  await set('block', alice, false)
+  expect((await command({ verb: 'unblock', did: alice })).error).toBeUndefined()
   await set('mute-person', bob, false)
   await set('mute-channel', channel, false)
-  expect(await read()).toEqual({
-    blocked: {},
-    mutedPeople: [],
-    mutedChannels: [],
-  })
+  await expect
+    .poll(async () => await read(), { timeout: 30_000 })
+    .toEqual({
+      blocked: {},
+      mutedPeople: [],
+      mutedChannels: [],
+    })
 })

@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
 import { isMembersOnly } from '../core/channels'
-import type { LeftChannel, Undo } from '../core/moderation'
-import { undoFor } from '../lib/blockUndo'
+import type { Undo } from '../core/moderation'
+import { command } from '../lib/api'
 import { useModeration } from '../lib/hooks/useModeration'
 import { invitePerson, NoEncryptionKey } from '../lib/invite'
 import { readRoster, standingMembers } from '../lib/members'
-import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { useToastStore } from '../stores/toast'
@@ -69,11 +68,10 @@ export function BlockDialog({
   name: string
   onClose: () => void
 }) {
-  const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const myChannels = useAuthStore((s) => s.myChannels)
   const subscriptions = useAuthStore((s) => s.subscriptions)
   const manifests = useFeedStore((s) => s.manifests)
-  const enqueueBlock = useActionStore((s) => s.enqueueBlock)
+  const addToast = useToastStore((s) => s.addToast)
   const [mine, setMine] = useState<Choice[]>([])
   const [busy, setBusy] = useState(false)
 
@@ -97,7 +95,7 @@ export function BlockDialog({
   }, [myChannels, did])
 
   // Their members-only channels you are in: the ones you watch, by them.
-  const [theirs, setTheirs] = useState<(Choice & LeftChannel)[]>(() =>
+  const [theirs, setTheirs] = useState<Choice[]>(() =>
     subscriptions
       .filter(
         (s) =>
@@ -105,30 +103,25 @@ export function BlockDialog({
       )
       .map((s) => ({
         channelID: s.channelID,
-        channelKey: s.channelKey,
-        didDht: did,
         name: manifests[s.channelID]?.name ?? s.cachedName ?? s.channelID,
         ticked: true,
       })),
   )
 
+  // One command: the Curator works out what the block takes and takes it, and keeps what
+  // it took so an unblock can put it back.
   async function confirm() {
-    if (!storedKeyHex) return
     setBusy(true)
     try {
-      const undo: Undo = await undoFor(storedKeyHex, did, {
-        members: mine.filter((c) => c.ticked).map((c) => c.channelID),
-        left: theirs
-          .filter((c) => c.ticked)
-          .map(({ channelID, channelKey, didDht, name }) => ({
-            channelID,
-            channelKey,
-            didDht,
-            name,
-          })),
+      await command({
+        verb: 'block',
+        did,
+        removeFrom: mine.filter((c) => c.ticked).map((c) => c.channelID),
+        leave: theirs.filter((c) => c.ticked).map((c) => c.channelID),
       })
-      enqueueBlock({ did, name, at: new Date().toISOString(), undo })
       onClose()
+    } catch (e) {
+      addToast(`Couldn’t block: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusy(false)
     }
@@ -152,9 +145,7 @@ export function BlockDialog({
       <Checks
         heading="Leave their channels"
         choices={theirs}
-        onToggle={(id) =>
-          setTheirs((t) => toggle(id)(t) as (Choice & LeftChannel)[])
-        }
+        onToggle={(id) => setTheirs(toggle(id))}
       />
       <div className="flex justify-end gap-2 pt-4">
         <button
@@ -226,23 +217,25 @@ export function UnblockDialog({
   name: string
   onClose: () => void
 }) {
-  const enqueueUnblock = useActionStore((s) => s.enqueueUnblock)
   const block = useModeration()?.blocked[did]
+  const addToast = useToastStore((s) => s.addToast)
   const [lifted, setLifted] = useState<Undo | null>(null)
 
-  function confirm() {
-    // A block whose record has not reached this instance yet lifts with nothing to put
-    // back here; the instance that made it holds the rest.
-    const undo: Undo = block?.undo ?? {
-      person: false,
-      follows: [],
-      likes: [],
-      reposts: [],
-      members: [],
-      left: [],
+  // The Curator puts back what the block took, from the block record. What it cannot put
+  // back on this identity's behalf — a removal, a leave — is offered here, read from the
+  // same record as this instance holds it.
+  async function confirm() {
+    const undo = block?.undo
+    try {
+      await command({ verb: 'unblock', did })
+    } catch (e) {
+      addToast(
+        `Couldn’t unblock: ${e instanceof Error ? e.message : String(e)}`,
+      )
+      return
     }
-    enqueueUnblock({ did, name, undo })
-    if (undo.members.length === 0 && undo.left.length === 0) onClose()
+    if (!undo || (undo.members.length === 0 && undo.left.length === 0))
+      onClose()
     else setLifted(undo)
   }
 
@@ -269,7 +262,7 @@ export function UnblockDialog({
             </button>
             <button
               type="button"
-              onClick={confirm}
+              onClick={() => void confirm()}
               className="px-3 py-1.5 text-xs font-medium text-white bg-neutral-900 hover:bg-neutral-700 rounded-md cursor-pointer"
             >
               Unblock

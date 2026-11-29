@@ -30,7 +30,7 @@ struct Made {
 }
 
 /// A block: when it was made, and what making it took away, so lifting it can put that back.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Block {
     /// The line between what an unblock restores and what was dropped while it stood.
     pub at: String,
@@ -40,29 +40,82 @@ pub struct Block {
 /// What a block took away from this identity's own relations with the person blocked.
 ///
 /// Only what has no single writer to rebuild it. A pin endorsement is derived from the pins
-/// held, and a follow endorsement from the follows in settings, so those come back on their
-/// own; these do not. The entries are the frontend's own shapes, carried for the unblock to
-/// replay and never interpreted here, the way a profile is carried into the directory.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+/// held, so it comes back on its own; these do not. Worked out by the Curator when the block
+/// runs (`pending::block`), and replayed by the unblock.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Undo {
     /// Whether they were followed as a person.
     pub person: bool,
     /// Their channels this identity followed.
-    pub follows: Vec<serde_json::Value>,
+    pub follows: Vec<FollowEdge>,
     /// Likes on their things, as what was liked.
-    pub likes: Vec<serde_json::Value>,
+    pub likes: Vec<UndoneLike>,
     /// This identity's reposts of their things, as which channel carried which.
-    pub reposts: Vec<serde_json::Value>,
+    pub reposts: Vec<UndoneRepost>,
     /// Channels of this identity's they were removed from — offered back as invitations,
     /// since a removal re-keys the channel and a seat cannot simply return.
     pub members: Vec<String>,
     /// Their members-only channels this identity left — offered back as requests, since
     /// getting in again is theirs to approve.
-    pub left: Vec<serde_json::Value>,
+    pub left: Vec<LeftChannel>,
+}
+
+/// A channel followed: whose, and which.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct FollowEdge {
+    #[serde(rename = "didDht")]
+    pub did_dht: String,
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+}
+
+/// A like a block withdrew: what was liked, and the version liked — the content hash the
+/// like signs, so the one put back is the one taken.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct UndoneLike {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(rename = "publishedAt")]
+    pub published_at: String,
+    #[serde(
+        rename = "contentHash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
+}
+
+/// A repost a block took out: which of this identity's channels carried it, what, and the
+/// version its endorsement signed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct UndoneRepost {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    pub repost: pin_manifest::RepostRef,
+    #[serde(
+        rename = "contentHash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content_hash: Option<String>,
+}
+
+/// One of their members-only channels a block left: enough to ask to join again.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LeftChannel {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(rename = "channelKey")]
+    pub channel_key: String,
+    #[serde(rename = "didDht")]
+    pub did_dht: String,
+    pub name: String,
 }
 
 /// Everything muted and blocked, as this instance's doc holds it.
-#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Moderation {
     /// Blocked people, did to the block. `None` when the record's value has not arrived or
@@ -77,7 +130,7 @@ pub struct Moderation {
 /// `mute-person` or `mute-channel`. Answers whether anything was written; taking off is
 /// always reported as written, since a delete of nothing is not told apart.
 ///
-/// Not for making a block, which carries what it took away: see `block`.
+/// Not for blocks, which are the `block` and `unblock` commands' (`pending::block`).
 pub async fn set(
     doc: &Doc,
     blobs: &Store,
@@ -88,10 +141,9 @@ pub async fn set(
     at: &str,
 ) -> Result<bool, String> {
     match (list, on) {
-        (pin_derive::BLOCK_COLLECTION, true) => {
-            Err("a block is made with what it takes away: see `block`".to_string())
+        (pin_derive::BLOCK_COLLECTION, _) => {
+            Err("a block is made and lifted by the block and unblock commands".to_string())
         }
-        (pin_derive::BLOCK_COLLECTION, false) => unblock(doc, author_id, id).await.map(|_| true),
         (pin_derive::MUTE_PERSON_COLLECTION, true) => {
             mute_person(doc, blobs, author_id, id, at).await
         }
@@ -260,7 +312,7 @@ async fn make(
 
 /// A did:dht, refused otherwise: it is a record key, and a key that could carry a
 /// separator, or be cut short, could land on or under somebody else's.
-fn person(did: &str) -> Result<(), String> {
+pub(crate) fn person(did: &str) -> Result<(), String> {
     let id = did
         .strip_prefix("did:dht:")
         .ok_or_else(|| format!("not a did:dht: {did}"))?;
@@ -293,7 +345,10 @@ mod tests {
     fn undo() -> Undo {
         Undo {
             person: true,
-            follows: vec![serde_json::json!({ "didDht": ALICE, "channelID": CHANNEL })],
+            follows: vec![FollowEdge {
+                did_dht: ALICE.into(),
+                channel_id: CHANNEL.into(),
+            }],
             ..Undo::default()
         }
     }
@@ -405,7 +460,7 @@ mod tests {
             set(doc, blobs, me, "block", ALICE, true, EARLY)
                 .await
                 .is_err(),
-            "a block is made with what it takes away, never through here"
+            "a block is made by the block command, never through here"
         );
         assert!(block(doc, blobs, me, ALICE, EARLY, &undo())
             .await
@@ -424,9 +479,14 @@ mod tests {
         assert!(held.muted_people.contains(BOB));
         assert!(held.muted_channels.contains(CHANNEL));
 
-        assert!(set(doc, blobs, me, "block", ALICE, false, LATE)
-            .await
-            .expect("off"));
+        assert!(
+            set(doc, blobs, me, "block", ALICE, false, LATE)
+                .await
+                .is_err(),
+            "and lifted by the unblock command"
+        );
+        assert!(read(&john).await.blocked.contains_key(ALICE));
+        unblock(doc, me, ALICE).await.expect("unblock");
         assert!(read(&john).await.blocked.is_empty());
     }
 

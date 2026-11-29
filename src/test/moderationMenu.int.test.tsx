@@ -17,12 +17,29 @@ vi.mock('../lib/gestures', async () =>
 const calls = vi.hoisted(() => ({
   set: [] as { list: string; id: string; on: boolean }[],
   invited: [] as { channelKey: string; did: string }[],
+  commands: [] as unknown[],
+}))
+// The commands the dialogs send: what a block or unblock does with them is the Curator's
+// (`pin_curator::pending`, tested there).
+vi.mock('../lib/api', async () => ({
+  ...(await import('./fakeModules')).fakeApiModule(),
+  command: async (command: unknown) => {
+    calls.commands.push(command)
+    return null
+  },
 }))
 vi.mock('../lib/moderation', () => ({
   setModeration: async (_h: string, list: string, id: string, on: boolean) => {
     calls.set.push({ list, id, on })
     return true
   },
+  // What the Curator holds: nobody blocked yet.
+  readModeration: async () => ({
+    blocked: {},
+    mutedPeople: [],
+    mutedChannels: [],
+  }),
+  moderationCollections: async () => ['block'],
 }))
 vi.mock('../lib/members', async (orig) => ({
   ...(await orig<typeof import('../lib/members')>()),
@@ -41,10 +58,12 @@ vi.mock('../lib/invite', async (orig) => ({
 
 import { ModerationMenu } from '../components/ModerationMenu'
 import type { ChannelManifest } from '../core/types'
-import { useActionStore } from '../stores/actionQueue'
+import { useModerationSync } from '../lib/hooks/useModeration'
 import { useAuthStore } from '../stores/auth'
+import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
+import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
 
@@ -62,6 +81,7 @@ describe('integration: the mute and block menu', () => {
     docStore.clear()
     calls.set.length = 0
     calls.invited.length = 0
+    calls.commands.length = 0
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
       {
@@ -130,7 +150,7 @@ describe('integration: the mute and block menu', () => {
     ])
   })
 
-  it('asks which channels a block acts on, and queues what was ticked', async () => {
+  it('asks which channels a block acts on, and sends what was ticked', async () => {
     useModerationStore.setState({ moderation: NONE })
     const user = userEvent.setup()
     render(<ModerationMenu did={DAVE} name="dave" />)
@@ -149,14 +169,11 @@ describe('integration: the mute and block menu', () => {
     await user.click(theirs)
     await user.click(screen.getByRole('button', { name: 'Block' }))
     await waitFor(() =>
-      expect(useActionStore.getState().actions).toHaveLength(1),
+      expect(calls.commands).toEqual([
+        // Unticked, so not left.
+        { verb: 'block', did: DAVE, removeFrom: [MINE], leave: [] },
+      ]),
     )
-    const action = useActionStore.getState().actions[0]
-    expect(action.kind).toBe('block')
-    if (action.kind !== 'block') return
-    expect(action.intent.did).toBe(DAVE)
-    expect(action.intent.undo.members).toEqual([MINE])
-    expect(action.intent.undo.left, 'unticked, so not left').toEqual([])
   })
 
   it('lifts a block and offers back what it could not simply undo', async () => {
@@ -195,8 +212,9 @@ describe('integration: the mute and block menu', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Unblock @dave' }))
     await user.click(screen.getByRole('button', { name: 'Unblock' }))
 
-    const action = useActionStore.getState().actions[0]
-    expect(action?.kind).toBe('unblock')
+    await waitFor(() =>
+      expect(calls.commands).toEqual([{ verb: 'unblock', did: DAVE }]),
+    )
     expect(await screen.findByText('Mine')).toBeInTheDocument()
     expect(screen.getByText('Dave’s')).toBeInTheDocument()
     expect(calls.invited, 'offered, never done').toEqual([])
@@ -204,5 +222,33 @@ describe('integration: the mute and block menu', () => {
     await waitFor(() =>
       expect(calls.invited).toEqual([{ channelKey: KEY, did: DAVE }]),
     )
+  })
+
+  it('shows a block as made the moment it is accepted, before the Curator records it', async () => {
+    function Synced() {
+      useModerationSync()
+      return <ModerationMenu did={DAVE} name="dave" />
+    }
+    useCuratorStore.setState({ docRestore: 'ready' })
+    const user = userEvent.setup()
+    render(<Synced />)
+    // The lists are read: the menu is there, and nobody is blocked in them.
+    await screen.findByRole('button', { name: 'More' })
+    expect(useModerationStore.getState().moderation?.blocked).toEqual({})
+
+    usePendingStore.getState().apply([
+      {
+        verb: 'block',
+        id: 'k1',
+        at: POSTED,
+        did: DAVE,
+        removeFrom: [],
+        leave: [],
+      },
+    ])
+    await user.click(screen.getByRole('button', { name: 'More' }))
+    expect(
+      await screen.findByRole('menuitem', { name: 'Unblock @dave' }),
+    ).toBeInTheDocument()
   })
 })

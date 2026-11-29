@@ -194,7 +194,6 @@ pub fn run() {
             curator::curator_activity_mark_shown,
             curator::curator_moderation_read,
             curator::curator_moderation_set,
-            curator::curator_moderation_block,
             channel::channel_open_blob,
             curator::members_invite,
             curator::access_request,

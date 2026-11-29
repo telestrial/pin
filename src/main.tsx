@@ -81,7 +81,7 @@ if (import.meta.env.DEV || inTauri()) {
         id: string,
         on: boolean,
       ) => Promise<boolean>
-      block: (hex: string, did: string, undoJson: string) => Promise<boolean>
+      startPending: (hex: string) => Promise<void>
       events: () => string[]
       watchChanges: () => Promise<string>
       changes: () => Array<{ collection: string; rkey: string; kind: string }>
@@ -942,13 +942,9 @@ if (import.meta.env.DEV || inTauri()) {
           id,
           on,
         ),
-      block: async (hex, did, undoJson) =>
-        (await import('./lib/moderation')).blockPerson(
-          hex,
-          did,
-          JSON.parse(undoJson),
-          new Date().toISOString(),
-        ),
+      // The Curator's pending loop, in this tab: what finishes a block or unblock.
+      startPending: async (hex) =>
+        (await import('./lib/docs')).startPendingLoop(hex),
       events: () => syncEvents.slice(),
       // The doc-change feed (docs.ts subscribeDocChanges): what the engine reports
       // moved in this identity's doc. Recorded so a spec can assert a peer's write

@@ -42,15 +42,19 @@ function PendingRow({
             ? 'Saving profile images'
             : c.verb === 'edit-channel'
               ? 'Saving a channel'
-              : c.verb === 'delete-channel'
-                ? 'Deleting a channel'
-                : c.verb === 'remove-file'
-                  ? 'Removing a file'
-                  : c.verb === 'repost'
-                    ? 'Reposting'
-                    : c.verb === 'unrepost'
-                      ? 'Removing a repost'
-                      : 'Deleting a post'
+              : c.verb === 'block'
+                ? 'Blocking'
+                : c.verb === 'unblock'
+                  ? 'Unblocking'
+                  : c.verb === 'delete-channel'
+                    ? 'Deleting a channel'
+                    : c.verb === 'remove-file'
+                      ? 'Removing a file'
+                      : c.verb === 'repost'
+                        ? 'Reposting'
+                        : c.verb === 'unrepost'
+                          ? 'Removing a repost'
+                          : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
@@ -77,7 +81,11 @@ function PendingRow({
                 c.verb === 'unrepost' ||
                 c.verb === 'remove-file'
               ? 'Updating its channel…'
-              : 'Taking it down everywhere…'
+              : c.verb === 'block'
+                ? 'Taking your side down…'
+                : c.verb === 'unblock'
+                  ? 'Putting your side back…'
+                  : 'Taking it down everywhere…'
   const failing =
     !c.cancelled &&
     !!c.lastError &&

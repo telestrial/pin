@@ -73,6 +73,13 @@ export type Command =
   /** Accepted at once and finished by the Curator's pending loop: read `pending` for how
    *  it is going. */
   | { verb: 'delete-post'; channelID: string; publishedAt: string }
+  /** Block a person. Accepted at once; the Curator works out what the block takes, writes
+   *  the block record, unfollows them, withdraws likes and pins of their things, takes
+   *  reposts of them down, removes them from `removeFrom` and leaves their `leave`. Not
+   *  cancellable: a block is lifted by unblocking. */
+  | { verb: 'block'; did: string; removeFrom?: string[]; leave?: string[] }
+  /** Lift a block, and put back the follows, likes and reposts it took. */
+  | { verb: 'unblock'; did: string }
   /** Set or clear the profile's avatar and cover; a field left out is not touched. Accepted
    *  at once; the picked images upload from the device that staged them, then the profile
    *  names them and what they replace is freed. Cancellable until the profile names them. */
@@ -283,6 +290,8 @@ export type PendingCommand = (
       /** Its manifest is committed; it can no longer be cancelled. */
       committed?: boolean
     }
+  | { verb: 'block'; did: string; removeFrom: string[]; leave: string[] }
+  | { verb: 'unblock'; did: string }
   | {
       verb: 'edit-channel'
       channelID: string

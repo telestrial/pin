@@ -294,6 +294,35 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         committed: bool,
     },
+    /// Block a person: work out what the block takes from this identity's relations with
+    /// them, write the block record, then take each of those away.
+    #[serde(rename_all = "camelCase")]
+    Block {
+        did: String,
+        /// This identity's members-only channels to remove them from.
+        remove_from: Vec<String>,
+        /// Their members-only channels this identity leaves.
+        leave: Vec<String>,
+        /// What the block takes, worked out and recorded before the block record is written,
+        /// so a step run again takes the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<crate::moderation::Undo>,
+        /// The steps done, by name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        done: Vec<String>,
+    },
+    /// Lift a block, and put back what it took.
+    #[serde(rename_all = "camelCase")]
+    Unblock {
+        did: String,
+        /// What the block took, copied out of the block record before it is deleted — once
+        /// it is, nothing else says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<crate::moderation::Undo>,
+        /// The steps done, by name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        done: Vec<String>,
+    },
 }
 
 /// A picked image for a new channel: the staged file and its type.
@@ -760,6 +789,8 @@ pub async fn finish<P: Publisher>(
             Work::SetProfileImages { .. } => set_profile_images(ctx, id, pending, now).await?,
             Work::CreateChannel { .. } => create_channel(ctx, id, pending).await?,
             Work::EditChannel { .. } => edit_channel(ctx, id, pending, now).await?,
+            Work::Block { .. } => block(ctx, id, pending, now).await?,
+            Work::Unblock { .. } => unblock(ctx, id, pending, now).await?,
         }
     }
     delete_record(
@@ -2461,6 +2492,582 @@ async fn edit_channel<P: Publisher>(
 
     // 6. Release.
     release_picks(ctx, &pending.work).await
+}
+
+/// What a block or unblock says while an earlier one of the same person is still pending.
+pub const WAITING_ON_EARLIER_BLOCK: &str = "waiting on an earlier block or unblock of this person";
+
+/// Whether a block or unblock of `did` accepted before this one is still pending. The loop
+/// does not run commands in the order they were accepted, and block, unblock, block must
+/// land in that order.
+async fn earlier_block_pending<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    at: &str,
+    did: &str,
+) -> Result<bool, String> {
+    Ok(list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+        .await?
+        .into_iter()
+        .any(|(other, p)| {
+            other != id
+                && !p.cancelled
+                && matches!(&p.work, Work::Block { did: d, .. } | Work::Unblock { did: d, .. } if d == did)
+                && (p.at.as_str(), other.as_str()) < (at, id)
+        }))
+}
+
+/// Run each named step not yet done, recording each as it lands. Every step is safe to run
+/// again, which covers the gap between one landing and its name being recorded.
+macro_rules! step {
+    ($ctx:expr, $id:expr, $pending:expr, $name:expr, $body:expr) => {{
+        let name: String = $name;
+        let done = match &$pending.work {
+            Work::Block { done, .. } | Work::Unblock { done, .. } => done.contains(&name),
+            _ => false,
+        };
+        if !done {
+            $body;
+            if let Work::Block { done, .. } | Work::Unblock { done, .. } = &mut $pending.work {
+                done.push(name);
+            }
+            write_pending($ctx, $id, &$pending).await?;
+        }
+    }};
+}
+
+/// Send a command through the API as this identity, as the frontend would: the rules for
+/// following, watching and reposting live there once. A command refused is an error.
+async fn send<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    command: serde_json::Value,
+    now: &str,
+) -> Result<serde_json::Value, String> {
+    let request = serde_json::json!({ "id": id, "command": command }).to_string();
+    let answer: serde_json::Value =
+        serde_json::from_str(&crate::api::call(&ctx.gestures(), &request, now).await)
+            .map_err(|e| format!("answer: {e}"))?;
+    match answer.get("error") {
+        Some(e) => Err(format!("{}: {}", command["verb"], e["message"])),
+        None => Ok(answer["ok"].clone()),
+    }
+}
+
+/// A command id of this one's own, for a command it sends: the same on every run, so a
+/// resend is the same act.
+fn sub_id(id: &str, part: &str) -> String {
+    let joined = format!("{id}-{part}");
+    if pin_derive::valid_command_id(&joined) {
+        joined
+    } else {
+        // Too long, or a part with a character an id may not hold: a short hash of it.
+        let hash = pin_crypto::content_hash(joined.as_bytes());
+        let tail: String = hash
+            .chars()
+            .rev()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        format!("{}-{tail}", &id[..id.len().min(40)])
+    }
+}
+
+/// The steps of a block, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier block or unblock of the same person is pending.
+/// 2. Work out what the block takes (`block_undo`) and record it here, then write the block
+///    record — from which moment nothing of theirs is taken in. A block already standing
+///    when this one first runs is left as it is, with what it took; this one ends.
+/// 3. UNFOLLOW them, as a person and each channel of theirs followed.
+/// 4. WITHDRAW this identity's likes on their things and its pin endorsements on them: the
+///    pins stay kept, and the pin reconciler holds their endorsements off while it stands.
+/// 5. Take this identity's REPOSTS of them down, each as an `unrepost` command.
+/// 6. REMOVE them from the members-only channels named.
+/// 7. LEAVE their members-only channels named: unwatched, and a withdrawal knocked to them.
+async fn block<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::Block {
+        did,
+        remove_from,
+        leave,
+        undo,
+        ..
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_block_pending(ctx, id, &pending.at, &did).await? {
+        return Err(WAITING_ON_EARLIER_BLOCK.into());
+    }
+    let undo = match undo {
+        Some(undo) => undo,
+        None => {
+            if !matches!(
+                crate::receipts::held_at(
+                    &ctx.doc,
+                    &ctx.blobs,
+                    ctx.author_id,
+                    pin_derive::BLOCK_COLLECTION,
+                    &did
+                )
+                .await?,
+                crate::receipts::Held::Absent
+            ) {
+                log::info!("curator pending: {did} is already blocked");
+                return Ok(());
+            }
+            let undo = block_undo(ctx, &did, &remove_from, &leave).await?;
+            if let Work::Block { undo: slot, .. } = &mut pending.work {
+                *slot = Some(undo.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            undo
+        }
+    };
+    crate::moderation::block(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &did,
+        &pending.at,
+        &undo,
+    )
+    .await?;
+    ctx.asks.engage();
+
+    step!(ctx, id, pending, "follows".into(), {
+        if undo.person {
+            send(
+                ctx,
+                &sub_id(id, "person"),
+                serde_json::json!({ "verb": "unfollow-person", "did": did }),
+                now,
+            )
+            .await?;
+        }
+        for edge in &undo.follows {
+            send(
+                ctx,
+                &sub_id(id, &format!("follow-{}", edge.channel_id)),
+                serde_json::json!({ "verb": "unfollow-channel", "channelID": edge.channel_id }),
+                now,
+            )
+            .await?;
+        }
+    });
+    step!(ctx, id, pending, "likes".into(), {
+        let gestures = ctx.gestures();
+        for like in &undo.likes {
+            crate::gesture::withdraw(&gestures, "like", &like_target(like)).await?;
+        }
+        for target in pins_on(ctx, &did).await? {
+            crate::gesture::withdraw(&gestures, "pin", &target).await?;
+        }
+    });
+    for (i, r) in undo.reposts.iter().enumerate() {
+        step!(ctx, id, pending, format!("repost:{i}"), {
+            send(
+                ctx,
+                &sub_id(id, &format!("unrepost-{i}")),
+                serde_json::json!({
+                    "verb": "unrepost",
+                    "channelID": r.channel_id,
+                    "target": r.repost.address(),
+                }),
+                now,
+            )
+            .await?;
+        });
+    }
+    for channel_id in &undo.members {
+        step!(ctx, id, pending, format!("member:{channel_id}"), {
+            crate::members::remove(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                channel_id,
+                &did,
+                now,
+                &ctx.asks,
+            )
+            .await?;
+        });
+    }
+    for left in &undo.left {
+        step!(ctx, id, pending, format!("left:{}", left.channel_id), {
+            send(
+                ctx,
+                &sub_id(id, &format!("unwatch-{}", left.channel_id)),
+                serde_json::json!({ "verb": "unwatch", "channelID": left.channel_id }),
+                now,
+            )
+            .await?;
+            let k = pin_crypto::channel_key_from_base64(&left.channel_key)
+                .ok_or_else(|| format!("{}: not a channel key", left.channel_id))?;
+            crate::access::request_access(
+                &ctx.doc,
+                ctx.author_id,
+                &ctx.app_key,
+                &k,
+                &left.did_dht,
+                true,
+                now,
+                &ctx.asks,
+            )
+            .await?;
+        });
+    }
+    Ok(())
+}
+
+/// The steps of an unblock, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier block or unblock of the same person is pending.
+/// 2. Copy what the block took out of its record, here — nothing, when no block stands.
+/// 3. LIFT the block.
+/// 4. FOLLOW them again as the block found them, LIKE again what it took back, and REPOST
+///    again in each channel that carried a repost, circulated now. Removed members and
+///    channels left are not put back: a removal re-keyed the channel and a leave was a
+///    withdrawal they acted on, so getting either back is an invitation or a request.
+async fn unblock<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::Unblock { did, undo, .. } = pending.work.clone() else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_block_pending(ctx, id, &pending.at, &did).await? {
+        return Err(WAITING_ON_EARLIER_BLOCK.into());
+    }
+    let undo = match undo {
+        Some(undo) => undo,
+        None => {
+            let held = read_record(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                pin_derive::BLOCK_COLLECTION,
+                &did,
+            )
+            .await?;
+            let undo = held
+                .and_then(|raw| serde_json::from_slice::<crate::moderation::Block>(&raw).ok())
+                .map(|b| b.undo)
+                .unwrap_or_default();
+            if let Work::Unblock { undo: slot, .. } = &mut pending.work {
+                *slot = Some(undo.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            undo
+        }
+    };
+    crate::moderation::unblock(&ctx.doc, ctx.author_id, &did).await?;
+    ctx.asks.engage();
+
+    step!(ctx, id, pending, "follows".into(), {
+        if undo.person {
+            send(
+                ctx,
+                &sub_id(id, "person"),
+                serde_json::json!({ "verb": "follow-person", "did": did }),
+                now,
+            )
+            .await?;
+        }
+        for edge in &undo.follows {
+            send(
+                ctx,
+                &sub_id(id, &format!("follow-{}", edge.channel_id)),
+                serde_json::json!({
+                    "verb": "follow-channel",
+                    "author": edge.did_dht,
+                    "channelID": edge.channel_id,
+                }),
+                now,
+            )
+            .await?;
+        }
+    });
+    step!(ctx, id, pending, "likes".into(), {
+        let gestures = ctx.gestures();
+        for like in &undo.likes {
+            // Found by the reference only a like on something public carries, which names
+            // the person blocked: the reference put back is theirs.
+            crate::gesture::endorse(
+                &gestures,
+                "like",
+                &like_target(like),
+                like.content_hash.as_deref().unwrap_or_default(),
+                Some(&did),
+                now,
+            )
+            .await?;
+        }
+    });
+    for (i, r) in undo.reposts.iter().enumerate() {
+        step!(ctx, id, pending, format!("repost:{i}"), {
+            let mut command = serde_json::json!({
+                "verb": "repost",
+                "channelID": r.channel_id,
+                "target": r.repost.address(),
+            });
+            if let Some(name) = &r.repost.cached_name {
+                command["cachedName"] = name.clone().into();
+            }
+            if let Some(hash) = &r.content_hash {
+                command["contentHash"] = hash.clone().into();
+            }
+            send(ctx, &sub_id(id, &format!("repost-{i}")), command, now).await?;
+        });
+    }
+    Ok(())
+}
+
+fn like_target(like: &crate::moderation::UndoneLike) -> crate::gesture::Endorsed {
+    crate::gesture::Endorsed::Post {
+        channel_id: like.channel_id.clone(),
+        published_at: like.published_at.clone(),
+        attachment: like.attachment.clone(),
+    }
+}
+
+/// What blocking `did` takes from this identity's relations with them, out of what it
+/// holds: following them as a person and their channels, likes on their public things,
+/// and this identity's reposts of their posts and comments — with the channels to remove
+/// them from and leave, as asked.
+///
+/// A like is found by the reference it names, which only a like on something PUBLIC
+/// carries: a like on a members-only post, or on one of their comments, names a subject
+/// hash alone and cannot be told apart here, so it stays.
+async fn block_undo<P: Publisher>(
+    ctx: &PendingContext<P>,
+    did: &str,
+    remove_from: &[String],
+    leave: &[String],
+) -> Result<crate::moderation::Undo, String> {
+    use crate::moderation::{FollowEdge, LeftChannel, UndoneLike, UndoneRepost};
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+
+    let mut held = HashMap::new();
+    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::ENDORSE_COLLECTION).await? {
+        if let Some(raw) = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::ENDORSE_COLLECTION,
+            &rkey,
+        )
+        .await?
+        {
+            if let Ok(e) = serde_json::from_slice::<pin_engagement::Endorsement>(&raw) {
+                held.insert(rkey, e);
+            }
+        }
+    }
+    let mut likes: Vec<UndoneLike> = held
+        .values()
+        .filter(|e| e.kind == "like")
+        .filter_map(|e| {
+            let r = e.reference.as_ref().filter(|r| r.did_dht == did)?;
+            Some(UndoneLike {
+                channel_id: r.channel_id.clone(),
+                published_at: r.published_at.clone()?,
+                content_hash: Some(e.version.clone()).filter(|v| !v.is_empty()),
+                attachment: r.attachment.clone(),
+            })
+        })
+        .collect();
+    likes.sort_by(|a, b| {
+        (&a.channel_id, &a.published_at, &a.attachment).cmp(&(
+            &b.channel_id,
+            &b.published_at,
+            &b.attachment,
+        ))
+    });
+
+    let mut reposts = Vec::new();
+    for owned in &settings.own_channels {
+        let Some(k) = pin_crypto::channel_key_from_base64(&owned.record.channel_key) else {
+            continue;
+        };
+        let Some(manifest) = own_manifest(ctx, &owned.channel_id, &k).await else {
+            continue;
+        };
+        for repost in manifest.reposts.iter().flatten() {
+            let by_them =
+                repost.did_dht == did || repost.comment.as_ref().is_some_and(|c| c.actor == did);
+            if !by_them {
+                continue;
+            }
+            let target = match &repost.comment {
+                Some(c) => crate::gesture::Endorsed::Comment {
+                    actor: c.actor.clone(),
+                    created_at: c.created_at.clone(),
+                },
+                None => crate::gesture::Endorsed::Post {
+                    channel_id: repost.channel_id.clone(),
+                    published_at: repost.published_at.clone(),
+                    attachment: None,
+                },
+            };
+            reposts.push(UndoneRepost {
+                channel_id: owned.channel_id.clone(),
+                repost: repost.clone(),
+                content_hash: held
+                    .get(&crate::gesture::endorse_rkey("repost", &target))
+                    .map(|e| e.version.clone())
+                    .filter(|v| !v.is_empty()),
+            });
+        }
+    }
+
+    let mut left = Vec::new();
+    for channel_id in leave {
+        let Some(watch) = settings
+            .watches
+            .iter()
+            .find(|w| &w.channel_id == channel_id)
+        else {
+            continue;
+        };
+        let name = crate::open_cached_manifest(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            channel_id,
+            &watch.record.channel_key,
+            &watch.record.author,
+        )
+        .await
+        .map(|m| m.name)
+        .unwrap_or_else(|| channel_id.clone());
+        left.push(LeftChannel {
+            channel_id: channel_id.clone(),
+            channel_key: watch.record.channel_key.clone(),
+            did_dht: watch.record.author.clone(),
+            name,
+        });
+    }
+
+    Ok(crate::moderation::Undo {
+        person: settings.followed_people.iter().any(|p| p.did == did),
+        follows: settings
+            .followed_channels
+            .iter()
+            .filter(|f| f.record.author == did)
+            .map(|f| FollowEdge {
+                did_dht: did.to_string(),
+                channel_id: f.channel_id.clone(),
+            })
+            .collect(),
+        likes,
+        reposts,
+        members: remove_from.to_vec(),
+        left,
+    })
+}
+
+/// What this identity's pins on `did`'s things endorse: each pin's subject, when its author
+/// is them — a kept comment of theirs, or a post (or a file of one) in a channel of theirs.
+async fn pins_on<P: Publisher>(
+    ctx: &PendingContext<P>,
+    did: &str,
+) -> Result<Vec<crate::gesture::Endorsed>, String> {
+    let key = pin_derive::pinned_key(&ctx.app_key);
+    let mut out = Vec::new();
+    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::PINNED_COLLECTION).await? {
+        let Some(raw) = read_record(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            pin_derive::PINNED_COLLECTION,
+            &rkey,
+        )
+        .await?
+        else {
+            continue;
+        };
+        let Ok(blob) = String::from_utf8(raw) else {
+            continue;
+        };
+        let Ok(json) = pin_crypto::decrypt(&key, &blob) else {
+            continue;
+        };
+        let Ok(pin) = serde_json::from_slice::<serde_json::Value>(&json) else {
+            continue;
+        };
+        let Some(target) = pin_endorses(&pin) else {
+            continue;
+        };
+        let author = match &target {
+            crate::gesture::Endorsed::Comment { actor, .. } => Some(actor.clone()),
+            crate::gesture::Endorsed::Post { channel_id, .. } => crate::sightings::known_channel(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                &ctx.app_key,
+                channel_id,
+            )
+            .await
+            .and_then(|c| c.author),
+        };
+        if author.as_deref() == Some(did) {
+            out.push(target);
+        }
+    }
+    Ok(out)
+}
+
+/// What a pin record endorses, or `None` when it endorses nothing. The frontend's
+/// `endorsedItemFor`, which it stays beside until the pins move into the Curator:
+///
+/// - a pin of a post names the post;
+/// - a library pin of a kept COMMENT names the comment;
+/// - a library pin of a comment's FILE names nothing — no subject says that honestly;
+/// - a library pin of a post's file names that file of the post, by its content hash;
+/// - a library pin with no origin names nothing.
+fn pin_endorses(pin: &serde_json::Value) -> Option<crate::gesture::Endorsed> {
+    let channel_id = pin["channel"]["channelID"].as_str()?;
+    if channel_id != "library" {
+        return Some(crate::gesture::Endorsed::Post {
+            channel_id: channel_id.to_string(),
+            published_at: pin["item"]["publishedAt"].as_str()?.to_string(),
+            attachment: None,
+        });
+    }
+    let origin = pin.get("origin")?;
+    if origin
+        .get("commentFileHash")
+        .and_then(|v| v.as_str())
+        .is_some()
+    {
+        return None;
+    }
+    if let (Some(actor), Some(created_at)) = (
+        origin["commentActor"].as_str(),
+        origin["commentCreatedAt"].as_str(),
+    ) {
+        return Some(crate::gesture::Endorsed::Comment {
+            actor: actor.to_string(),
+            created_at: created_at.to_string(),
+        });
+    }
+    let hash = pin["item"]["contentHash"].as_str()?;
+    Some(crate::gesture::Endorsed::Post {
+        channel_id: origin["channelID"].as_str()?.to_string(),
+        published_at: origin["publishedAt"].as_str()?.to_string(),
+        attachment: Some(hash.to_string()),
+    })
 }
 
 /// What an edit says while an earlier edit of the same channel is still pending.
@@ -7007,6 +7614,608 @@ mod tests {
             }
             s.accept_work("e1", expected).await;
             assert_eq!(s.cancel("e1").await["error"]["kind"], "invalid");
+        }
+    }
+
+    mod block {
+        use super::*;
+
+        const THEIR_KEY: [u8; 32] = [5; 32];
+        const THEIR_POST: &str = "2026-11-01T00:00:00.000Z";
+        const THEIR_COMMENT: &str = "2026-11-01T01:00:00.000Z";
+
+        fn them() -> String {
+            crate::own_did(&[9u8; 32])
+        }
+
+        fn theirs() -> String {
+            pin_crypto::channel_id(&THEIR_KEY)
+        }
+
+        fn their_post() -> crate::gesture::Endorsed {
+            crate::gesture::Endorsed::Post {
+                channel_id: theirs(),
+                published_at: THEIR_POST.into(),
+                attachment: None,
+            }
+        }
+
+        fn elses_comment() -> crate::gesture::Endorsed {
+            crate::gesture::Endorsed::Comment {
+                actor: crate::own_did(&[8u8; 32]),
+                created_at: THEIR_COMMENT.into(),
+            }
+        }
+
+        fn their_comment() -> crate::gesture::Endorsed {
+            crate::gesture::Endorsed::Comment {
+                actor: them(),
+                created_at: THEIR_COMMENT.into(),
+            }
+        }
+
+        impl Scene {
+            /// This identity's relations with them: followed as a person and their channel,
+            /// the channel watched, a like and a pin of theirs, a repost of their post in the
+            /// main channel, and them seated in the other channel. And a like of somebody
+            /// else's, which a block of them leaves.
+            async fn related_to_them(&self) {
+                let channel = |k: &[u8; 32], visibility: &str| {
+                    serde_json::json!({
+                        "channelID": pin_crypto::channel_id(k),
+                        "channelKey": pin_crypto::channel_key_to_base64(k),
+                        "name": "A channel",
+                        "visibility": visibility,
+                    })
+                };
+                self.me
+                    .set_settings(serde_json::json!({
+                        "myChannels": [channel(&self.main, "public"), channel(&self.other, "private")],
+                        "subscriptions": [{
+                            "channelID": theirs(),
+                            "channelKey": pin_crypto::channel_key_to_base64(&THEIR_KEY),
+                            "didDht": them(),
+                        }],
+                        "follows": [{ "channelID": theirs(), "didDht": them() }],
+                        "handleFollows": [them()],
+                    }))
+                    .await;
+                let g = self.gestures();
+                crate::gesture::endorse(&g, "like", &their_post(), "hash-post", Some(&them()), NOW)
+                    .await
+                    .unwrap();
+                crate::gesture::endorse(
+                    &g,
+                    "like",
+                    &crate::gesture::Endorsed::Post {
+                        channel_id: "somebodyelse0001".into(),
+                        published_at: THEIR_POST.into(),
+                        attachment: None,
+                    },
+                    "hash-else",
+                    Some(&crate::own_did(&[8u8; 32])),
+                    NOW,
+                )
+                .await
+                .unwrap();
+                crate::gesture::endorse(
+                    &g,
+                    "repost",
+                    &their_post(),
+                    "hash-post",
+                    Some(&them()),
+                    NOW,
+                )
+                .await
+                .unwrap();
+                crate::gesture::endorse(&g, "pin", &their_comment(), "hash-comment", None, NOW)
+                    .await
+                    .unwrap();
+                let pin = serde_json::json!({
+                    "channel": { "channelID": "library", "authorHandle": "", "name": "" },
+                    "item": { "publishedAt": NOW, "contentHash": "hash-comment" },
+                    "objectID": "kept",
+                    "origin": {
+                        "channelID": theirs(),
+                        "publishedAt": THEIR_POST,
+                        "commentActor": them(),
+                        "commentCreatedAt": THEIR_COMMENT,
+                    },
+                    "pinnedAt": NOW,
+                });
+                let sealed = pin_crypto::encrypt(
+                    &pin_derive::pinned_key(&self.me.app_key),
+                    pin.to_string().as_bytes(),
+                )
+                .unwrap();
+                write_record(
+                    &self.me.doc,
+                    self.me.author_id,
+                    pin_derive::PINNED_COLLECTION,
+                    "kept-comment",
+                    sealed.into_bytes(),
+                )
+                .await
+                .unwrap();
+                // And a kept comment of somebody else's, which a block of them leaves.
+                let mut elses = pin.clone();
+                elses["origin"]["commentActor"] = crate::own_did(&[8u8; 32]).into();
+                let sealed = pin_crypto::encrypt(
+                    &pin_derive::pinned_key(&self.me.app_key),
+                    elses.to_string().as_bytes(),
+                )
+                .unwrap();
+                write_record(
+                    &self.me.doc,
+                    self.me.author_id,
+                    pin_derive::PINNED_COLLECTION,
+                    "kept-elses-comment",
+                    sealed.into_bytes(),
+                )
+                .await
+                .unwrap();
+                crate::gesture::endorse(&g, "pin", &elses_comment(), "hash-comment", None, NOW)
+                    .await
+                    .unwrap();
+                write_manifest(
+                    &self.me.doc,
+                    self.me.author_id,
+                    &self.me.app_key,
+                    &self.main,
+                    &manifest(
+                        serde_json::json!([item("kept", KEPT_AT, None)]),
+                        Some(serde_json::json!([{
+                            "didDht": them(),
+                            "channelID": theirs(),
+                            "publishedAt": THEIR_POST,
+                            "repostedAt": KEPT_AT,
+                            "cachedName": "Theirs",
+                        }])),
+                    ),
+                )
+                .await;
+                crate::members::invite(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &self.me.app_key,
+                    &self.other,
+                    &them(),
+                    &[3u8; 32],
+                    NOW,
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            }
+
+            async fn settings_now(&self) -> crate::settings::Settings {
+                crate::settings::read(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &self.me.app_key,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+
+            async fn endorsement(
+                &self,
+                kind: &str,
+                target: &crate::gesture::Endorsed,
+            ) -> Option<pin_engagement::Endorsement> {
+                read_record(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    pin_derive::ENDORSE_COLLECTION,
+                    &crate::gesture::endorse_rkey(kind, target),
+                )
+                .await
+                .unwrap()
+                .map(|raw| serde_json::from_slice(&raw).unwrap())
+            }
+
+            async fn block_record(&self) -> Option<crate::moderation::Block> {
+                read_record(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    pin_derive::BLOCK_COLLECTION,
+                    &them(),
+                )
+                .await
+                .unwrap()
+                .map(|raw| serde_json::from_slice(&raw).unwrap())
+            }
+
+            async fn their_seat_removed(&self) -> bool {
+                crate::members::roster(
+                    &self.me.doc,
+                    &self.me.blobs,
+                    self.me.author_id,
+                    &pin_crypto::channel_id(&self.other),
+                )
+                .await
+                .unwrap()
+                .iter()
+                .any(|seat| seat.did == them() && seat.removed_at.is_some())
+            }
+
+            async fn send(&self, id: &str, command: serde_json::Value) -> serde_json::Value {
+                let request = serde_json::json!({ "id": id, "command": command }).to_string();
+                serde_json::from_str(&crate::api::call(&self.gestures(), &request, NOW).await)
+                    .unwrap()
+            }
+
+            async fn block_them(&self) -> serde_json::Value {
+                self.send(
+                    "k1",
+                    serde_json::json!({
+                        "verb": "block",
+                        "did": them(),
+                        "removeFrom": [pin_crypto::channel_id(&self.other)],
+                        "leave": [theirs()],
+                    }),
+                )
+                .await
+            }
+        }
+
+        #[tokio::test]
+        async fn a_block_takes_what_it_found_and_records_it() {
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            assert!(s.block_them().await.get("error").is_none());
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.finished, 1);
+
+            let block = s.block_record().await.expect("blocked");
+            assert_eq!(block.at, NOW);
+            let undo = &block.undo;
+            assert!(undo.person);
+            assert_eq!(
+                undo.follows,
+                vec![crate::moderation::FollowEdge {
+                    did_dht: them(),
+                    channel_id: theirs(),
+                }]
+            );
+            assert_eq!(
+                undo.likes,
+                vec![crate::moderation::UndoneLike {
+                    channel_id: theirs(),
+                    published_at: THEIR_POST.into(),
+                    content_hash: Some("hash-post".into()),
+                    attachment: None,
+                }]
+            );
+            assert_eq!(undo.reposts.len(), 1);
+            assert_eq!(undo.reposts[0].channel_id, s.main_id());
+            assert_eq!(undo.reposts[0].content_hash.as_deref(), Some("hash-post"));
+            assert_eq!(undo.members, vec![pin_crypto::channel_id(&s.other)]);
+            assert_eq!(undo.left.len(), 1);
+            assert_eq!(undo.left[0].channel_id, theirs());
+            assert_eq!(undo.left[0].did_dht, them());
+
+            let settings = s.settings_now().await;
+            assert!(
+                settings.followed_people.is_empty(),
+                "unfollowed as a person"
+            );
+            assert!(
+                settings.followed_channels.is_empty(),
+                "their channel unfollowed"
+            );
+            assert!(settings.watches.is_empty(), "their channel left");
+            assert!(
+                s.endorsement("like", &their_post()).await.is_none(),
+                "like withdrawn"
+            );
+            assert!(
+                s.endorsement("pin", &their_comment()).await.is_none(),
+                "pin endorsement withdrawn"
+            );
+            assert!(
+                s.endorsement("pin", &elses_comment()).await.is_some(),
+                "a pin of somebody else's stays counted"
+            );
+            assert!(
+                s.endorsement(
+                    "like",
+                    &crate::gesture::Endorsed::Post {
+                        channel_id: "somebodyelse0001".into(),
+                        published_at: THEIR_POST.into(),
+                        attachment: None,
+                    }
+                )
+                .await
+                .is_some(),
+                "somebody else's like stays"
+            );
+            assert!(s.their_seat_removed().await);
+            let request = read_record(
+                &s.me.doc,
+                &s.me.blobs,
+                s.me.author_id,
+                pin_derive::JOIN_REQUEST_COLLECTION,
+                &theirs(),
+            )
+            .await
+            .unwrap()
+            .expect("a withdrawal knocked to them");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&request).unwrap()["withdrawn"],
+                true
+            );
+            let pending = s.pending().await;
+            assert_eq!(pending.len(), 1, "the block done, an unrepost sent");
+            let Work::Unrepost { channel_id, target } = &pending[0].1.work else {
+                panic!("an unrepost");
+            };
+            assert_eq!(channel_id, &s.main_id());
+            assert_eq!(target.channel_id, theirs());
+
+            // The unrepost takes the portal down.
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert!(s
+                .manifest_of(&s.main)
+                .await
+                .reposts
+                .unwrap_or_default()
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_unblock_puts_back_what_the_block_took_and_offers_the_rest() {
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            s.block_them().await;
+            let mut schedule = HashMap::new();
+            pass(&s, &mut schedule, 0).await;
+            pass(&s, &mut schedule, 3600).await;
+
+            assert!(s
+                .send(
+                    "u1",
+                    serde_json::json!({ "verb": "unblock", "did": them() })
+                )
+                .await
+                .get("error")
+                .is_none());
+            assert_eq!(pass(&s, &mut schedule, 7200).await.finished, 1);
+            assert!(s.block_record().await.is_none(), "lifted");
+            let settings = s.settings_now().await;
+            assert!(settings.followed_people.iter().any(|p| p.did == them()));
+            assert!(settings
+                .followed_channels
+                .iter()
+                .any(|f| f.channel_id == theirs()));
+            assert!(
+                settings.watches.is_empty(),
+                "a channel left is offered, not rejoined"
+            );
+            assert!(
+                s.their_seat_removed().await,
+                "a removal is offered back, not undone"
+            );
+            let like = s
+                .endorsement("like", &their_post())
+                .await
+                .expect("liked again");
+            assert_eq!(like.version, "hash-post");
+            assert_eq!(like.reference.unwrap().did_dht, them());
+
+            // The repost goes back up as its own command.
+            assert_eq!(pass(&s, &mut schedule, 10800).await.finished, 1);
+            let reposts = s.manifest_of(&s.main).await.reposts.unwrap_or_default();
+            assert_eq!(reposts.len(), 1);
+            assert_eq!(reposts[0].channel_id, theirs());
+            assert_eq!(reposts[0].cached_name.as_deref(), Some("Theirs"));
+        }
+
+        #[tokio::test]
+        async fn a_block_and_an_unblock_land_in_the_order_they_were_made() {
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            // The unblock sorts first by id and was made later: it waits for the block.
+            let write = |id: &'static str, work: Work, at: &'static str| {
+                let doc = s.me.doc.clone();
+                let author = s.me.author_id;
+                async move {
+                    let pending = Pending {
+                        work,
+                        at: at.into(),
+                        last_error: None,
+                        cancelled: false,
+                    };
+                    write_record(
+                        &doc,
+                        author,
+                        pin_derive::PENDING_COLLECTION,
+                        &pin_derive::pending_rkey(id),
+                        serde_json::to_vec(&pending).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+            write(
+                "a-unblock",
+                Work::Unblock {
+                    did: them(),
+                    undo: None,
+                    done: Vec::new(),
+                },
+                "2026-11-20T00:00:00.000Z",
+            )
+            .await;
+            write(
+                "z-block",
+                Work::Block {
+                    did: them(),
+                    remove_from: Vec::new(),
+                    leave: Vec::new(),
+                    undo: None,
+                    done: Vec::new(),
+                },
+                NOW,
+            )
+            .await;
+            // Run the unblock while the block is still pending, whatever order the loop
+            // would list them in: it waits.
+            let unblock = s
+                .pending()
+                .await
+                .into_iter()
+                .find(|(id, _)| id == "a-unblock")
+                .unwrap()
+                .1;
+            assert_eq!(
+                finish(&s.ctx(), "a-unblock", unblock, NOW).await,
+                Err(WAITING_ON_EARLIER_BLOCK.to_string())
+            );
+            assert!(s.block_record().await.is_none(), "nothing done yet");
+
+            let mut schedule = HashMap::new();
+            pass(&s, &mut schedule, 0).await;
+            pass(&s, &mut schedule, 3600).await;
+            assert!(s.block_record().await.is_none(), "blocked, then lifted");
+            assert!(
+                !s.pending()
+                    .await
+                    .iter()
+                    .any(|(_, p)| matches!(p.work, Work::Block { .. } | Work::Unblock { .. })),
+                "both finished"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_block_that_fails_partway_finishes_with_what_it_recorded() {
+            // The block record is written before every step, so a retry finds a block
+            // standing: only what the block recorded before writing it says to go on.
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            let other = pin_crypto::channel_id(&s.other);
+            let broken = pin_derive::member_rkey(&other, "broken");
+            write_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::MEMBERS_COLLECTION,
+                &broken,
+                b"not a seat".to_vec(),
+            )
+            .await
+            .unwrap();
+            s.block_them().await;
+            let mut schedule = HashMap::new();
+            assert_eq!(
+                pass(&s, &mut schedule, 0).await.failed,
+                1,
+                "the roster will not read"
+            );
+            assert!(s.block_record().await.is_some());
+
+            delete_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::MEMBERS_COLLECTION,
+                &broken,
+            )
+            .await
+            .unwrap();
+            assert!(
+                !s.their_seat_removed().await,
+                "not removed on the first pass"
+            );
+            let second = pass(&s, &mut schedule, 3600).await;
+            assert!(second.finished >= 1);
+            assert!(s.their_seat_removed().await, "the rest done on the retry");
+            assert!(
+                s.settings_now().await.watches.is_empty(),
+                "and the leave after it"
+            );
+        }
+
+        #[tokio::test]
+        async fn blocking_somebody_already_blocked_changes_nothing() {
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            crate::moderation::block(
+                &s.me.doc,
+                &s.me.blobs,
+                s.me.author_id,
+                &them(),
+                "2026-10-01T00:00:00.000Z",
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            s.block_them().await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(
+                s.block_record().await.unwrap().at,
+                "2026-10-01T00:00:00.000Z"
+            );
+            assert_eq!(
+                s.settings_now().await.followed_people.len(),
+                1,
+                "nothing taken"
+            );
+            assert!(s.endorsement("like", &their_post()).await.is_some());
+        }
+
+        #[tokio::test]
+        async fn a_block_is_refused_what_it_cannot_do_and_cannot_be_cancelled() {
+            let s = Scene::new().await;
+            s.related_to_them().await;
+            let me = crate::own_did(&s.me.app_key);
+            let refused = |answer: serde_json::Value, kind: &str| {
+                assert_eq!(answer["error"]["kind"], kind, "{answer}");
+            };
+            refused(
+                s.send(
+                    "r1",
+                    serde_json::json!({ "verb": "block", "did": "nobody" }),
+                )
+                .await,
+                "invalid",
+            );
+            refused(
+                s.send("r2", serde_json::json!({ "verb": "block", "did": me }))
+                    .await,
+                "invalid",
+            );
+            refused(
+                s.send(
+                    "r3",
+                    serde_json::json!({ "verb": "block", "did": them(), "removeFrom": [theirs()] }),
+                )
+                .await,
+                "not-found",
+            );
+            refused(
+                s.send(
+                    "r4",
+                    serde_json::json!({ "verb": "block", "did": them(), "leave": [s.main_id()] }),
+                )
+                .await,
+                "not-found",
+            );
+            assert!(s.pending().await.is_empty());
+            assert!(s.block_them().await.get("error").is_none());
+            refused(s.cancel("k1").await, "invalid");
+            assert!(s
+                .send(
+                    "u1",
+                    serde_json::json!({ "verb": "unblock", "did": them() })
+                )
+                .await
+                .get("error")
+                .is_none());
+            refused(s.cancel("u1").await, "invalid");
         }
     }
 }

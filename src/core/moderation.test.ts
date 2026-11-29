@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FeedEntry } from './feed'
-import { entryVerdict, type Moderation } from './moderation'
+import { entryVerdict, type Moderation, withPending } from './moderation'
 
 const ALICE = 'did:dht:alice'
 const BOB = 'did:dht:bob'
@@ -108,5 +108,67 @@ describe('entryVerdict', () => {
       entryVerdict(e, { ...NONE, mutedPeople: [ALICE] }),
       "the post's author did not write what was circulated",
     ).toBe('show')
+  })
+})
+
+describe('withPending', () => {
+  const A = 'did:dht:alice'
+  const B = 'did:dht:bob'
+  const held: Moderation = {
+    blocked: {
+      [B]: {
+        at: '2026-11-01T00:00:00.000Z',
+        undo: {
+          person: true,
+          follows: [],
+          likes: [],
+          reposts: [],
+          members: [],
+          left: [],
+        },
+      },
+    },
+    mutedPeople: [],
+    mutedChannels: [],
+  }
+
+  it('counts a pending block as blocked, with nothing known of what it took', () => {
+    const m = withPending(held, [
+      { verb: 'block', did: A, at: '2026-11-02T00:00:00.000Z' },
+    ])
+    expect(m.blocked[A]).toBeNull()
+    expect(m.blocked[B]).toEqual(held.blocked[B])
+  })
+
+  it('keeps what a standing block took when it is blocked again', () => {
+    const m = withPending(held, [
+      { verb: 'block', did: B, at: '2026-11-02T00:00:00.000Z' },
+    ])
+    expect(m.blocked[B]).toEqual(held.blocked[B])
+  })
+
+  it('counts a pending unblock as lifted', () => {
+    const m = withPending(held, [
+      { verb: 'unblock', did: B, at: '2026-11-02T00:00:00.000Z' },
+    ])
+    expect(B in m.blocked).toBe(false)
+  })
+
+  it('applies them in the order they were made', () => {
+    const blockedLast = withPending(held, [
+      { verb: 'block', did: A, at: '2026-11-03T00:00:00.000Z' },
+      { verb: 'unblock', did: A, at: '2026-11-02T00:00:00.000Z' },
+    ])
+    expect(A in blockedLast.blocked).toBe(true)
+    const liftedLast = withPending(held, [
+      { verb: 'block', did: A, at: '2026-11-02T00:00:00.000Z' },
+      { verb: 'unblock', did: A, at: '2026-11-03T00:00:00.000Z' },
+    ])
+    expect(A in liftedLast.blocked).toBe(false)
+  })
+
+  it('leaves the lists alone for any other command', () => {
+    const pending = [{ verb: 'delete-post', at: '2026-11-02T00:00:00.000Z' }]
+    expect(withPending(held, pending)).toBe(held)
   })
 })

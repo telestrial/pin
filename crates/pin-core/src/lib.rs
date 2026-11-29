@@ -3021,18 +3021,6 @@ pub async fn moderation_set(
         .map_err(|e| JsValue::from_str(&e))
 }
 
-/// Block `did` as of `at`, with `undo_json` (a `pin_curator::moderation::Undo`) recording
-/// what the block took away. Answers whether anything was written: a block already standing
-/// keeps the moment and the record it was made with.
-#[wasm_bindgen]
-pub async fn moderation_block(did: String, at: String, undo_json: String) -> Result<bool, JsValue> {
-    let eng = engine()?;
-    let undo: pin_curator::moderation::Undo = serde_json::from_str(&undo_json).map_err(je)?;
-    pin_curator::moderation::block(&eng.doc, &eng.blobs, eng.author_id, &did, &at, &undo)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
 /// The collections the moderation lists live in, as a JSON array.
 #[wasm_bindgen]
 pub fn moderation_collections() -> String {

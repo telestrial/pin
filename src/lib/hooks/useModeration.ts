@@ -10,9 +10,11 @@
 // make it read again; by the time the restore has answered, the Curator is up.
 
 import { useEffect } from 'react'
+import { withPending } from '../../core/moderation'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
 import { useModerationStore } from '../../stores/moderation'
+import { usePendingStore } from '../../stores/pending'
 import { subscribeDocChanges } from '../docs'
 import {
   type Moderation,
@@ -38,10 +40,18 @@ export function useModerationSync(): void {
     if (!docRestored) return
     let cancelled = false
     let unsub: (() => void) | undefined
+    // The lists as the Curator last answered, and with this identity's pending blocks and
+    // unblocks laid over them: a block shows on the press, before its record is written.
+    let read: Moderation | null = null
+    const apply = () => {
+      if (!cancelled && read)
+        setModeration(withPending(read, usePendingStore.getState().commands))
+    }
+    const unsubPending = usePendingStore.subscribe(apply)
     const load = async () => {
       try {
-        const next = await readModeration(storedKeyHex)
-        if (!cancelled) setModeration(next)
+        read = await readModeration(storedKeyHex)
+        apply()
       } catch {
         // A read that fails leaves the last answer standing.
       }
@@ -57,6 +67,7 @@ export function useModerationSync(): void {
     return () => {
       cancelled = true
       unsub?.()
+      unsubPending()
     }
   }, [storedKeyHex, docRestored])
 }

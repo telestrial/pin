@@ -98,7 +98,6 @@ export const members_invite: (a: number, b: number, c: number, d: number, e: num
 export const members_remove: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const membership_collection: () => [number, number];
 export const mention_candidates: (a: number, b: number, c: number, d: number) => any;
-export const moderation_block: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const moderation_collections: () => [number, number];
 export const moderation_read: () => any;
 export const moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;

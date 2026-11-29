@@ -135,6 +135,23 @@ pub enum Command {
         cover: Option<crate::pending::ChannelImageChange>,
     },
 
+    /// Block a person. Accepted at once; the pending loop works out what the block takes from
+    /// this identity's relations with them, writes the block record — from which moment
+    /// nothing of theirs is taken in — then unfollows them, withdraws likes and pin
+    /// endorsements of their things, takes reposts of them down, removes them from the
+    /// members-only channels in `removeFrom` and leaves theirs in `leave`. Not cancellable:
+    /// a block is lifted by unblocking.
+    Block {
+        did: String,
+        #[serde(default)]
+        remove_from: Vec<String>,
+        #[serde(default)]
+        leave: Vec<String>,
+    },
+    /// Lift a block, and put back the follows, likes and reposts it took. Members removed
+    /// and channels left are not put back here: that is an invitation, or a request.
+    Unblock { did: String },
+
     /// Set or clear the profile's avatar and cover: `{"set": "<staged id>"}` or `"remove"`,
     /// and a field left out is not touched. Accepted at once; the pending loop uploads the
     /// picked images from the device that staged them, points the profile at them and frees
@@ -505,6 +522,24 @@ fn delete(collection: &str, rkey: &str) -> Write {
         collection: collection.into(),
         rkey: rkey.into(),
     }
+}
+
+/// A command accepted as pending work, for the loop to finish.
+fn pending_create(id: &str, work: crate::pending::Work, now: &str) -> Planned {
+    let pending = crate::pending::Pending {
+        work,
+        at: now.into(),
+        last_error: None,
+        cancelled: false,
+    };
+    changed(
+        vec![Write::Create {
+            collection: pin_derive::PENDING_COLLECTION.into(),
+            rkey: pin_derive::pending_rkey(id),
+            value: serde_json::to_string(&pending).expect("a pending record serializes"),
+        }],
+        vec![Ask::Pending],
+    )
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -922,6 +957,59 @@ pub fn plan(
             ))
         }
 
+        Command::Block {
+            did,
+            remove_from,
+            leave,
+        } => {
+            crate::moderation::person(did).map_err(invalid)?;
+            if did == &crate::own_did(app_key) {
+                return Err(invalid("this identity cannot block itself"));
+            }
+            if let Some(stranger) = remove_from
+                .iter()
+                .find(|c| !held.own_channels.iter().any(|o| &&o.channel_id == c))
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{stranger} is not a channel this identity owns"),
+                ));
+            }
+            if let Some(stranger) = leave
+                .iter()
+                .find(|c| !held.watches.iter().any(|w| &&w.channel_id == c))
+            {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("{stranger} is not a channel this identity reads"),
+                ));
+            }
+            Ok(pending_create(
+                id,
+                crate::pending::Work::Block {
+                    did: did.clone(),
+                    remove_from: remove_from.clone(),
+                    leave: leave.clone(),
+                    undo: None,
+                    done: Vec::new(),
+                },
+                now,
+            ))
+        }
+
+        Command::Unblock { did } => {
+            crate::moderation::person(did).map_err(invalid)?;
+            Ok(pending_create(
+                id,
+                crate::pending::Work::Unblock {
+                    did: did.clone(),
+                    undo: None,
+                    done: Vec::new(),
+                },
+                now,
+            ))
+        }
+
         Command::SetProfileImages { avatar, cover } => {
             if avatar.is_none() && cover.is_none() {
                 return Err(invalid(
@@ -1267,6 +1355,14 @@ pub fn plan(
                     },
                 ..
             }) => Err(invalid("the edit is already published")),
+            Some(crate::pending::Pending {
+                work: crate::pending::Work::Block { .. },
+                ..
+            }) => Err(invalid("a block is lifted by unblocking")),
+            Some(crate::pending::Pending {
+                work: crate::pending::Work::Unblock { .. },
+                ..
+            }) => Err(invalid("an unblock is undone by blocking again")),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),
@@ -1748,6 +1844,8 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 // made, which a row can show.
                 o.remove("removed");
                 o.remove("channelKey");
+                o.remove("undo");
+                o.remove("done");
                 if matches!(
                     p.work,
                     crate::pending::Work::PublishPost { .. }
