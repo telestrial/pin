@@ -28,7 +28,6 @@ import {
 import { ensureWasm } from '../core/wasm'
 import { getRecord, listRecords, openDocs } from './docs'
 import { endorseGesture, withdrawGesture } from './gestures'
-import { rememberWithdrawn } from './withdrawn'
 
 /** The gestures that produce an endorsement.
  *
@@ -168,24 +167,13 @@ function decodeHeld(
   }
 }
 
-/** Withdraw one endorsement, remembering it either way.
- *
- *  Remembered rather than re-derived for the reason a pin's release is: two devices share
- *  this doc, so a record the local state doesn't mention might be an endorsement the other
- *  one just made. Only the action that withdrew knows — and a leftover record is an
- *  over-count that nothing else would ever correct. The ledger is durable, so a deletion
- *  that failed is still retried by `settleWithdrawals` a session later. */
+/** Withdraw one endorsement. The Curator deletes it, remembering the deletion where the
+ *  doc is not durable (`lib/withdrawn`). */
 export async function deleteEndorsement(
   appKeyHex: string,
   kind: EndorsementKind,
   item: EndorsedItem,
 ): Promise<void> {
-  const rkey = await endorsementRkey(kind, item)
-  const coll = await collection()
-  // Before the delete, and it stays through a delete that lands: on web the record is
-  // durable only once the snapshot catches up, and a restore in between would put it
-  // back. `lib/withdrawn` decides when it has nothing left to protect.
-  rememberWithdrawn(coll, rkey)
   await openDocs(appKeyHex)
   await withdrawGesture(appKeyHex, kind, item)
 }

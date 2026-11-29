@@ -5,7 +5,6 @@ import { call } from '../api'
 import { getRecord, openDocs } from '../docs'
 import { hydrateFromSia } from '../docsMirror'
 import { inTauri } from '../openExternal'
-import { settleWithdrawals } from '../withdrawn'
 
 // Put back what this instance's doc held last session.
 //
@@ -98,9 +97,6 @@ export function useDocRestore() {
           useCuratorStore
             .getState()
             .set({ docRestore: 'ready', indexRestore: 'ready' })
-          // Nothing read the snapshot, so nothing here forgot a withdrawal the snapshot
-          // has caught up with. That is this pass's job instead. See `settleWithdrawals`.
-          void settleWithdrawals()
           return
         }
         // Core back is what settings live in, so the doc is restored as far as anything

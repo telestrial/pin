@@ -43,7 +43,6 @@ import {
 async function catchUpEndorsements(appKeyHex: string): Promise<void> {
   const { endorsedItemFor } = await import('../../stores/pin')
   const { syncEndorsements } = await import('../engagement')
-  const { settleWithdrawals } = await import('../withdrawn')
   const { useFeedStore } = await import('../../stores/feed')
   const manifests = useFeedStore.getState().manifests
   // Nothing until the block list is read: an endorsement written before it would put this
@@ -51,7 +50,6 @@ async function catchUpEndorsements(appKeyHex: string): Promise<void> {
   const moderation = useModerationStore.getState().moderation
   if (!moderation) return
 
-  await settleWithdrawals()
   const wanted = usePinStore.getState().pinned.flatMap((p) => {
     const item = endorsedItemFor(p)
     if (!item) return []

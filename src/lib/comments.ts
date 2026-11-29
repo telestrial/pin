@@ -21,7 +21,6 @@ import type { PublishedComment } from './channelConversations'
 import { getRecord, listRecords, openDocs } from './docs'
 import type { EndorsedItem } from './engagement'
 import { LIBRARY_CHANNEL } from './pinUpload'
-import { rememberWithdrawn } from './withdrawn'
 
 /** The longest body a comment may carry, in bytes.
  *
@@ -95,12 +94,9 @@ async function collection(): Promise<string> {
   return comment_collection()
 }
 
-/** Take one comment back.
- *
- *  Deleting the record is the whole of it; the Curator's delivery tells whoever it reached.
- *  Remembered first, as a withdrawn gesture is: on web the deletion is durable only once the
- *  snapshot catches up, and the boot restore would otherwise put the comment back (see
- *  `lib/withdrawn`). */
+/** Take one comment back. Deleting the record is the whole of it; the Curator's delivery
+ *  tells whoever it reached, and it remembers the deletion where the doc is not durable
+ *  (`lib/withdrawn`). */
 export async function withdrawComment(
   appKeyHex: string,
   item: EndorsedItem,
@@ -108,8 +104,6 @@ export async function withdrawComment(
 ): Promise<void> {
   await ensureWasm()
   await openDocs(appKeyHex)
-  const rkey = comment_rkey(await subjectFor(item), commentID)
-  rememberWithdrawn(await collection(), rkey)
   const answer = await call({
     verb: 'withdraw-comment',
     on: commentOn(item),

@@ -1254,6 +1254,18 @@ export function visit_person(app_key_hex: string, did: string): Promise<string>;
  */
 export function withdraw_gesture(app_key_hex: string, kind: string, item_json: string): Promise<void>;
 
+/**
+ * The deletions this tab remembers, as a JSON array of `collection/rkey` addresses: what
+ * the boot restore must not put back.
+ */
+export function withdrawn_addresses(): Promise<string>;
+
+/**
+ * Forget these addresses (a JSON array): the restore read the whole snapshot and they were
+ * not in it, so nothing can put them back.
+ */
+export function withdrawn_forget(addresses_json: string): Promise<void>;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -1436,6 +1448,8 @@ export interface InitOutput {
     readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly visit_person: (a: number, b: number, c: number, d: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
+    readonly withdrawn_addresses: () => any;
+    readonly withdrawn_forget: (a: number, b: number) => any;
     readonly start: () => void;
     readonly __wbg_intounderlyingsource_free: (a: number, b: number) => void;
     readonly intounderlyingsource_cancel: (a: number) => void;

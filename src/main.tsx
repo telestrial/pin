@@ -73,6 +73,7 @@ if (import.meta.env.DEV || inTauri()) {
       freshDid: () => Promise<string>
       apiCall: (commandJson: string) => Promise<string>
       apiRead: (requestJson: string) => Promise<string>
+      withdrawn: () => Promise<string[]>
       stage: (bytes: number) => Promise<string>
       moderation: (hex: string) => Promise<string>
       moderate: (
@@ -431,7 +432,7 @@ if (import.meta.env.DEV || inTauri()) {
     // this identity withdrew is skipped by the restore on purpose, and stays skipped
     // until the snapshot stops carrying it.
     const { withdrawnAddresses } = await import('./lib/withdrawn')
-    const withdrawn = withdrawnAddresses()
+    const withdrawn = await withdrawnAddresses()
     out.push(`withdrawn ledger: ${withdrawn.size}`)
     for (const a of withdrawn) out.push(`  ${a}`)
 
@@ -923,6 +924,10 @@ if (import.meta.env.DEV || inTauri()) {
         JSON.stringify(
           await (await import('./lib/api')).read(JSON.parse(requestJson)),
         ),
+      // The deletions this tab remembers (`pin_curator::withdrawn`).
+      withdrawn: async () => [
+        ...(await (await import('./lib/withdrawn')).withdrawnAddresses()),
+      ],
       // Stage a file of `bytes` made here, through the seam the app uses.
       stage: async (bytes) => {
         const data = new Uint8Array(bytes)

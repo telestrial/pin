@@ -217,6 +217,17 @@ struct PlannedChunk {
 pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, String> {
     let entries = read_all(ctx).await?;
     let fingerprint = fingerprint_of(&entries)?;
+    // What the doc holds now, by address: once a snapshot of it is durable, a deletion
+    // remembered on this device and absent here cannot come back (`crate::withdrawn`).
+    let ledger = crate::withdrawn::ledger(&ctx.author_id);
+    let holds: std::collections::HashSet<String> = if ledger.is_some() {
+        entries
+            .iter()
+            .map(|e| crate::withdrawn::address(&e.c, &e.k))
+            .collect()
+    } else {
+        Default::default()
+    };
 
     let rkey = settings_rkey();
     let published_key = pin_derive::published_key(&ctx.app_key);
@@ -226,6 +237,10 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
         previous.as_ref().and_then(|p| p.fp.as_deref()),
         &fingerprint,
     ) {
+        // Already mirrored as it stands, so its durable copy lacks what it lacks.
+        if let Some(ledger) = &ledger {
+            ledger.forget_absent(&holds).await;
+        }
         return Ok(SnapshotOutcome {
             unchanged: true,
             url: previous.and_then(|p| p.url),
@@ -367,6 +382,9 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
         },
     )
     .await;
+    if let Some(ledger) = &ledger {
+        ledger.forget_absent(&holds).await;
+    }
 
     // A FAST PATH to what was just uploaded, and no longer the way back to it. The tag
     // above is what a device holding only the recovery phrase follows, by walking this

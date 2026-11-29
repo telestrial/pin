@@ -439,7 +439,7 @@ export async function hydrateFromSia(
   const held = new Set(
     (await listAll()).map((k) => `${k.collection}/${k.rkey}`),
   )
-  const withdrawn = withdrawnAddresses()
+  const withdrawn = await withdrawnAddresses()
   const inSnapshot = new Set<string>()
   let records = 0
   const putBack = async (entries: SnapshotEntry[]) => {
@@ -468,7 +468,7 @@ export async function hydrateFromSia(
   }
   // A withdrawal the snapshot has caught up with has nothing left to protect against,
   // and this read is the one place that can say so — once all of it has been read.
-  forgetWithdrawn([...withdrawn].filter((a) => !inSnapshot.has(a)))
+  await forgetWithdrawn([...withdrawn].filter((a) => !inSnapshot.has(a)))
   return { kind: 'restored', records }
 }
 

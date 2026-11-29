@@ -280,8 +280,39 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         app_key,
     };
     wasm_bindgen_futures::spawn_local(pin_curator::run_serve_loop(serve, get_requests));
+    // A tab's doc is put back from the snapshot each session, so a deletion is remembered
+    // on this device until a snapshot without it is durable (`pin_curator::withdrawn`).
+    #[cfg(target_arch = "wasm32")]
+    pin_curator::withdrawn::install(
+        author_id,
+        pin_curator::withdrawn::Withdrawn::open(staging().await, &author_id).await,
+    );
     ENGINE.with(|e| *e.borrow_mut() = Some(eng));
     Ok(namespace_id)
+}
+
+/// The deletions this tab remembers, as a JSON array of `collection/rkey` addresses: what
+/// the boot restore must not put back.
+#[wasm_bindgen]
+pub async fn withdrawn_addresses() -> Result<String, JsValue> {
+    let eng = engine()?;
+    let held = match pin_curator::withdrawn::ledger(&eng.author_id) {
+        Some(ledger) => ledger.addresses().await,
+        None => Default::default(),
+    };
+    out(&held)
+}
+
+/// Forget these addresses (a JSON array): the restore read the whole snapshot and they were
+/// not in it, so nothing can put them back.
+#[wasm_bindgen]
+pub async fn withdrawn_forget(addresses_json: String) -> Result<(), JsValue> {
+    let eng = engine()?;
+    let addresses: Vec<String> = serde_json::from_str(&addresses_json).map_err(je)?;
+    if let Some(ledger) = pin_curator::withdrawn::ledger(&eng.author_id) {
+        ledger.forget(&addresses).await;
+    }
+    Ok(())
 }
 
 /// The gesture command's context, from the open engine.

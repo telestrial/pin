@@ -65,12 +65,6 @@ vi.mock('../lib/openExternal', () => ({
   inTauri: () => tauri.value,
 }))
 
-vi.mock('../lib/withdrawn', () => ({
-  settleWithdrawals: async () => {
-    settled.push('settled')
-  },
-}))
-
 import { useDocRestore } from '../lib/hooks/useDocRestore'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
@@ -200,19 +194,6 @@ describe('integration: the doc restore across platforms', () => {
     expect(marked).toEqual([])
     expect(useCuratorStore.getState().docRestore).toBe('ready')
     expect(useCuratorStore.getState().indexRestore).toBe('ready')
-  })
-
-  it('settles the withdrawal ledger on the desktop path that reads nothing', async () => {
-    // `hydrateFromSia` forgets a withdrawal the snapshot has caught up with, so the path
-    // that skips it has to do that job itself — otherwise a ledger entry outlives the
-    // record it was protecting and is never cleared.
-    tauri.value = true
-    docState.marker = new Uint8Array([1, 2, 3])
-
-    renderHook(() => useDocRestore())
-    await settle()
-
-    expect(settled).toEqual(['settled'])
   })
 
   it('reads the snapshot on web whatever the doc holds', async () => {

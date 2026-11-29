@@ -50,6 +50,8 @@ pub struct Staging {
     /// staged a moment ago is waiting for the command that will name it.
     begun_here: Mutex<std::collections::HashSet<String>>,
     device: String,
+    /// Notes, where the store is in memory (`read_note`).
+    notes: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 /// The file a disk store keeps its device id in.
@@ -130,6 +132,7 @@ impl Staging {
             open: Mutex::new(HashMap::new()),
             begun_here: Mutex::new(std::collections::HashSet::new()),
             device,
+            notes: Mutex::new(HashMap::new()),
         })
     }
 
@@ -141,6 +144,39 @@ impl Staging {
             open: Mutex::new(HashMap::new()),
             begun_here: Mutex::new(std::collections::HashSet::new()),
             device: mint().unwrap_or_else(|_| "0".repeat(32)),
+            notes: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A small file kept here whole, beside the staged ones: state that has to outlive the
+    /// doc on this device (`crate::withdrawn`). `None` when there is none. A note's name is
+    /// never one a staged file could have, so nothing that clears staged files touches it.
+    pub async fn read_note(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        note_name(name)?;
+        match &self.place {
+            Place::Disk(dir) => match dir
+                .get_file_handle_with_options(name, &GetFileHandleOptions { create: false })
+                .await
+            {
+                Ok(file) => Ok(Some(file.read().await.map_err(err)?)),
+                Err(_) => Ok(None),
+            },
+            Place::Memory(_) => Ok(self.notes.lock().await.get(name).cloned()),
+        }
+    }
+
+    /// Write a note whole, replacing what it held.
+    pub async fn write_note(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        note_name(name)?;
+        match &self.place {
+            Place::Disk(dir) => write_whole(dir, name, bytes).await,
+            Place::Memory(_) => {
+                self.notes
+                    .lock()
+                    .await
+                    .insert(name.to_string(), bytes.to_vec());
+                Ok(())
+            }
         }
     }
 
@@ -459,6 +495,20 @@ impl Staging {
             log::info!("curator staging: removed {removed} unfinished file(s)");
         }
         Ok(removed)
+    }
+}
+
+/// A note's name: a plain word, never a staged id or its marker, nor the device file.
+fn note_name(name: &str) -> Result<(), String> {
+    let plain = !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if plain && !valid_id(name) && name != DEVICE {
+        Ok(())
+    } else {
+        Err(format!("not a note name: {name:?}"))
     }
 }
 

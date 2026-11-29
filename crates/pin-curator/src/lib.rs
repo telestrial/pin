@@ -109,6 +109,7 @@ mod snapshot;
 pub mod staging;
 mod testnet;
 mod ticket;
+pub mod withdrawn;
 pub use channeldoc::{
     channel_docs_once, run_channel_doc_loop, ChannelDocContext, ChannelDocOutcome,
 };
@@ -1518,6 +1519,16 @@ pub(crate) async fn delete_record(
     collection: &str,
     rkey: &str,
 ) -> Result<(), String> {
+    // Before the delete, where the doc is not durable: see `withdrawn`. A ledger that cannot
+    // be written does not stop the delete; what is lost is the guard against a restore.
+    if let Some(ledger) = crate::withdrawn::ledger(&author_id) {
+        if let Err(e) = ledger
+            .remember(crate::withdrawn::address(collection, rkey))
+            .await
+        {
+            log::warn!("curator withdrawn: {collection}/{rkey} not remembered: {e}");
+        }
+    }
     doc.del(author_id, record_key(collection, rkey))
         .await
         .map(|_| ())

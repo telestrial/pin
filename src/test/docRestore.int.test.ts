@@ -20,6 +20,19 @@ const written: { c: string; k: string }[] = []
 // What the doc already holds when the restore runs. A test fills this to stand for a
 // record a peer synced in, or one the settings mirror wrote from localStorage.
 const held: { collection: string; rkey: string }[] = []
+// What the Curator remembers deleting (`pin_curator::withdrawn`, tested there), as the
+// restore reads and forgets it.
+const { remembered } = vi.hoisted(() => ({ remembered: new Set<string>() }))
+vi.mock('../lib/withdrawn', () => ({
+  addressOf: (c: string, k: string) => `${c}/${k}`,
+  withdrawnAddresses: async () => new Set(remembered),
+  forgetWithdrawn: async (addresses: Iterable<string>) => {
+    for (const a of addresses) remembered.delete(a)
+  },
+}))
+const rememberWithdrawn = (c: string, k: string) => remembered.add(`${c}/${k}`)
+const withdrawnAddresses = () => remembered
+
 vi.mock('../lib/docs', () => ({
   getRecord: async () => undefined,
   listAll: async () => held,
@@ -38,11 +51,7 @@ import type { PinnedObjectInfo, SiaClient } from '../core/siaClient'
 import { hydrateFromSia } from '../lib/docsMirror'
 import { chunkForTxt } from '../lib/pkarr'
 import { pkarrTransport } from '../lib/pkarrTransport'
-import {
-  addressOf,
-  rememberWithdrawn,
-  withdrawnAddresses,
-} from '../lib/withdrawn'
+import { addressOf } from '../lib/withdrawn'
 import type { FakeWorld } from './fakeSia'
 import { snapshotTag } from './fakeSia'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
@@ -67,6 +76,7 @@ describe('integration: restoring the doc from the snapshot', () => {
   beforeEach(() => {
     resetAllStores()
     localStorage.clear()
+    remembered.clear()
     written.length = 0
     held.length = 0
     const app = createFakeApp()
