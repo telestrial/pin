@@ -1225,14 +1225,25 @@ pub async fn curator_start_pending(
         author_id: engine.author_id,
         app_key,
         asks: engine.asks.clone(),
-        publisher: pin_curator::SiaPublisher(pin_curator::OwnManifestContext {
-            doc: engine.doc.clone(),
-            blobs: (*engine.blobs).clone(),
-            author_id: engine.author_id,
-            app_key,
-            sia: sia.session(),
-            asks: engine.asks.clone(),
-        }),
+        publisher: pin_curator::SiaPublisher {
+            own: pin_curator::OwnManifestContext {
+                doc: engine.doc.clone(),
+                blobs: (*engine.blobs).clone(),
+                author_id: engine.author_id,
+                app_key,
+                sia: sia.session(),
+                asks: engine.asks.clone(),
+            },
+            // What a pin reads a channel through: the crawl's network, as a visit reads.
+            reader: pin_curator::DiscoverContext {
+                doc: engine.doc.clone(),
+                blobs: (*engine.blobs).clone(),
+                author_id: engine.author_id,
+                net: crawl_network(&curator, &engine, sia.session()),
+                app_key,
+                asks: engine.asks.clone(),
+            },
+        },
         // Without a store it finishes everything but uploads of files staged here.
         staging: staging
             .get(&app)

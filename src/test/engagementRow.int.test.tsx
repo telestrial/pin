@@ -50,6 +50,7 @@ const ITEM = {
 const INPUT = {
   item: ITEM,
   channel: { authorHandle: '', channelID: CHANNEL_ID, name: 'A channel' },
+  target: { channelID: CHANNEL_ID, publishedAt: ITEM.publishedAt },
 }
 
 /** This identity's own did:dht, which the fake harness doesn't derive. Production sets it

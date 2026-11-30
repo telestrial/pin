@@ -1086,14 +1086,32 @@ pub async fn start_pending_loop(app_key_hex: String) -> Result<(), JsValue> {
         author_id: eng.author_id,
         app_key,
         asks: eng.asks.clone(),
-        publisher: pin_curator::SiaPublisher(pin_curator::OwnManifestContext {
-            doc: eng.doc.clone(),
-            blobs: (*eng.blobs).clone(),
-            author_id: eng.author_id,
-            app_key,
-            sia: sia(),
-            asks: eng.asks.clone(),
-        }),
+        publisher: pin_curator::SiaPublisher {
+            own: pin_curator::OwnManifestContext {
+                doc: eng.doc.clone(),
+                blobs: (*eng.blobs).clone(),
+                author_id: eng.author_id,
+                app_key,
+                sia: sia(),
+                asks: eng.asks.clone(),
+            },
+            // What a pin reads a channel through: the crawl's network, as a visit reads.
+            reader: pin_curator::DiscoverContext {
+                doc: eng.doc.clone(),
+                blobs: (*eng.blobs).clone(),
+                author_id: eng.author_id,
+                net: pin_curator::net::LiveNetwork::new(sia()).with_peers(
+                    pin_curator::net::PeerRoute {
+                        readers: eng.readers.clone(),
+                        doc: eng.doc.clone(),
+                        blobs: (*eng.blobs).clone(),
+                        author_id: eng.author_id,
+                    },
+                ),
+                app_key,
+                asks: eng.asks.clone(),
+            },
+        },
         #[cfg(target_arch = "wasm32")]
         staging: Some(staging().await),
         #[cfg(not(target_arch = "wasm32"))]
@@ -3406,23 +3424,21 @@ pub fn published_settings_rkey() -> String {
     pin_derive::PUBLISHED_SETTINGS_RKEY.to_string()
 }
 
-/// The collection holding what this identity keeps — one record per pin.
+/// A pin record as the Curator writes it (`pin_curator::pins::write_pin`), as `{collection,
+/// rkey, value}` with the value the exact text to store. For the integration tier's map, which
+/// runs no pending loop: a pin a test says is held is the record the loop would have left.
 #[wasm_bindgen]
-pub fn pinned_collection() -> String {
-    pin_derive::PINNED_COLLECTION.to_string()
-}
-
-/// The rkey for one pin, from the logical item it keeps. The Curator's repack reads
-/// these to learn what's in this identity's scope, so the spelling is shared.
-#[wasm_bindgen]
-pub fn pinned_rkey(channel_id: &str, published_at: &str) -> String {
-    pin_derive::pinned_rkey(channel_id, published_at)
-}
-
-/// Pin-record encryption key.
-#[wasm_bindgen]
-pub fn derive_pinned_key(app_key: &[u8]) -> Vec<u8> {
-    pin_derive::pinned_key(app_key).to_vec()
+pub fn pin_record_write(app_key_hex: String, record_json: String) -> Result<String, JsValue> {
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
+    let pin: pin_curator::pins::PinnedRecord = serde_json::from_str(&record_json).map_err(je)?;
+    let value = pin_curator::pins::sealed(&app_key, &pin).map_err(|e| JsValue::from_str(&e))?;
+    Ok(serde_json::json!({
+        "collection": pin_derive::PINNED_COLLECTION,
+        "rkey": pin.rkey(),
+        "value": value,
+    })
+    .to_string())
 }
 
 /// The TXT prefix the settings locator's pointer is chunked under. Read from here
@@ -3731,14 +3747,6 @@ pub async fn sia_download_object_by_id(id: String) -> Result<Vec<u8>, JsValue> {
 }
 
 // -- custody -------------------------------------------------------------------
-
-#[wasm_bindgen]
-pub async fn sia_pin_from_share_url(url: String) -> Result<String, JsValue> {
-    sia()
-        .pin_from_share_url(&url)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
 
 #[wasm_bindgen]
 pub async fn sia_resolve_object_id(url: String) -> Result<String, JsValue> {

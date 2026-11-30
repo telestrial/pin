@@ -179,6 +179,31 @@ pub async fn visit_channel<N: crate::net::Network>(
     author: &str,
     now_iso: &str,
 ) -> ChannelVisit {
+    read(ctx, own_did, channel_key, author, now_iso, true).await
+}
+
+/// A channel read now as a page visit reads it, recording what it names and counting no
+/// view: for work the person asked for that needs what a channel says — a pin of something
+/// in it — rather than a page that shows it.
+pub async fn read_channel_now<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    channel_key: &[u8; 32],
+    author: &str,
+    now_iso: &str,
+) -> ChannelVisit {
+    read(ctx, own_did, channel_key, author, now_iso, false).await
+}
+
+/// `visit_channel`, counting a view or not.
+async fn read<N: crate::net::Network>(
+    ctx: &DiscoverContext<N>,
+    own_did: &str,
+    channel_key: &[u8; 32],
+    author: &str,
+    now_iso: &str,
+    view: bool,
+) -> ChannelVisit {
     let channel_id = pin_crypto::channel_id(channel_key);
     let holdings = crate::Holdings {
         doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
@@ -347,7 +372,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                     own_did,
                     seen,
                     now_iso,
-                    true,
+                    view,
                     freshness == Freshness::Fresh,
                 )
                 .await;
@@ -385,7 +410,7 @@ pub async fn visit_channel<N: crate::net::Network>(
                         own_did,
                         seen,
                         now_iso,
-                        true,
+                        view,
                         freshness == Freshness::Fresh,
                     )
                     .await;

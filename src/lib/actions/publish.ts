@@ -3,9 +3,8 @@ import type { SiaClient } from '../../core/siaClient'
 import type { AttachmentRef, ItemRef } from '../../core/types'
 import type { PublishAction } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
-import { usePinStore } from '../../stores/pin'
+import { command } from '../api'
 import { publishItemToChannel } from '../channelWrites'
-import { LIBRARY_CHANNEL } from '../pinUpload'
 
 const SLAB_DATA_BYTES = 10 * 4 * 1024 * 1024 // 10 data shards × 4 MiB each
 const SHARDS_PER_SLAB = 30 // 10 data + 20 parity
@@ -44,7 +43,6 @@ export async function runPublish(
   const { client, setPhase, setProgress, checkpoint, markPublished } = ctx
   const intent = action.intent
   const auth = useAuthStore.getState()
-  const pin = usePinStore.getState()
 
   // Channel destination needs at least one valid channel; library destination
   // doesn't (the bytes go to your Sia scope only).
@@ -131,9 +129,9 @@ export async function runPublish(
   }
 
   if (intent.destination === 'library') {
-    // itemRef.itemURL is stable across resumes (from the checkpoint) and
-    // pinStore dedups library pins by URL, so a resumed pin is idempotent.
-    await pin.pin(client, { item: itemRef, channel: LIBRARY_CHANNEL })
+    // The upload put the bytes in this identity's scope; the Curator records them as kept.
+    // INTERIM, until saving to the library is a command of its own.
+    await command({ verb: 'record-library-item', item: itemRef })
   } else {
     // Publishing to a channel no longer touches atproto — each write commits the
     // manifest to the channel's pkarr locator (Sia object + DHT pointer) and

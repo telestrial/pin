@@ -218,6 +218,21 @@ export async function waitForChannelPublished(
     .toBe(true)
 }
 
+// Wait for every pin and unpin this page has asked for to be finished by the Curator.
+//
+// A pin button flips on the press — the press shows at once, ahead of the Curator doing it
+// — so a button's state says nothing about whether the bytes are kept yet. What does is the
+// command leaving the sidebar's In flight list, where each pending pin or unpin is a row
+// titled "Pinning" or "Unpinning" until its record is written or deleted. Call it after the
+// press has shown, so the row it waits out is already there.
+export async function waitForPinsSettled(page: Page): Promise<void> {
+  await expect(
+    page
+      .getByRole('list', { name: 'Upload queue' })
+      .getByText(/^(Pinning|Unpinning)$/),
+  ).toHaveCount(0, { timeout: 180_000 })
+}
+
 // Shared, bounded retract of this suite's "e2e test" channels. A test's
 // in-finally cleanup MUST NOT be able to exceed the test's own time budget —
 // that's what let the backlog grow (each run's cleanup got cut off at the

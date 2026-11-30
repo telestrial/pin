@@ -378,11 +378,6 @@ export function derive_channel_locator_seed(channel_key: Uint8Array): Uint8Array
 export function derive_did_dht_seed(app_key: Uint8Array): Uint8Array;
 
 /**
- * Pin-record encryption key.
- */
-export function derive_pinned_key(app_key: Uint8Array): Uint8Array;
-
-/**
  * Publish-state encryption key.
  */
 export function derive_published_key(app_key: Uint8Array): Uint8Array;
@@ -765,15 +760,11 @@ export function person_tally_collection(): string;
 export function person_tally_rkey(): string;
 
 /**
- * The collection holding what this identity keeps — one record per pin.
+ * A pin record as the Curator writes it (`pin_curator::pins::write_pin`), as `{collection,
+ * rkey, value}` with the value the exact text to store. For the integration tier's map, which
+ * runs no pending loop: a pin a test says is held is the record the loop would have left.
  */
-export function pinned_collection(): string;
-
-/**
- * The rkey for one pin, from the logical item it keeps. The Curator's repack reads
- * these to learn what's in this identity's scope, so the spelling is shared.
- */
-export function pinned_rkey(channel_id: string, published_at: string): string;
+export function pin_record_write(app_key_hex: string, record_json: string): string;
 
 /**
  * Split a value into indexed TXT records under a prefix.
@@ -922,8 +913,6 @@ export function sia_list_pinned_objects(): Promise<string>;
  * Whether a phrase is that existing account's. Registers nothing.
  */
 export function sia_matches_existing_app_key(mnemonic: string): Promise<boolean>;
-
-export function sia_pin_from_share_url(url: string): Promise<string>;
 
 export function sia_prune_slabs(): Promise<void>;
 
@@ -1322,7 +1311,6 @@ export interface InitOutput {
     readonly derive_channel_doc_ticket_seed: (a: number, b: number) => [number, number];
     readonly derive_channel_locator_seed: (a: number, b: number) => [number, number];
     readonly derive_did_dht_seed: (a: number, b: number) => [number, number];
-    readonly derive_pinned_key: (a: number, b: number) => [number, number];
     readonly derive_published_key: (a: number, b: number) => [number, number];
     readonly derive_rendezvous_instance_seed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly derive_rendezvous_seed: (a: number, b: number) => [number, number];
@@ -1378,8 +1366,7 @@ export interface InitOutput {
     readonly person_sighting_after: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly person_tally_collection: () => [number, number];
     readonly person_tally_rkey: () => [number, number];
-    readonly pinned_collection: () => [number, number];
-    readonly pinned_rkey: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly pin_record_write: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pkarr_chunk_txt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pkarr_public_key: (a: number, b: number) => [number, number, number, number];
     readonly pkarr_publish: (a: number, b: number, c: number, d: number) => any;
@@ -1408,7 +1395,6 @@ export interface InitOutput {
     readonly sia_is_connected: () => any;
     readonly sia_list_pinned_objects: () => any;
     readonly sia_matches_existing_app_key: (a: number, b: number) => any;
-    readonly sia_pin_from_share_url: (a: number, b: number) => any;
     readonly sia_prune_slabs: () => any;
     readonly sia_public_key: (a: number, b: number) => [number, number, number, number];
     readonly sia_reconnecting: () => any;

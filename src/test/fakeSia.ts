@@ -170,17 +170,6 @@ export class FakeSiaClient implements SiaClient {
 
   // -- pin / custody ---------------------------------------------------------
 
-  /** Mirror a share URL's bytes into this account's scope. Works on any account's
-   *  URL — that identity-agnosticism is the property custody rests on. */
-  async pinFromShareURL(url: string): Promise<{ objectID: string }> {
-    const objectID = objectIDFromShareURL(url)
-    if (!this.world.objects.has(objectID)) {
-      throw new Error(`Object not found: ${objectID}`)
-    }
-    this.world.scopeOf(this.accountID).add(objectID)
-    return { objectID }
-  }
-
   async resolveObjectID(url: string): Promise<string> {
     const objectID = objectIDFromShareURL(url)
     if (!this.world.objects.has(objectID)) {

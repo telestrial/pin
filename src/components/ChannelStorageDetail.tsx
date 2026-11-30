@@ -140,6 +140,7 @@ export function ChannelStorageDetail({
                       item: tile.item,
                       channel: tileChannel,
                       objectID: tile.objectID ?? '',
+                      attachmentObjectIDs: [],
                       pinnedAt: '',
                     })
                   }
@@ -166,6 +167,7 @@ export function ChannelStorageDetail({
                     item: e.item,
                     channel: tileChannel,
                     objectID: '',
+                    attachmentObjectIDs: [],
                     pinnedAt: '',
                   })
                 }

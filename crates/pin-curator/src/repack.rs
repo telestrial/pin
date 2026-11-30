@@ -25,7 +25,7 @@ use iroh_blobs::api::Store;
 use iroh_docs::{api::Doc, AuthorId};
 use pin_manifest::ChannelManifest;
 
-use crate::{list_rkeys, read_record, read_settings, write_record};
+use crate::{read_record, read_settings, write_record};
 
 /// 10 data shards x 4 MiB. The same figure the publish path uses for shard math.
 const SLAB_DATA_BYTES: f64 = 10.0 * 4.0 * 1024.0 * 1024.0;
@@ -358,26 +358,6 @@ pub async fn repack_once(
     }))
 }
 
-/// A pin record, as the frontend writes it.
-///
-/// Only the fields a rewrite touches are named; the rest ride through as `extra` so a
-/// pin comes back out exactly as it went in. Dropping a field the frontend cares about
-/// would quietly strip it from every pin the Curator ever repacked.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PinnedRecord {
-    item: pin_manifest::ItemRef,
-    #[serde(rename = "objectID")]
-    object_id: String,
-    #[serde(
-        default,
-        rename = "attachmentObjectIDs",
-        skip_serializing_if = "Option::is_none"
-    )]
-    attachment_object_ids: Option<Vec<String>>,
-    #[serde(flatten)]
-    extra: serde_json::Map<String, serde_json::Value>,
-}
-
 /// An owned channel's manifest, out of the doc record the commit path writes.
 async fn read_own_manifest(
     ctx: &RepackContext,
@@ -402,33 +382,21 @@ async fn read_own_manifest(
     serde_json::from_slice(&json).ok()
 }
 
-async fn read_pin(ctx: &RepackContext, rkey: &str) -> Option<PinnedRecord> {
-    let raw = read_record(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        pin_derive::PINNED_COLLECTION,
-        rkey,
-    )
-    .await
-    .ok()
-    .flatten()?;
-    let blob = String::from_utf8(raw).ok()?;
-    let json = pin_crypto::decrypt(&pin_derive::pinned_key(&ctx.app_key), &blob).ok()?;
-    serde_json::from_slice(&json).ok()
+async fn read_pin(ctx: &RepackContext, rkey: &str) -> Option<crate::pins::PinnedRecord> {
+    crate::pins::read_pin(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key, rkey).await
 }
 
 /// Every pin this identity holds, with the rkey each came from — the rewrite needs the
 /// key to write the record back. A pin that won't open is skipped: it can't be
 /// repacked, but it mustn't cost the rest of the pass.
-async fn read_pins(ctx: &RepackContext) -> Result<Vec<(String, PinnedRecord)>, String> {
-    let mut out = Vec::new();
-    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::PINNED_COLLECTION).await? {
-        if let Some(pin) = read_pin(ctx, &rkey).await {
-            out.push((rkey, pin));
-        }
-    }
-    Ok(out)
+async fn read_pins(
+    ctx: &RepackContext,
+) -> Result<Vec<(String, crate::pins::PinnedRecord)>, String> {
+    Ok(
+        crate::pins::read_pins(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+            .await?
+            .pins,
+    )
 }
 
 /// Everything of this identity's that occupies a Sia object, and what points at it.
@@ -562,7 +530,6 @@ async fn rewrite_channels(
 
 /// Point every pin record at the bytes its item now lives in.
 async fn rewrite_pins(ctx: &RepackContext, moves: &[Move]) -> Result<usize, String> {
-    let key = pin_derive::pinned_key(&ctx.app_key);
     let mut count = 0;
     for m in moves {
         let Source::Pinned { rkey } = &m.source else {
@@ -575,8 +542,7 @@ async fn rewrite_pins(ctx: &RepackContext, moves: &[Move]) -> Result<usize, Stri
         pin.item.id = m.new_object_id.clone();
         pin.item.item_url = m.new_item_url.clone();
         pin.item.content_hash = Some(m.new_content_hash.clone());
-        let json = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
-        let sealed = pin_crypto::encrypt(&key, json.as_bytes())?;
+        let sealed = crate::pins::sealed(&ctx.app_key, &pin)?;
         write_record(
             &ctx.doc,
             ctx.author_id,

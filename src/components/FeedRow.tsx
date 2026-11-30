@@ -6,6 +6,7 @@ import type { ItemRef } from '../core/types'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { useModeration } from '../lib/hooks/useModeration'
 import { useShownAttachments } from '../lib/hooks/usePending'
+import { postTarget } from '../lib/pins'
 import { AttachmentGrid } from './AttachmentMedia'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
 import { EngagementRow } from './engagement/EngagementRow'
@@ -232,6 +233,7 @@ export function FeedRow({
               channelID: channel.channelID,
               name: channel.name,
             },
+            target: postTarget(channel.channelID, item.publishedAt),
           }}
         />
       </PostRow>

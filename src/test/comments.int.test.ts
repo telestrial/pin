@@ -23,7 +23,6 @@ vi.mock('../lib/api', async () =>
 )
 
 import { command } from '../lib/api'
-import { tallySubject } from '../lib/channelTallies'
 import {
   bodyBytes,
   holdsComment,
@@ -35,7 +34,6 @@ import {
 } from '../lib/comments'
 import { listRecords, openDocs } from '../lib/docs'
 import { endorsementRkey } from '../lib/engagement'
-import { endorsedItemFor } from '../stores/pin'
 import { fakeDocStore as docStore } from './fakeModules'
 import { FAKE_APP_KEY_HEX, resetAllStores } from './setupFakeApp'
 
@@ -175,7 +173,6 @@ describe('integration: keeping a comment', () => {
   })
 
   const POST = { channelID: 'chan-one', publishedAt: ITEM.publishedAt }
-  const NOW = '2026-08-24T12:00:00.000Z'
   const SAID = {
     kind: 'comment',
     actor: 'did:dht:bob',
@@ -199,39 +196,14 @@ describe('integration: keeping a comment', () => {
     // The bytes are already on Sia, so the id keys off the share URL — the object id in the
     // record names an object in the COMMENTER's scope and is no use here.
     expect(input.item.id).toBe(FILE.url)
-    // And it says what it is a copy of: the post, the comment, and which file.
-    expect(input.origin).toEqual({
+    // And it names what it is a copy of: the post, the comment, and which file — the file
+    // half is what stops keeping it reading as keeping the comment
+    // (`pin_curator::pins::PinnedRecord::endorses`).
+    expect(input.target).toEqual({
       channelID: POST.channelID,
       publishedAt: POST.publishedAt,
-      commentActor: SAID.actor,
-      commentCreatedAt: SAID.createdAt,
-      commentFileHash: FILE.contentHash,
-    })
-  })
-
-  it('does not let keeping a file claim custody of the comment', async () => {
-    // The collision this exists to avoid: both pins name the same comment, so without the
-    // file hash the endorsement published for one would be the other's. Keeping somebody's
-    // picture alive is not standing behind their words.
-    const file = pinInputForCommentFile(FILE, SAID, POST)
-    expect(
-      endorsedItemFor({ ...file, objectID: 'obj', pinnedAt: NOW }),
-    ).toBeNull()
-
-    // Where keeping the COMMENT still endorses the comment, as it did before.
-    const words = pinInputForComment(
-      { ...SAID, bodyURL: 'sia://body#encryption_key=k' },
-      POST,
-    )
-    expect(words).not.toBeNull()
-    const endorsed = endorsedItemFor({
-      ...(words as NonNullable<typeof words>),
-      objectID: 'obj',
-      pinnedAt: NOW,
-    })
-    expect(endorsed?.comment).toEqual({
-      actor: SAID.actor,
-      createdAt: SAID.createdAt,
+      comment: { actor: SAID.actor, createdAt: SAID.createdAt },
+      file: FILE.contentHash,
     })
   })
 
@@ -249,38 +221,13 @@ describe('integration: keeping a comment', () => {
     )
     expect(input?.channel.channelID).toBe('library')
     expect(input?.item.itemURL).toBe('sia://body#encryption_key=k')
-    // The comment's own time, so a kept comment sorts where it was said.
-    expect(input?.item.publishedAt).toBe(SAID.createdAt)
-    // What makes it more than loose bytes: the post locates the channel doc its counts
-    // live in, and the actor and time say which comment they are about.
-    expect(input?.origin).toEqual({
+    // What makes it more than loose bytes: the post locates the channel its counts live
+    // in, and the actor and time say which comment they are about.
+    expect(input?.target).toEqual({
       channelID: POST.channelID,
       publishedAt: POST.publishedAt,
-      commentActor: SAID.actor,
-      commentCreatedAt: SAID.createdAt,
+      comment: { actor: SAID.actor, createdAt: SAID.createdAt },
     })
-  })
-
-  it('reports a kept comment’s subject as the comment’s own', async () => {
-    // Not the post's. A pin on a comment counts toward the comment, and the two subjects
-    // come from different derivations entirely.
-    const input = pinInputForComment(
-      { ...SAID, bodyURL: 'sia://body#encryption_key=k' },
-      POST,
-    )
-    const endorsed = endorsedItemFor({
-      ...(input as NonNullable<typeof input>),
-      objectID: 'obj1',
-      attachmentObjectIDs: [],
-      pinnedAt: SAID.createdAt,
-    })
-    expect(endorsed?.comment).toEqual({
-      actor: SAID.actor,
-      createdAt: SAID.createdAt,
-    })
-    expect(await tallySubject(endorsed as NonNullable<typeof endorsed>)).toBe(
-      await commentSubjectOf(SAID.actor, SAID.createdAt),
-    )
   })
 
   it('addresses an endorsement of a comment away from the post’s', async () => {
@@ -296,10 +243,3 @@ describe('integration: keeping a comment', () => {
     expect(onComment.startsWith('pin:')).toBe(true)
   })
 })
-
-async function commentSubjectOf(actor: string, createdAt: string) {
-  const { comment_subject } = await import(
-    '../../crates/pin-core/pkg/pin_core.js'
-  )
-  return comment_subject(actor, createdAt)
-}

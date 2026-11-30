@@ -192,16 +192,6 @@ pub async fn sia_download_object_by_id(
 }
 
 #[tauri::command]
-pub async fn sia_pin_from_share_url(
-    state: tauri::State<'_, SiaState>,
-    url: String,
-) -> Result<String, String> {
-    state
-        .run(move |s| async move { s.pin_from_share_url(&url).await })
-        .await
-}
-
-#[tauri::command]
 pub async fn sia_resolve_object_id(
     state: tauri::State<'_, SiaState>,
     url: String,

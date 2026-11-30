@@ -7,6 +7,7 @@ import type { ThreadEntry } from '../lib/channelConversations'
 import { useChannelVisit } from '../lib/hooks/useChannelVisit'
 import { useDeletingPosts } from '../lib/hooks/usePending'
 import { opened } from '../lib/openedView'
+import { postTarget } from '../lib/pins'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
 import { manifestsOnScreen, useFeedStore } from '../stores/feed'
@@ -631,6 +632,7 @@ Type DELETE to confirm.`,
           channelID: channel.channelID,
           name: channel.name,
         },
+        target: postTarget(channel.channelID, item.publishedAt),
       },
       onEdit,
       // So the page's gestures match the row's — a post that can be circulated from the

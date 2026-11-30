@@ -114,6 +114,7 @@ function stopAll() {
 const INPUT = {
   item: theirPost().item,
   channel: { authorHandle: '', channelID: SRC_CHANNEL, name: 'Their channel' },
+  target: { channelID: SRC_CHANNEL, publishedAt: POST_AT },
 }
 
 /** The source channel as the reader knows it — public, so the gesture is offered. */
@@ -343,6 +344,10 @@ describe('integration: the repost gesture', () => {
             channelID: mine.channelID,
             name: 'My channel',
           },
+          target: {
+            channelID: mine.channelID,
+            publishedAt: own.item.publishedAt,
+          },
         }}
         entry={own}
       />,
@@ -489,6 +494,10 @@ describe('integration: circulating your own post', () => {
             authorHandle: '',
             channelID: first.channelID,
             name: 'First channel',
+          },
+          target: {
+            channelID: first.channelID,
+            publishedAt: mine.item.publishedAt,
           },
         }}
         entry={mine}

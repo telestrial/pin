@@ -21,8 +21,9 @@ import {
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
 
-import type { AttachmentRef, Facet } from '../core/types'
+import type { AttachmentRef, Facet, ItemRef } from '../core/types'
 import { ensureWasm } from '../core/wasm'
+import type { PinnedItemRef } from '../stores/pin'
 import type { CommentAttachment, CommentFacet } from './comments'
 import { inTauri } from './openExternal'
 import type { PortalTarget } from './repost'
@@ -141,10 +142,32 @@ export type Command =
     }
   /** Stop circulating it in one of this identity's channels. As `repost`. */
   | { verb: 'unrepost'; channelID: string; target: PortalTarget }
+  /** Keep something: a post, one of its files, a comment under it, or one of the comment's
+   *  files. Accepted at once; the Curator reads it, mirrors its bytes into this identity's
+   *  scope and records the pin. Pinning a post already kept brings the copy up to date.
+   *  Cancellable until the pin is recorded. */
+  | { verb: 'pin'; target: PinTarget }
+  /** Stop keeping something, named as `pin` names it (or `library` and its `publishedAt`
+   *  for a file saved straight to the library). Accepted at once; a pin of it still pending
+   *  is cancelled. Pressing pin again undoes it. */
+  | { verb: 'unpin'; target: PinTarget }
+  /** INTERIM, until saving to the library is its own command: record a file this identity
+   *  has just uploaded as kept in its library. */
+  | { verb: 'record-library-item'; item: ItemRef }
   /** Stop a publish or an edit that has not finished; the Curator gives back what it
    *  uploaded. One that reached its channel first stays. A delete cannot be cancelled, and
    *  neither can a repost, which the opposite press undoes. */
   | { verb: 'cancel'; commandID: string }
+
+/** What a pin or unpin is of. Mirrors `pin_curator::pins::PinTarget`: a post by its
+ *  channel and `publishedAt`; one of its files adds the file's content hash; a comment under
+ *  it adds the comment's address; one of the comment's files adds both. */
+export type PinTarget = {
+  channelID: string
+  publishedAt: string
+  comment?: { actor: string; createdAt: string }
+  file?: string
+}
 
 /** What a comment is said on: a post, or a comment under it. Mirrors
  *  `pin_curator::pending::CommentOn`. */
@@ -171,7 +194,7 @@ export type PostFile =
   | ({ from: 'held' } & AttachmentRef)
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
-export type Read = { read: 'settings' } | { read: 'pending' }
+export type Read = { read: 'settings' } | { read: 'pending' } | { read: 'pins' }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
 export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
@@ -292,6 +315,8 @@ export type PendingCommand = (
     }
   | { verb: 'block'; did: string; removeFrom: string[]; leave: string[] }
   | { verb: 'unblock'; did: string }
+  | { verb: 'pin'; target: PinTarget; pinnedAt: string }
+  | { verb: 'unpin'; target: PinTarget }
   | {
       verb: 'edit-channel'
       channelID: string
@@ -314,7 +339,16 @@ export type PendingCommand = (
 }
 
 /** What each read answers with. */
-type ReadAnswers = { settings: Settings; pending: PendingCommand[] }
+type ReadAnswers = {
+  settings: Settings
+  pending: PendingCommand[]
+  pins: HeldPin[]
+}
+
+/** One thing this identity keeps, as the `pins` read answers it: the pin record, with the
+ *  target a `pin` or `unpin` names it by. Mirrors `pin_curator::pins::PinnedRecord` and
+ *  `pins::view`. */
+export type HeldPin = PinnedItemRef & { target: PinTarget }
 
 async function transport(
   command: 'curator_call' | 'curator_read' | 'curator_read_collections',

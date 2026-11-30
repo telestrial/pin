@@ -29,7 +29,6 @@ import {
   sia_download_object_by_id,
   sia_get_object_slabs,
   sia_list_pinned_objects,
-  sia_pin_from_share_url,
   sia_prune_slabs,
   sia_public_key,
   sia_resolve_object_id,
@@ -93,9 +92,7 @@ export interface SiaClient {
   // being gone.
   downloadObjectByID(objectID: string): Promise<Uint8Array>
 
-  // --- pin / custody ------------------------------------------------------
-  // Mirror a share URL's bytes into this scope.
-  pinFromShareURL(url: string): Promise<{ objectID: string }>
+  // --- custody ------------------------------------------------------------
   // Resolve a share URL to its object id, without taking custody.
   resolveObjectID(url: string): Promise<string>
   deleteObject(id: string): Promise<void>
@@ -152,10 +149,6 @@ export function makeWasmSiaClient(publicKey: string): SiaClient {
       return sia_download_object_by_id(objectID)
     },
 
-    pinFromShareURL: async (url) => {
-      await ensureWasm()
-      return { objectID: await sia_pin_from_share_url(url) }
-    },
     resolveObjectID: async (url) => {
       await ensureWasm()
       return sia_resolve_object_id(url)

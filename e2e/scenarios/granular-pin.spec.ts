@@ -9,10 +9,10 @@
 //   1. Pinning ONE file mirrors just that attachment into bob's Library as a
 //      standalone item (channel.channelID === 'library') — independent of any
 //      whole-post pin.
-//   2. Non-aliasing: pinning the WHOLE post does NOT mark the file pinned. A
-//      whole-post pin stores attachment URLs inside item.attachments, never as
-//      a pin's itemURL, so isPinned(attachment.url) stays false — the file pin
-//      button still reads "Pin this file…", not "Remove…".
+//   2. Non-aliasing: pinning the WHOLE post does NOT mark the file pinned. The
+//      two are different targets — the post, and the post plus the file's
+//      content hash — so the file pin button still reads "Pin this file…", not
+//      "Remove…".
 //   3. Unpinning the file is independent of the post pin (and vice versa).
 //
 // The author-side single-file retract (removeAttachmentFromItem, reference-safe
@@ -31,25 +31,8 @@ import {
   signInAccount,
   openPinLinkButton,
   waitForChannelPublished,
+  waitForPinsSettled,
 } from '../authHelper'
-
-const PINS_KEY = 'sia-pins-f6b7539e181e45ee'
-
-// Read pin custody out of the persisted Zustand store. Library (standalone
-// file) pins carry channel.channelID === 'library'; everything else is a
-// channel-bound (whole-post) pin.
-async function readPins(page: Page): Promise<{ total: number; library: number }> {
-  return page.evaluate((key) => {
-    const raw = localStorage.getItem(key)
-    const pinned: Array<{ channel?: { channelID?: string } }> = raw
-      ? (JSON.parse(raw).state?.pinned ?? [])
-      : []
-    return {
-      total: pinned.length,
-      library: pinned.filter((p) => p?.channel?.channelID === 'library').length,
-    }
-  }, PINS_KEY)
-}
 
 test('pin the file vs pin the post: independent cross-account custody', async ({
   browser,
@@ -193,20 +176,19 @@ test('pin the file vs pin the post: independent cross-account custody', async ({
       timeout: 90_000,
     })
 
-    // Fresh slate: nothing pinned yet.
-    expect(await readPins(bob)).toEqual({ total: 0, library: 0 })
+    // Each press shows at once; every state below is read once the Curator has
+    // finished the presses before it, so it is what bob's pins say rather than
+    // what a press asked for.
 
     // -- (2) Non-aliasing: pin the WHOLE post, file stays unpinned --
     // Post pin title is "Pin to your storage (…)"; file pin is "Pin this file
     // to your library (…)" — distinct, no collision.
     await row.getByTitle(/Pin to your storage/).first().click()
-    await expect
-      .poll(async () => (await readPins(bob!)).total, { timeout: 90_000 })
-      .toBe(1)
-    // The whole-post pin is channel-bound, not a library pin…
-    expect((await readPins(bob)).library).toBe(0)
-    // …and crucially it did NOT mark the file pinned: the file button still
-    // offers to pin (would read "Remove…" if the post pin had aliased it).
+    await expect(row.getByTitle(/Unpin from your storage/)).toBeVisible()
+    await waitForPinsSettled(bob)
+    await expect(row.getByTitle(/Unpin from your storage/)).toBeVisible()
+    // It did NOT mark the file pinned: the file button still offers to pin
+    // (would read "Remove…" if the post pin had aliased it).
     await expect(
       row.getByTitle(/Pin this file to your library/),
     ).toBeVisible()
@@ -216,30 +198,30 @@ test('pin the file vs pin the post: independent cross-account custody', async ({
 
     // -- (1) Pin just the FILE → standalone Library item --
     await row.getByTitle(/Pin this file to your library/).first().click()
-    await expect
-      .poll(async () => await readPins(bob!), { timeout: 90_000 })
-      .toEqual({ total: 2, library: 1 })
-    // Button flips to the release affordance.
     await expect(
       row.getByTitle(/Remove this file from your library/),
-    ).toBeVisible({ timeout: 30_000 })
+    ).toBeVisible()
+    await waitForPinsSettled(bob)
+    // Kept: the release affordance stands once the press has finished, and the
+    // post pin with it.
+    await expect(
+      row.getByTitle(/Remove this file from your library/),
+    ).toBeVisible()
+    await expect(row.getByTitle(/Unpin from your storage/)).toBeVisible()
 
     // -- (3) Unpin the FILE → post pin survives --
     await row.getByTitle(/Remove this file from your library/).first().click()
-    await expect
-      .poll(async () => await readPins(bob!), { timeout: 90_000 })
-      .toEqual({ total: 1, library: 0 })
+    await expect(row.getByTitle(/Pin this file to your library/)).toBeVisible()
+    await waitForPinsSettled(bob)
     // The file is pinnable again; the whole-post pin is untouched.
-    await expect(
-      row.getByTitle(/Pin this file to your library/),
-    ).toBeVisible({ timeout: 30_000 })
+    await expect(row.getByTitle(/Pin this file to your library/)).toBeVisible()
     await expect(row.getByTitle(/Unpin from your storage/)).toBeVisible()
 
     // Release bob's whole-post pin too, so he leaves no mirrored bytes behind.
     await row.getByTitle(/Unpin from your storage/).first().click()
-    await expect
-      .poll(async () => (await readPins(bob!)).total, { timeout: 90_000 })
-      .toBe(0)
+    await expect(row.getByTitle(/Pin to your storage/)).toBeVisible()
+    await waitForPinsSettled(bob)
+    await expect(row.getByTitle(/Pin to your storage/)).toBeVisible()
   } finally {
     if (alice) {
       try {

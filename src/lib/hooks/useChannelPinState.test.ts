@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChannelManifest, ItemRef } from '../../core/types'
 import { CHANNEL_MANIFEST_VERSION } from '../../core/types'
-import type { PinnedItemRef } from '../../stores/pin'
+import type { HeldPin, PendingCommand } from '../api'
 import {
   channelPinByteSize,
   computeChannelPinState,
@@ -25,13 +25,23 @@ function pin(
   channelID: string,
   it: ItemRef,
   contentHash = it.contentHash,
-): PinnedItemRef {
+): HeldPin {
   return {
     item: { ...it, contentHash },
     channel: { authorHandle: 'alice', channelID, name: 'ch' },
     objectID: `obj-${it.publishedAt}`,
+    attachmentObjectIDs: [],
     pinnedAt: '2026-01-01T00:00:00.000Z',
+    target: { channelID, publishedAt: it.publishedAt },
   }
+}
+
+function press(verb: 'pin' | 'unpin', it: ItemRef): PendingCommand {
+  const target = { channelID: CH, publishedAt: it.publishedAt }
+  const at = '2026-01-04T00:00:00.000Z'
+  return verb === 'pin'
+    ? { verb, target, pinnedAt: at, id: `${verb}-${it.publishedAt}`, at }
+    : { verb, target, id: `${verb}-${it.publishedAt}`, at }
 }
 
 const CH = 'channel-a'
@@ -80,6 +90,26 @@ describe('computeChannelPinState', () => {
     // Held everything, but every held copy is an old version.
     const pinned = [pin(CH, a, 'old'), pin(CH, b, 'old'), pin(CH, c, 'old')]
     expect(computeChannelPinState([a, b, c], CH, pinned)).toBe('edited')
+  })
+
+  it('counts a pin pending as held and current', () => {
+    const pinned = [pin(CH, b), pin(CH, c, 'old')]
+    expect(
+      computeChannelPinState([a, b, c], CH, pinned, [
+        press('pin', a),
+        press('pin', c),
+      ]),
+    ).toBe('pinned')
+  })
+
+  it('counts an unpin pending as not held', () => {
+    const pinned = [pin(CH, a), pin(CH, b)]
+    expect(
+      computeChannelPinState([a, b], CH, pinned, [
+        press('unpin', a),
+        press('unpin', b),
+      ]),
+    ).toBe('pinnable')
   })
 })
 

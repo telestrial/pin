@@ -72,6 +72,7 @@ function readerProps() {
     pinInput: {
       item: ITEM,
       channel: { authorHandle: '', channelID: CHANNEL_ID, name: 'A channel' },
+      target: { channelID: CHANNEL_ID, publishedAt: ITEM.publishedAt },
     },
     onHandleClick: () => {},
   }

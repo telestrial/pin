@@ -1232,9 +1232,9 @@ export function fakeApiModule() {
       return answer.ok
     },
     read: async (request: unknown) => {
-      // The pending read is answered over its own records, which the settings assembly
-      // never sees.
-      const held = await heldSettings(['pending'])
+      // The pending and pins reads are answered over their own records, which the settings
+      // assembly never sees.
+      const held = await heldSettings(['pending', 'pin'])
       return JSON.parse(
         api_read_over(
           fakeAppKey(),

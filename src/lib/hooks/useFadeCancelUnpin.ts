@@ -2,17 +2,17 @@ import { useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
+import { unpin } from '../pins'
 
 const DEFAULT_FADE_MS = 1500
 
 // Click-to-unpin with cancel-during-fade. The row/tile fades over
-// `fadeMs`, then the unpin commits. A second click during the fade
+// `fadeMs`, then the unpin is sent: the held pin whose item is at that URL, by its target. A second click during the fade
 // cancels the timeout and removes the URL from `removingURLs`, so the
 // caller can restore opacity. On unpin failure the URL is also pulled
 // out of the set, giving the user a chance to retry.
 export function useFadeCancelUnpin(opts?: { fadeMs?: number }) {
   const client = useAuthStore((s) => s.client)
-  const unpin = usePinStore((s) => s.unpin)
   const addToast = useToastStore((s) => s.addToast)
 
   const fadeMs = opts?.fadeMs ?? DEFAULT_FADE_MS
@@ -32,7 +32,10 @@ export function useFadeCancelUnpin(opts?: { fadeMs?: number }) {
       removeTimers.current.delete(url)
       if (!client) return
       try {
-        await unpin(client, url)
+        const held = usePinStore
+          .getState()
+          .pinned.find((p) => p.item.itemURL === url)
+        if (held) await unpin(held.target)
       } catch (err) {
         // Restore opacity on failure so the user can retry.
         setRemovingURLs((prev) => {

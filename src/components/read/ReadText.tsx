@@ -44,7 +44,7 @@ export function ReadText({
   onOpenComment?: (comment: ThreadEntry) => void
 }) {
   const channelID = pinInput.channel.channelID
-  const pinState = usePinState(item, channelID)
+  const pinState = usePinState(pinInput)
   const pinned = usePinStore((s) => s.pinned)
   const subscriptions = useAuthStore((s) => s.subscriptions)
   const entries = useFeedStore((s) => s.entries)

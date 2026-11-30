@@ -1,7 +1,10 @@
 import type { PinState } from '../../components/pin/PinIcon'
 import type { ChannelManifest, ItemRef } from '../../core/types'
 import { isValidAttachment } from '../../core/types'
-import { type PinnedItemRef, usePinStore } from '../../stores/pin'
+import { usePendingStore } from '../../stores/pending'
+import { usePinStore } from '../../stores/pin'
+import type { HeldPin, PendingCommand } from '../api'
+import { pendingPresses, postTarget, targetKey } from '../pins'
 
 // Channel-level pin state, derived from the per-item pins of the current
 // manifest — the membership-drift analog of usePinState's content-drift.
@@ -17,15 +20,26 @@ import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 export function computeChannelPinState(
   items: readonly ItemRef[],
   channelID: string,
-  pinned: readonly PinnedItemRef[],
+  pinned: readonly HeldPin[],
+  pending: readonly PendingCommand[] = [],
 ): PinState {
   if (items.length === 0) return 'pinnable'
-  const mine = pinned.filter((p) => p.channel.channelID === channelID)
-  if (mine.length === 0) return 'pinnable'
+  const presses = pendingPresses(pending)
+  const mine = pinned.filter(
+    (p) =>
+      p.channel.channelID === channelID &&
+      presses.get(targetKey(p.target)) !== false,
+  )
 
   let heldAny = 0
   let heldCurrent = 0
   for (const item of items) {
+    // A pin pending is kept and current: it pins the version the channel shows.
+    if (presses.get(targetKey(postTarget(channelID, item.publishedAt)))) {
+      heldAny++
+      heldCurrent++
+      continue
+    }
     const pin = mine.find((p) => p.item.publishedAt === item.publishedAt)
     if (!pin) continue
     heldAny++
@@ -46,8 +60,9 @@ export function useChannelPinState(
   channelID: string,
 ): PinState {
   const pinned = usePinStore((s) => s.pinned)
+  const pending = usePendingStore((s) => s.commands)
   if (!manifest) return 'pinnable'
-  return computeChannelPinState(manifest.items, channelID, pinned)
+  return computeChannelPinState(manifest.items, channelID, pinned, pending)
 }
 
 function bytesOrZero(n: unknown): number {

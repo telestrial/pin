@@ -5,6 +5,7 @@ import { call, type PendingCommand } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useFadeCancelUnpin } from '../../lib/hooks/useFadeCancelUnpin'
 import { uploadsBytes, usePendingProgress } from '../../lib/hooks/usePending'
+import { useShownPins } from '../../lib/pins'
 import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
@@ -13,6 +14,7 @@ import {
   usePendingStore,
   WAITING_ON_DEVICE,
   WAITING_ON_EARLIER_EDIT,
+  WAITING_ON_EARLIER_PIN,
 } from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
 import { useStorageActivityStore } from '../../stores/storageActivity'
@@ -54,46 +56,60 @@ function PendingRow({
                         ? 'Reposting'
                         : c.verb === 'unrepost'
                           ? 'Removing a repost'
-                          : 'Deleting a post'
+                          : c.verb === 'pin'
+                            ? 'Pinning'
+                            : c.verb === 'unpin'
+                              ? 'Unpinning'
+                              : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
       ? 'Waiting on the device that has its files'
       : c.lastError === WAITING_ON_EARLIER_EDIT
         ? 'Waiting on an earlier save of this channel'
-        : c.lastError
-          ? `Retrying — ${c.lastError}`
-          : uploads && 'uploaded' in c
-            ? c.uploaded
-              ? c.verb === 'comment'
-                ? 'Adding it…'
-                : c.verb === 'set-profile-images'
-                  ? 'Updating your profile…'
-                  : c.verb === 'edit-channel'
-                    ? 'Updating the channel…'
-                    : c.verb === 'edit-post'
-                      ? 'Updating its channel…'
-                      : 'Adding it to its channel…'
-              : progress
-                ? `Uploading ${percentOf(progress)}%`
-                : 'Uploading…'
-            : c.verb === 'repost' ||
-                c.verb === 'unrepost' ||
-                c.verb === 'remove-file'
-              ? 'Updating its channel…'
-              : c.verb === 'block'
-                ? 'Taking your side down…'
-                : c.verb === 'unblock'
-                  ? 'Putting your side back…'
-                  : 'Taking it down everywhere…'
+        : c.lastError === WAITING_ON_EARLIER_PIN
+          ? 'Waiting on an earlier pin or unpin of it'
+          : c.lastError
+            ? `Retrying — ${c.lastError}`
+            : uploads && 'uploaded' in c
+              ? c.uploaded
+                ? c.verb === 'comment'
+                  ? 'Adding it…'
+                  : c.verb === 'set-profile-images'
+                    ? 'Updating your profile…'
+                    : c.verb === 'edit-channel'
+                      ? 'Updating the channel…'
+                      : c.verb === 'edit-post'
+                        ? 'Updating its channel…'
+                        : 'Adding it to its channel…'
+                : progress
+                  ? `Uploading ${percentOf(progress)}%`
+                  : 'Uploading…'
+              : c.verb === 'repost' ||
+                  c.verb === 'unrepost' ||
+                  c.verb === 'remove-file'
+                ? 'Updating its channel…'
+                : c.verb === 'block'
+                  ? 'Taking your side down…'
+                  : c.verb === 'unblock'
+                    ? 'Putting your side back…'
+                    : c.verb === 'pin'
+                      ? 'Keeping it…'
+                      : c.verb === 'unpin'
+                        ? 'Letting it go…'
+                        : 'Taking it down everywhere…'
   const failing =
     !c.cancelled &&
     !!c.lastError &&
     c.lastError !== WAITING_ON_DEVICE &&
-    c.lastError !== WAITING_ON_EARLIER_EDIT
-  // A channel edit is published once committed, and a cancel is refused from there.
+    c.lastError !== WAITING_ON_EARLIER_EDIT &&
+    c.lastError !== WAITING_ON_EARLIER_PIN
+  // A channel edit is published once committed, and a cancel is refused from there. A pin
+  // can be cancelled until it is recorded, when the Curator refuses and an unpin is the way.
   const cancellable =
-    uploads && !c.cancelled && !('committed' in c && c.committed)
+    (uploads || c.verb === 'pin') &&
+    !c.cancelled &&
+    !('committed' in c && c.committed)
 
   async function cancel() {
     const answer = await call({ verb: 'cancel', commandID: c.id })
@@ -209,9 +225,8 @@ export function PinSidebar({
   const client = useAuthStore((s) => s.client)
   const myChannels = useAuthStore((s) => s.myChannels)
   const account = usePinStore((s) => s.account)
-  const pinned = usePinStore((s) => s.pinned)
-  const isPinning = usePinStore((s) => s.isPinning)
-  const channelPins = usePinStore((s) => s.channelPins)
+  // An unpin shows at once.
+  const pinned = useShownPins()
   const tasks = useActionStore((s) => s.actions)
   // Commands the Curator is finishing, from any device of this identity. It retries them
   // itself, so a row has nothing to offer but what is happening and, while failing, why.
@@ -447,41 +462,6 @@ export function PinSidebar({
         </div>
       </section>
 
-      {Object.keys(channelPins).length > 0 && (
-        <section className="space-y-2">
-          <h2 className="text-xs font-semibold tracking-wide uppercase text-neutral-500 px-1">
-            Pinning channels
-          </h2>
-          <ul aria-label="Channel pins in flight">
-            {Object.values(channelPins).map((job) => {
-              const pct = job.total > 0 ? (job.done / job.total) * 100 : 0
-              return (
-                <li
-                  key={job.channelID}
-                  className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-neutral-900 truncate">
-                      {job.channelName}
-                    </p>
-                    <p className="text-[10px] text-neutral-500 truncate">
-                      {job.mode === 'unpin' ? 'Unpinning' : 'Pinning'}{' '}
-                      {job.done}/{job.total}
-                    </p>
-                  </div>
-                  <div className="h-1 rounded-full bg-neutral-200 overflow-hidden">
-                    <div
-                      className="h-full bg-green-600 transition-[width] duration-200"
-                      style={{ width: `${Math.max(2, pct)}%` }}
-                    />
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        </section>
-      )}
-
       {(inFlight.length > 0 || pendingCommands.length > 0) && (
         <section className="space-y-2">
           <h2 className="text-xs font-semibold tracking-wide uppercase text-neutral-500 px-1">
@@ -599,12 +579,13 @@ export function PinSidebar({
           <ul aria-label="Library items">
             {displayList.map((entry) => {
               const url = entry.item.itemURL
-              const busy = isPinning(url)
+              const busy = false
               const draggable = isDraggableItem(entry.item)
               const dragPayload: PinnedItemRef = {
                 item: entry.item,
                 channel: entry.channel,
                 objectID: '',
+                attachmentObjectIDs: [],
                 pinnedAt: entry.pinnedAt ?? '',
               }
               const armed = armedItem?.item.itemURL === url

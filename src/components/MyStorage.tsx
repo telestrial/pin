@@ -3,11 +3,12 @@ import { useMemo, useState } from 'react'
 import type { ItemRef } from '../core/types'
 import { formatBytes } from '../lib/format'
 import { useFadeCancelUnpin } from '../lib/hooks/useFadeCancelUnpin'
+import { useShownPins } from '../lib/pins'
 import { LIBRARY_CHANNEL } from '../lib/pinUpload'
 import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
-import { type PinnedItemRef, usePinStore } from '../stores/pin'
+import type { PinnedItemRef } from '../stores/pin'
 import { useToastStore } from '../stores/toast'
 import { kindForMime } from './AttachmentMedia'
 import { ChannelStorageDetail } from './ChannelStorageDetail'
@@ -47,8 +48,8 @@ export function MyStorage({
   const subscriptions = useAuthStore((s) => s.subscriptions)
   const feedEntries = useFeedStore((s) => s.entries)
   const manifests = useFeedStore((s) => s.manifests)
-  const pinned = usePinStore((s) => s.pinned)
-  const isPinning = usePinStore((s) => s.isPinning)
+  // An unpin shows at once.
+  const pinned = useShownPins()
   const addToast = useToastStore((s) => s.addToast)
   const enqueue = useActionStore((s) => s.enqueuePublish)
 
@@ -152,6 +153,7 @@ export function MyStorage({
         item: entry.item,
         channel: entry.channel,
         objectID: entry.objectID ?? '',
+        attachmentObjectIDs: [],
         pinnedAt: entry.pinnedAt ?? '',
       }
       e.dataTransfer.effectAllowed = 'copy'
@@ -310,12 +312,13 @@ export function MyStorage({
                             channel={entry.channel}
                             source={entry.source}
                             removing={removingURLs.has(url)}
-                            busy={isPinning(url)}
+                            busy={false}
                             onOpen={() =>
                               onItemClick({
                                 item: entry.item,
                                 channel: entry.channel,
                                 objectID: entry.objectID ?? '',
+                                attachmentObjectIDs: [],
                                 pinnedAt: entry.pinnedAt ?? '',
                               })
                             }

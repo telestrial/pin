@@ -1,11 +1,21 @@
 import { useState } from 'react'
 import type { ChannelManifest } from '../../core/types'
+import type { PinTarget } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import {
   channelPinByteSize,
+  computeChannelPinState,
   useChannelPinState,
 } from '../../lib/hooks/useChannelPinState'
+import {
+  pendingPresses,
+  pin,
+  postTarget,
+  targetKey,
+  unpin,
+} from '../../lib/pins'
 import { useAuthStore } from '../../stores/auth'
+import { usePendingStore } from '../../stores/pending'
 import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { Modal } from '../ui/Modal'
@@ -21,7 +31,6 @@ import { PinIcon } from './PinIcon'
 // sidebar storage bar moves by, since both speak in content bytes.
 export function ChannelPinButton({
   manifest,
-  authorHandle,
   channelID,
   channelName,
 }: {
@@ -31,12 +40,13 @@ export function ChannelPinButton({
   channelName: string
 }) {
   const client = useAuthStore((s) => s.client)
-  const pinChannel = usePinStore((s) => s.pinChannel)
-  const unpinChannel = usePinStore((s) => s.unpinChannel)
-  // The in-flight batch job (if any) — drives the in-place progress pin.
-  // It lives in the store, so it survives this button unmounting (navigate
-  // away mid-pin and the sidebar keeps the progress).
-  const job = usePinStore((s) => s.channelPins[channelID])
+  // Presses being sent, one per post: each is accepted by the Curator and finished in the
+  // background, so this lasts only as long as the asking.
+  const [job, setJob] = useState<{
+    done: number
+    total: number
+    mode: 'pin' | 'unpin'
+  } | null>(null)
   const busy = !!job
   const addToast = useToastStore((s) => s.addToast)
   const state = useChannelPinState(manifest, channelID)
@@ -45,7 +55,28 @@ export function ChannelPinButton({
   if (!client || !manifest) return null
 
   const size = channelPinByteSize(manifest)
-  const channel = { authorHandle, channelID, name: channelName }
+
+  /** Send one press per target, counting as they are accepted. */
+  async function pressAll(
+    mode: 'pin' | 'unpin',
+    targets: PinTarget[],
+  ): Promise<{ total: number; failed: number }> {
+    setJob({ done: 0, total: targets.length, mode })
+    let failed = 0
+    try {
+      for (const target of targets) {
+        try {
+          await (mode === 'pin' ? pin(target) : unpin(target))
+        } catch {
+          failed++
+        }
+        setJob((j) => (j ? { ...j, done: j.done + 1 } : j))
+      }
+    } finally {
+      setJob(null)
+    }
+    return { total: targets.length, failed }
+  }
 
   async function handleClick() {
     if (!client || !manifest || busy) return
@@ -53,26 +84,47 @@ export function ChannelPinButton({
       setConfirming(true)
       return
     }
-    const { total, failed } = await pinChannel(client, manifest.items, channel)
+    // Every post not already kept as it reads: a pin of a post brings an older copy up to
+    // date, so catching up and pinning are the same press.
+    const { pinned } = usePinStore.getState()
+    const { commands } = usePendingStore.getState()
+    const targets = manifest.items
+      .filter(
+        (item) =>
+          computeChannelPinState([item], channelID, pinned, commands) !==
+          'pinned',
+      )
+      .map((item) => postTarget(channelID, item.publishedAt))
+    const { total, failed } = await pressAll('pin', targets)
     if (failed === 0) {
       addToast(
         state === 'edited'
-          ? 'Channel caught up to current'
-          : 'Channel pinned to your storage',
+          ? 'Catching the channel up'
+          : 'Pinning the channel to your storage',
       )
     } else {
-      addToast(`Pinned ${total - failed} of ${total} — ${failed} failed`)
+      addToast(`Pinning ${total - failed} of ${total} — ${failed} failed`)
     }
   }
 
   async function confirmUnpin() {
     setConfirming(false)
     if (!client) return
-    const { total, failed } = await unpinChannel(client, channelID)
+    const { commands } = usePendingStore.getState()
+    const presses = pendingPresses(commands)
+    const targets = usePinStore
+      .getState()
+      .pinned.filter(
+        (p) =>
+          p.channel.channelID === channelID &&
+          presses.get(targetKey(p.target)) !== false,
+      )
+      .map((p) => p.target)
+    const { total, failed } = await pressAll('unpin', targets)
     addToast(
       failed === 0
-        ? 'Channel unpinned'
-        : `Unpinned ${total - failed} of ${total} — ${failed} failed`,
+        ? 'Unpinning the channel'
+        : `Unpinning ${total - failed} of ${total} — ${failed} failed`,
     )
   }
 

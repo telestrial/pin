@@ -68,9 +68,6 @@ export async function makeTauriSiaClient(
       return new Uint8Array(buf)
     },
 
-    pinFromShareURL: async (url) => ({
-      objectID: await invoke<string>('sia_pin_from_share_url', { url }),
-    }),
     resolveObjectID: (url) => invoke<string>('sia_resolve_object_id', { url }),
     deleteObject: (id) => invoke<void>('sia_delete_object', { id }),
     pruneSlabs: () => invoke<void>('sia_prune_slabs'),

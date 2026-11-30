@@ -16,7 +16,7 @@ import { useDocRestore } from './lib/hooks/useDocRestore'
 import { useModerationSync } from './lib/hooks/useModeration'
 import { useOwnManifests } from './lib/hooks/useOwnManifests'
 import { usePending } from './lib/hooks/usePending'
-import { usePinDocsMirror } from './lib/hooks/usePinDocsMirror'
+import { usePins } from './lib/hooks/usePins'
 import { usePortalResolution } from './lib/hooks/usePortalResolution'
 import { useReading } from './lib/hooks/useReading'
 import { useRendezvousSync } from './lib/hooks/useRendezvousSync'
@@ -80,7 +80,7 @@ export default function App() {
   useSettings()
   usePending()
   useOwnManifests()
-  usePinDocsMirror()
+  usePins()
   useSnapshotPointer()
   useReading()
   useChannelReader()

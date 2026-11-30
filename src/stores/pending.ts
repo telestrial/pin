@@ -21,6 +21,11 @@ export const WAITING_ON_DEVICE = 'waiting on the device that holds its files'
 export const WAITING_ON_EARLIER_EDIT =
   'waiting on an earlier edit of this channel'
 
+/** What a pin or unpin says while an earlier one of the same thing is pending. Mirrors
+ *  `pin_curator::pending::WAITING_ON_EARLIER_PIN`. */
+export const WAITING_ON_EARLIER_PIN =
+  'waiting on an earlier pin or unpin of the same thing'
+
 export const usePendingStore = create<PendingState>((set) => ({
   commands: [],
   apply: (commands) => set({ commands }),

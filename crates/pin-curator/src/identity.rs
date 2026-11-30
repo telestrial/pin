@@ -152,6 +152,10 @@ pub struct IdentityOutcome {
     /// loop off its slow cadence: the cache lands on the pull loop's next pass, and nothing
     /// about that write wakes this loop.
     pub follows_unsettled: usize,
+    /// Pin endorsements signed this pass, and withdrawn — see
+    /// `pins::reconcile_endorsements`.
+    pub pins_written: usize,
+    pub pins_withdrawn: usize,
 }
 
 /// One advertised public channel: enough for a resolver to read it — the channelID
@@ -1122,6 +1126,20 @@ pub async fn publish_identity_once(
     // the pass publishes, and neither delivery nor the fold wakes on this loop's writes to
     // `endorse`. The fold counts a follow of this identity's own channel.
     if outcome.follows_written + outcome.follows_withdrawn > 0 {
+        ctx.asks.deliver();
+        ctx.asks.engage();
+    }
+    // Likewise the pins: what this identity keeps, and its own posts, said as endorsements
+    // in the blob this pass publishes.
+    (outcome.pins_written, outcome.pins_withdrawn) = crate::pins::reconcile_endorsements(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &now_iso,
+    )
+    .await;
+    if outcome.pins_written + outcome.pins_withdrawn > 0 {
         ctx.asks.deliver();
         ctx.asks.engage();
     }
@@ -2822,6 +2840,8 @@ mod tests {
             follows_written: 0,
             follows_withdrawn: 0,
             follows_unsettled: 0,
+            pins_written: 0,
+            pins_withdrawn: 0,
         })
     }
 

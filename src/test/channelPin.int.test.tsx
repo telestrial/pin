@@ -1,9 +1,9 @@
-// Cross-account channel-level pin: bob snapshots alice's whole channel
-// (body + attachments fan-out), catches up when a new post arrives, and
-// unpins the lot via the confirm modal. Drives the production ChannelView
-// + ChannelPinButton against the Phase 3 fakes; assertions check both the
-// visible state (icon title / aria-pressed) and the world (bob's scope,
-// pinStore). The real-network proof of the same flow lives in the e2e tier.
+// Pinning a whole channel of somebody else's, as the screen sees it.
+//
+// Until a channel's pin is a command of its own, the channel's pin button sends one `pin`
+// per post not already kept as it reads, and one `unpin` per post kept. What this tier owns
+// is which commands a press sends and the channel's pin showing them at once; the Curator's
+// side of each is tested in `pin_curator::pending`.
 
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -18,46 +18,34 @@ vi.mock('../lib/channelLocatorNative', async () =>
 vi.mock('../lib/visit', async () =>
   (await import('./fakeModules')).fakeVisitModule(),
 )
+vi.mock('../lib/docs', async () =>
+  (await import('./fakeModules')).fakeDocsModule(),
+)
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { ChannelView } from '../components/channel/ChannelView'
-import type { SiaClient } from '../core/siaClient'
-import type { SubscriptionRef } from '../core/types'
-import { runDeleteObjects } from '../lib/actions/deleteObjects'
-import { type DeleteObjectsAction, useActionStore } from '../stores/actionQueue'
+import type { ItemRef, SubscriptionRef } from '../core/types'
 import { useFeedStore } from '../stores/feed'
-import { usePinStore } from '../stores/pin'
+import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
   createFakeApp,
   type FakeAccount,
+  holdPin,
   mountAs,
+  pendingWork,
+  pinsFromCurator,
   publishTextPost,
   resetAllStores,
 } from './setupFakeApp'
 
-// Pin identity is (channelID, publishedAt). Two posts published within the
-// same millisecond collide on that key — the documented "vanishingly
-// unlikely" production edge, but trivial to hit when the in-memory fake
-// publishes back-to-back. Nudge each post to a distinct millisecond so the
-// fan-out sees two logical items, the way real seconds-apart publishes do.
+// Pin identity is (channelID, publishedAt). Two posts published within the same millisecond
+// collide on that key — the documented "vanishingly unlikely" production edge, but trivial
+// to hit when the in-memory fake publishes back-to-back.
 async function tickMs(): Promise<void> {
   await new Promise((r) => setTimeout(r, 3))
-}
-
-// Unpin journals the byte reclaim as delete-objects actions; this test doesn't
-// mount the runner, so drain the pending cleanups through the handler to make
-// bob's scope actually shrink.
-async function drainCleanups(client: SiaClient): Promise<void> {
-  const pending = useActionStore
-    .getState()
-    .actions.filter((a) => a.kind === 'delete-objects' && a.state === 'pending')
-  for (const a of pending) {
-    await runDeleteObjects(a as DeleteObjectsAction, {
-      client,
-      markDone: () => {},
-    })
-    useActionStore.getState().remove(a.id)
-  }
 }
 
 async function setup(): Promise<{
@@ -65,6 +53,7 @@ async function setup(): Promise<{
   bob: FakeAccount
   channel: { channelID: string; channelKey: string }
   sub: SubscriptionRef
+  posts: ItemRef[]
 }> {
   const app = createFakeApp()
   const alice = app.createAccount({
@@ -77,9 +66,9 @@ async function setup(): Promise<{
     channelID: created.channelID,
     channelKey: created.channelKey,
   }
-  await publishTextPost(alice, channel, 'post one')
+  const one = await publishTextPost(alice, channel, 'post one')
   await tickMs()
-  await publishTextPost(alice, channel, 'post two')
+  const two = await publishTextPost(alice, channel, 'post two')
   const sub: SubscriptionRef = {
     authorHandle: alice.handle,
     authorDID: alice.did,
@@ -89,14 +78,11 @@ async function setup(): Promise<{
     addedAt: new Date().toISOString(),
   }
   mountAs(bob, { subscriptions: [sub] })
-  return { alice, bob, channel, sub }
-}
-
-function renderChannel(authorHandle: string, channelID: string) {
+  await pinsFromCurator(bob)
   render(
     <ChannelView
-      authorHandle={authorHandle}
-      channelID={channelID}
+      authorHandle={alice.handle}
+      channelID={channel.channelID}
       onItemClick={() => {}}
       onChannelClick={() => {}}
       onHandleClick={() => {}}
@@ -105,36 +91,32 @@ function renderChannel(authorHandle: string, channelID: string) {
       rightSidebar={null}
     />,
   )
+  await screen.findByText('post one')
+  return { alice, bob, channel, sub, posts: [one, two] }
+}
+
+/** The posts each pending command of `verb` names, in sorted order. */
+function named(verb: 'pin' | 'unpin'): string[] {
+  return pendingWork()
+    .filter((w) => w.verb === verb)
+    .map((w) => (w.target as { publishedAt: string }).publishedAt)
+    .sort()
 }
 
 describe('integration: channel pin', () => {
   beforeEach(() => {
     resetAllStores()
+    docStore.clear()
   })
 
-  it("pins the whole channel — every item lands in bob's scope + pinStore", async () => {
-    const { alice, bob, channel } = await setup()
-    renderChannel(alice.handle, channel.channelID)
-
-    await waitFor(() =>
-      expect(screen.getByText('post one')).toBeInTheDocument(),
-    )
-    expect(await bob.client.accountSnapshot()).toMatchObject({ pinnedData: 0 })
-
+  it('pins every post, and shows the channel kept at once', async () => {
+    const { posts } = await setup()
     const pinBtn = await screen.findByTitle(/Pin this channel to your storage/)
     expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
+
     await userEvent.click(pinBtn)
 
-    // Both items mirror into bob's pinStore + Sia scope.
-    await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(2))
-    const pinnedBodies = usePinStore
-      .getState()
-      .pinned.map((p) => p.item.summary)
-      .sort()
-    expect(pinnedBodies).toEqual(['post one', 'post two'])
-    expect((await bob.client.accountSnapshot()).pinnedData).toBeGreaterThan(0)
-
-    // Icon flips to the pinned state.
+    expect(named('pin')).toEqual(posts.map((p) => p.publishedAt).sort())
     await waitFor(() =>
       expect(screen.getByTitle(/Unpin this channel/)).toHaveAttribute(
         'aria-pressed',
@@ -143,59 +125,54 @@ describe('integration: channel pin', () => {
     )
   })
 
-  it('catches up after a new post arrives (edited → pin the new one)', async () => {
-    const { alice, bob, channel, sub } = await setup()
-    renderChannel(alice.handle, channel.channelID)
+  it('catches up by pinning only the post not kept as it reads', async () => {
+    const { alice, bob, channel, sub, posts } = await setup()
+    for (const item of posts)
+      await holdPin(bob, {
+        item,
+        channel: {
+          authorHandle: alice.didDht,
+          channelID: channel.channelID,
+          name: "Alice's voice",
+        },
+        objectID: item.id,
+        attachmentObjectIDs: [],
+        pinnedAt: new Date().toISOString(),
+      })
+    await screen.findByTitle(/Unpin this channel/)
 
-    await screen.findByText('post one')
-    await userEvent.click(
-      await screen.findByTitle(/Pin this channel to your storage/),
-    )
-    await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(2))
-
-    // Alice publishes a third post; the JetStream-driven refresh lands it.
     await tickMs()
-    await publishTextPost(alice, channel, 'post three')
+    const three = await publishTextPost(alice, channel, 'post three')
     await act(async () => {
       await useFeedStore.getState().refreshChannel(sub)
     })
+    await userEvent.click(await screen.findByTitle(/Catch up — pin new items/))
 
-    // Bob is now behind: the icon offers a catch-up.
-    const catchUp = await screen.findByTitle(/Catch up — pin new items/)
-    await userEvent.click(catchUp)
-
-    await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(3))
-    expect(
-      usePinStore
-        .getState()
-        .pinned.map((p) => p.item.summary)
-        .sort(),
-    ).toEqual(['post one', 'post three', 'post two'])
-    void bob
+    expect(named('pin')).toEqual([three.publishedAt])
   })
 
-  it('unpins the whole channel via the confirm modal', async () => {
-    const { alice, bob, channel } = await setup()
-    renderChannel(alice.handle, channel.channelID)
+  it('unpins every post kept, through the confirm', async () => {
+    const { alice, bob, channel, posts } = await setup()
+    for (const item of posts)
+      await holdPin(bob, {
+        item,
+        channel: {
+          authorHandle: alice.didDht,
+          channelID: channel.channelID,
+          name: "Alice's voice",
+        },
+        objectID: item.id,
+        attachmentObjectIDs: [],
+        pinnedAt: new Date().toISOString(),
+      })
 
-    await screen.findByText('post one')
-    await userEvent.click(
-      await screen.findByTitle(/Pin this channel to your storage/),
-    )
-    await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(2))
-    expect((await bob.client.accountSnapshot()).pinnedData).toBeGreaterThan(0)
-
-    // Clicking the pinned icon opens the confirm modal, not an instant unpin.
     await userEvent.click(await screen.findByTitle(/Unpin this channel/))
-    const confirm = await screen.findByRole('button', { name: 'Unpin all' })
-    await userEvent.click(confirm)
+    expect(pendingWork()).toEqual([])
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Unpin all' }),
+    )
 
-    await waitFor(() => expect(usePinStore.getState().pinned).toHaveLength(0))
-    await act(async () => {
-      await drainCleanups(bob.client)
-    })
-    expect((await bob.client.accountSnapshot()).pinnedData).toBe(0)
-    // Icon returns to the pinnable state.
+    expect(named('unpin')).toEqual(posts.map((p) => p.publishedAt).sort())
     await waitFor(() =>
       expect(
         screen.getByTitle(/Pin this channel to your storage/),

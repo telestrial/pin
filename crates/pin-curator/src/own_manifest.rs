@@ -108,6 +108,31 @@ pub(crate) async fn owned_post_subjects(
     table
 }
 
+/// One owned channel's manifest, opened as its author at whatever epoch it was sealed.
+/// `Ok(None)` when no manifest is recorded — the channel has published nothing — and an
+/// ERROR when one is recorded and will not open, which a caller acting on what the manifest
+/// does not say has to refuse.
+pub(crate) async fn read_own_manifest(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    channel_id: &str,
+    k: &[u8; 32],
+) -> Result<Option<pin_manifest::ChannelManifest>, String> {
+    let Some(sealed) =
+        crate::read_record(doc, blobs, author_id, OWN_MANIFEST_COLLECTION, channel_id).await?
+    else {
+        return Ok(None);
+    };
+    let blob = String::from_utf8(sealed).map_err(|e| format!("{channel_id}: {e}"))?;
+    let (json, _) = pin_channel::open_as_author(app_key, k, &blob, pin_channel::Kind::Manifest)
+        .map_err(|e| format!("{channel_id}: {e}"))?;
+    serde_json::from_slice(&json)
+        .map(Some)
+        .map_err(|e| format!("{channel_id}: {e}"))
+}
+
 /// What publishing object `id` at `url` makes of the publish state `prev`, and the
 /// generation it frees, if any.
 ///

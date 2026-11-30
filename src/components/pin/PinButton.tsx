@@ -3,29 +3,27 @@ import { call } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { itemPinByteSize } from '../../lib/hooks/useChannelPinState'
 import { usePinState } from '../../lib/hooks/usePinState'
+import { pin, unpin } from '../../lib/pins'
 import { useAuthStore } from '../../stores/auth'
 import { usePendingStore } from '../../stores/pending'
-import { type PinInput, usePinStore } from '../../stores/pin'
+import type { PinInput } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
 export function PinButton({ input }: { input: PinInput }) {
   const client = useAuthStore((s) => s.client)
   const myChannels = useAuthStore((s) => s.myChannels)
-  const isPinned = usePinStore((s) => s.isPinned(input.item.itemURL))
-  const isPinning = usePinStore((s) => s.isPinning(input.item.itemURL))
-  const pin = usePinStore((s) => s.pin)
-  const unpin = usePinStore((s) => s.unpin)
   const addToast = useToastStore((s) => s.addToast)
-  const pinState = usePinState(input.item, input.channel.channelID)
+  const pinState = usePinState(input)
 
-  const [deleting, setDeleting] = useState(false)
+  // A press waits only for the Curator to accept it, which is the moment it shows.
+  const [pressing, setPressing] = useState(false)
 
   const ownedChannel = myChannels.find(
     (c) => c.channelID === input.channel.channelID,
   )
   const isOwned = !!ownedChannel
-  const busy = isPinning || deleting
+  const busy = pressing
 
   const handleClick = async (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -36,7 +34,7 @@ export function PinButton({ input }: { input: PinInput }) {
         'This removes the item from your channel and your storage. People who pinned it will keep their copies.\n\nType DELETE to confirm.',
       )
       if (confirmation !== 'DELETE') return
-      setDeleting(true)
+      setPressing(true)
       try {
         // The Curator accepts the delete at once and finishes it in the background — out
         // of the channel, reposts of it out of your other channels, your own endorsements
@@ -61,21 +59,30 @@ export function PinButton({ input }: { input: PinInput }) {
       } catch (err) {
         addToast(err instanceof Error ? err.message : 'Delete failed')
       } finally {
-        setDeleting(false)
+        setPressing(false)
       }
       return
     }
 
+    // The Curator keeps it, or lets it go, in the background (`pin_curator::pending`); the
+    // press shows at once.
+    setPressing(true)
     try {
-      if (isPinned) {
-        await unpin(client, input.item.itemURL)
+      if (pinState === 'pinned') {
+        await unpin(input.target)
         addToast('Unpinned')
       } else {
-        await pin(client, input)
-        addToast('Pinned to your storage')
+        await pin(input.target)
+        addToast(
+          pinState === 'edited'
+            ? 'Updating your pinned copy'
+            : 'Pinned to your storage',
+        )
       }
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Pin failed')
+    } finally {
+      setPressing(false)
     }
   }
 

@@ -173,14 +173,14 @@ export async function holdsComment(
  *  somebody whose Curator has not run yet reads fine and offers no custody, because there
  *  is no address to take custody of.
  *
- *  Stored as a LIBRARY pin, which is what a kept comment is: bytes in your scope that were
- *  never published to a channel of yours. `origin` is what makes it more than loose bytes —
- *  it names the post the comment sits under, which locates the channel doc its counts live
- *  in, and the comment itself, which is what those counts are about.
+ *  The Curator keeps it as a LIBRARY pin, which is what a kept comment is: bytes in your
+ *  scope that were never published to a channel of yours. Its target names the post the
+ *  comment sits under, which locates the channel its counts live in, and the comment
+ *  itself, which is what those counts are about. The item here is what the button shows.
  *
- *  `version` is the comment's signature. The signature covers the body, so it changes when
- *  the wording does and is stable otherwise, which is exactly what an endorsement's version
- *  records — and a comment carries no separate content hash to use instead. */
+ *  Its version is the comment's signature. The signature covers the body, so it changes
+ *  when the wording does and is stable otherwise — and a comment carries no separate
+ *  content hash to use instead. */
 export function pinInputForComment(
   comment: Pick<
     PublishedComment,
@@ -191,8 +191,6 @@ export function pinInputForComment(
   if (!comment.bodyURL || !comment.body) return null
   return {
     item: {
-      // Never read for a pin: `pinItem` works off the share URL, and the object id comes
-      // back from Sia. Empty is what every other synthesized ref here uses.
       id: '',
       itemURL: comment.bodyURL,
       type: 'text',
@@ -205,11 +203,10 @@ export function pinInputForComment(
       contentHash: comment.sig,
     },
     channel: LIBRARY_CHANNEL,
-    origin: {
+    target: {
       channelID: post.channelID,
       publishedAt: post.publishedAt,
-      commentActor: comment.actor,
-      commentCreatedAt: comment.createdAt,
+      comment: { actor: comment.actor, createdAt: comment.createdAt },
     },
   }
 }
@@ -225,9 +222,9 @@ export function pinInputForComment(
  *  Mirrors the existing object rather than uploading: the bytes are already on Sia, so this
  *  is a second custodian for them and not a second copy.
  *
- *  `origin` names the comment AND the file, and the second half is load-bearing: without it
- *  this would be indistinguishable from keeping the comment, and the endorsement published
- *  for one would claim the other. See `endorsedItemFor`. */
+ *  Its target names the comment AND the file, and the second half is load-bearing: without
+ *  it this would be indistinguishable from keeping the comment, and the endorsement published
+ *  for one would claim the other (`pin_curator::pins::PinnedRecord::endorses`). */
 export function pinInputForCommentFile(
   file: CommentAttachment,
   comment: Pick<PublishedComment, 'actor' | 'createdAt'>,
@@ -253,12 +250,11 @@ export function pinInputForCommentFile(
       filename: file.filename,
     },
     channel: LIBRARY_CHANNEL,
-    origin: {
+    target: {
       channelID: post.channelID,
       publishedAt: post.publishedAt,
-      commentActor: comment.actor,
-      commentCreatedAt: comment.createdAt,
-      commentFileHash: file.contentHash,
+      comment: { actor: comment.actor, createdAt: comment.createdAt },
+      file: file.contentHash,
     },
   }
 }

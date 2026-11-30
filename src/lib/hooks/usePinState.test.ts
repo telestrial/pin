@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ItemRef } from '../../core/types'
-import type { PinnedItemRef } from '../../stores/pin'
+import type { PinInput } from '../../stores/pin'
+import type { HeldPin, PendingCommand, PinTarget } from '../api'
 import { computePinState } from './usePinState'
 
 const PUBLISHED_AT = '2026-05-15T10:00:00.000Z'
@@ -22,96 +23,161 @@ function makeItem(overrides: Partial<ItemRef> = {}): ItemRef {
   }
 }
 
-function makePin(overrides: Partial<PinnedItemRef> = {}): PinnedItemRef {
+function target(channelID = CHANNEL, publishedAt = PUBLISHED_AT): PinTarget {
+  return { channelID, publishedAt }
+}
+
+function input(item = makeItem(), t = target()): PinInput {
   return {
-    item: makeItem({ id: 'item-pinned', contentHash: 'cid-pinned' }),
+    item,
+    channel: { authorHandle: 'alice.test', channelID: t.channelID, name: 'A' },
+    target: t,
+  }
+}
+
+function makePin(overrides: Partial<HeldPin> = {}): HeldPin {
+  const item = makeItem({ id: 'item-pinned', contentHash: 'cid-pinned' })
+  return {
+    item,
     channel: {
       authorHandle: 'alice.test',
       channelID: CHANNEL,
       name: 'Alice',
     },
     objectID: 'obj-pinned',
+    attachmentObjectIDs: [],
     pinnedAt: '2026-05-15T11:00:00.000Z',
+    target: target(),
     ...overrides,
   }
 }
 
+function press(
+  verb: 'pin' | 'unpin',
+  at: string,
+  t = target(),
+): PendingCommand {
+  return verb === 'pin'
+    ? { verb, target: t, pinnedAt: at, id: `${verb}-${at}`, at }
+    : { verb, target: t, id: `${verb}-${at}`, at }
+}
+
 describe('computePinState', () => {
   it("returns 'pinned' for an item in a channel you own (no drift on your own posts)", () => {
-    const state = computePinState(
-      makeItem(),
-      CHANNEL,
-      [{ channelID: CHANNEL }],
-      [],
-    )
+    const state = computePinState(input(), [{ channelID: CHANNEL }], [], [])
     expect(state).toBe('pinned')
   })
 
   it("returns 'pinnable' when the item is not pinned by the reader", () => {
-    const state = computePinState(makeItem(), CHANNEL, [], [])
-    expect(state).toBe('pinnable')
+    expect(computePinState(input(), [], [], [])).toBe('pinnable')
   })
 
   it("returns 'pinned' when the pin's contentHash matches the current item", () => {
-    const item = makeItem({ contentHash: 'cid-same' })
-    const pin = makePin({
-      item: makeItem({ contentHash: 'cid-same' }),
-    })
-    expect(computePinState(item, CHANNEL, [], [pin])).toBe('pinned')
+    const pin = makePin({ item: makeItem({ contentHash: 'cid-same' }) })
+    expect(
+      computePinState(
+        input(makeItem({ contentHash: 'cid-same' })),
+        [],
+        [pin],
+        [],
+      ),
+    ).toBe('pinned')
   })
 
   it("returns 'edited' when the pin's contentHash differs from the current item", () => {
-    const item = makeItem({ contentHash: 'cid-new' })
-    const pin = makePin({
-      item: makeItem({ contentHash: 'cid-old' }),
-    })
-    expect(computePinState(item, CHANNEL, [], [pin])).toBe('edited')
+    const pin = makePin({ item: makeItem({ contentHash: 'cid-old' }) })
+    expect(
+      computePinState(
+        input(makeItem({ contentHash: 'cid-new' })),
+        [],
+        [pin],
+        [],
+      ),
+    ).toBe('edited')
   })
 
-  it("matches a pin by (channelID, publishedAt) — different publishedAt is treated as 'pinnable'", () => {
-    const item = makeItem({ publishedAt: '2026-05-15T10:00:00.000Z' })
+  it("matches a pin by its target — a different publishedAt is 'pinnable'", () => {
     const pin = makePin({
-      item: makeItem({ publishedAt: '2026-05-15T09:00:00.000Z' }),
+      target: target(CHANNEL, '2026-05-15T09:00:00.000Z'),
     })
-    expect(computePinState(item, CHANNEL, [], [pin])).toBe('pinnable')
+    expect(computePinState(input(), [], [pin], [])).toBe('pinnable')
   })
 
   it('a pin on a different channel does not match (same publishedAt, different channelID)', () => {
-    const pin = makePin({
-      channel: {
-        authorHandle: 'bob.test',
-        channelID: OTHER_CHANNEL,
-        name: 'Bob',
-      },
-    })
-    expect(computePinState(makeItem(), CHANNEL, [], [pin])).toBe('pinnable')
+    const pin = makePin({ target: target(OTHER_CHANNEL) })
+    expect(computePinState(input(), [], [pin], [])).toBe('pinnable')
   })
 
-  it("legacy: pin without contentHash falls through to 'pinned' (can't detect drift)", () => {
-    const item = makeItem({ contentHash: 'cid-current' })
-    const pin = makePin({
-      item: makeItem({ contentHash: undefined }),
-    })
-    expect(computePinState(item, CHANNEL, [], [pin])).toBe('pinned')
+  it("a pin without contentHash falls through to 'pinned' (can't detect drift)", () => {
+    const pin = makePin({ item: makeItem({ contentHash: undefined }) })
+    expect(computePinState(input(), [], [pin], [])).toBe('pinned')
   })
 
-  it("legacy: item without contentHash falls through to 'pinned' (can't detect drift)", () => {
-    const item = makeItem({ contentHash: undefined })
-    const pin = makePin({
-      item: makeItem({ contentHash: 'cid-pinned' }),
-    })
-    expect(computePinState(item, CHANNEL, [], [pin])).toBe('pinned')
+  it("an item without contentHash falls through to 'pinned' (can't detect drift)", () => {
+    expect(
+      computePinState(
+        input(makeItem({ contentHash: undefined })),
+        [],
+        [makePin()],
+        [],
+      ),
+    ).toBe('pinned')
   })
 
   it('ownership shortcut wins over a pin record with drift on the same channel', () => {
-    // If somehow an owned channel also appears in pinned[] with different
-    // contentHash, ownership wins and we still get 'pinned' (not 'edited').
-    const item = makeItem({ contentHash: 'cid-new' })
-    const pin = makePin({
-      item: makeItem({ contentHash: 'cid-old' }),
-    })
+    const pin = makePin({ item: makeItem({ contentHash: 'cid-old' }) })
     expect(
-      computePinState(item, CHANNEL, [{ channelID: CHANNEL }], [pin]),
+      computePinState(
+        input(makeItem({ contentHash: 'cid-new' })),
+        [{ channelID: CHANNEL }],
+        [pin],
+        [],
+      ),
+    ).toBe('pinned')
+  })
+
+  it('a pin pending reads as kept and current, ahead of the record', () => {
+    expect(
+      computePinState(input(), [], [], [press('pin', '2026-05-15T12:00:00Z')]),
+    ).toBe('pinned')
+    const drifted = makePin({ item: makeItem({ contentHash: 'cid-old' }) })
+    expect(
+      computePinState(
+        input(),
+        [],
+        [drifted],
+        [press('pin', '2026-05-15T12:00:00Z')],
+      ),
+    ).toBe('pinned')
+  })
+
+  it('an unpin pending reads as let go, ahead of the record going', () => {
+    expect(
+      computePinState(
+        input(),
+        [],
+        [makePin()],
+        [press('unpin', '2026-05-15T12:00:00Z')],
+      ),
+    ).toBe('pinnable')
+  })
+
+  it('the latest press of a target is the one it shows', () => {
+    const presses = [
+      press('unpin', '2026-05-15T12:00:01Z'),
+      press('pin', '2026-05-15T12:00:00Z'),
+    ]
+    expect(computePinState(input(), [], [], presses)).toBe('pinnable')
+  })
+
+  it('a press of another target changes nothing here', () => {
+    expect(
+      computePinState(
+        input(),
+        [],
+        [makePin({ item: makeItem() })],
+        [press('unpin', '2026-05-15T12:00:00Z', target(OTHER_CHANNEL))],
+      ),
     ).toBe('pinned')
   })
 })

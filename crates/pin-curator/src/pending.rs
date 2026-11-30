@@ -323,6 +323,29 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         done: Vec<String>,
     },
+    /// Keep something: mirror its bytes into this identity's scope and record the pin.
+    Pin {
+        target: crate::pins::PinTarget,
+        /// When it was pinned, minted when the command was accepted. A library pin's
+        /// address, so a retry writes the same record.
+        #[serde(rename = "pinnedAt")]
+        pinned_at: String,
+        /// The record to write, once what the target names has been found and its bytes
+        /// pinned: what a cancel gives back while no record names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<crate::pins::PinnedRecord>,
+        /// What the pin of an earlier version held and this one does not, recorded before
+        /// the record that names it is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<String>>,
+    },
+    /// Stop keeping something: its record goes, and the bytes nothing else holds are freed.
+    Unpin {
+        target: crate::pins::PinTarget,
+        /// What the pin held, recorded before its record is deleted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<String>>,
+    },
 }
 
 /// A picked image for a new channel: the staged file and its type.
@@ -523,6 +546,14 @@ impl Work {
         }
     }
 
+    /// What a pin or unpin is of. A later one of the same thing waits for it.
+    pub fn pin_target(&self) -> Option<&crate::pins::PinTarget> {
+        match self {
+            Work::Pin { target, .. } | Work::Unpin { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
     /// The staged files this work names, while its upload is still to do.
     pub fn staged(&self) -> Vec<&str> {
         match self {
@@ -605,22 +636,35 @@ pub trait Publisher {
     /// Point an owned channel's manifest locator at the deleted marker, and keep it for this
     /// identity's instances to answer with, as `own_manifest::mark_own_deleted` does.
     fn mark_deleted(&self, channel_key: &[u8; 32]) -> impl Future<Output = Result<(), String>>;
+    /// Mirror the object a share URL names into this identity's scope. Answers its id.
+    fn pin_object(&self, url: &str) -> impl Future<Output = Result<String, String>>;
+    /// Read a channel now, as a page visit does but counting no view
+    /// (`sightings::read_channel_now`).
+    fn read_channel(
+        &self,
+        channel_key: &[u8; 32],
+        author: &str,
+        now: &str,
+    ) -> impl Future<Output = crate::ChannelVisit>;
 }
 
-/// Sia itself.
-pub struct SiaPublisher(pub crate::OwnManifestContext);
+/// Sia itself, and the network a channel is read through.
+pub struct SiaPublisher<N: crate::net::Network> {
+    pub own: crate::OwnManifestContext,
+    pub reader: crate::DiscoverContext<N>,
+}
 
-impl Publisher for SiaPublisher {
+impl<N: crate::net::Network> Publisher for SiaPublisher<N> {
     async fn upload(
         &self,
         readers: Vec<StagedReader>,
         on_shard: Option<pin_sia::ShardCallback>,
     ) -> Result<Vec<pin_sia::Uploaded>, String> {
-        self.0.sia.upload_readers_packed(readers, on_shard).await
+        self.own.sia.upload_readers_packed(readers, on_shard).await
     }
 
     async fn commit(&self, channel_key: &[u8; 32], manifest_json: &str) -> Result<(), String> {
-        crate::own_manifest::commit_own_manifest(&self.0, channel_key, manifest_json)
+        crate::own_manifest::commit_own_manifest(&self.own, channel_key, manifest_json)
             .await
             .map(|_| ())
     }
@@ -629,7 +673,7 @@ impl Publisher for SiaPublisher {
         if ids.is_empty() {
             return Vec::new();
         }
-        crate::reclaim(&self.0.sia, ids, "pending")
+        crate::reclaim(&self.own.sia, ids, "pending")
             .await
             .failed
             .into_iter()
@@ -638,7 +682,21 @@ impl Publisher for SiaPublisher {
     }
 
     async fn mark_deleted(&self, channel_key: &[u8; 32]) -> Result<(), String> {
-        crate::own_manifest::mark_own_deleted(&self.0.doc, self.0.author_id, channel_key).await
+        crate::own_manifest::mark_own_deleted(&self.own.doc, self.own.author_id, channel_key).await
+    }
+
+    async fn pin_object(&self, url: &str) -> Result<String, String> {
+        self.own.sia.pin_from_share_url(url).await
+    }
+
+    async fn read_channel(
+        &self,
+        channel_key: &[u8; 32],
+        author: &str,
+        now: &str,
+    ) -> crate::ChannelVisit {
+        let own_did = crate::own_did(&self.own.app_key);
+        crate::sightings::read_channel_now(&self.reader, &own_did, channel_key, author, now).await
     }
 }
 
@@ -791,6 +849,8 @@ pub async fn finish<P: Publisher>(
             Work::EditChannel { .. } => edit_channel(ctx, id, pending, now).await?,
             Work::Block { .. } => block(ctx, id, pending, now).await?,
             Work::Unblock { .. } => unblock(ctx, id, pending, now).await?,
+            Work::Pin { .. } => pin(ctx, id, pending, now).await?,
+            Work::Unpin { .. } => unpin(ctx, id, pending).await?,
         }
     }
     delete_record(
@@ -863,29 +923,12 @@ async fn referenced<P: Publisher>(
             &HashSet::new(),
         ));
     }
-    let key = pin_derive::pinned_key(&ctx.app_key);
-    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::PINNED_COLLECTION).await? {
-        let raw = read_record(
-            &ctx.doc,
-            &ctx.blobs,
-            ctx.author_id,
-            pin_derive::PINNED_COLLECTION,
-            &rkey,
-        )
-        .await?
-        .ok_or_else(|| format!("pin {rkey}: listed and not held"))?;
-        let blob = String::from_utf8(raw).map_err(|e| format!("pin {rkey}: {e}"))?;
-        let json = pin_crypto::decrypt(&key, &blob).map_err(|e| format!("pin {rkey}: {e}"))?;
-        #[derive(Deserialize)]
-        struct Pinned {
-            #[serde(rename = "objectID")]
-            object_id: String,
-            #[serde(default, rename = "attachmentObjectIDs")]
-            attachment_object_ids: Option<Vec<String>>,
-        }
-        let pin: Pinned = serde_json::from_slice(&json).map_err(|e| format!("pin {rkey}: {e}"))?;
-        set.insert(pin.object_id);
-        set.extend(pin.attachment_object_ids.into_iter().flatten());
+    let pins = crate::pins::read_pins(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await?;
+    if pins.unreadable > 0 {
+        return Err(format!("{} pin(s) will not read", pins.unreadable));
+    }
+    for (_, pin) in pins.pins {
+        set.extend(pin.object_ids());
     }
     Ok(set)
 }
@@ -895,8 +938,9 @@ async fn referenced<P: Publisher>(
 /// 1. RECORD what the post frees — its body and attachments nothing else references — while
 ///    the manifest still names them. A post already gone records nothing.
 /// 2. COMMIT its channel's manifest without it.
-/// 3. WITHDRAW every endorsement of this identity's on it and its files: the author's own pin,
-///    and any like or repost. Delivery knocks the withdrawals, the directory drops them.
+/// 3. WITHDRAW every like and repost of this identity's on it and its files. Delivery knocks
+///    the withdrawals, the directory drops them; its own pin goes with the directory pass,
+///    which no longer finds the post in the manifest.
 /// 4. Take REPOSTS of it out of this identity's other channels, each a commit.
 /// 5. DELETE what step 1 recorded, less anything referenced now: a post or pin made since
 ///    that holds one of them keeps it. What fails to delete stays recorded for the retry.
@@ -976,12 +1020,13 @@ async fn delete_post<P: Publisher>(
         ctx.publisher.commit(k, &json).await?;
     }
 
-    // 3. Withdraw.
+    // 3. Withdraw. The post's own pin goes with the directory pass, which no longer finds it
+    // in the manifest.
     if withdraw_own(ctx, &channel_id, &published_at, &removed.attachments).await? {
         ctx.asks.deliver();
-        ctx.asks.publish_directory();
         ctx.asks.engage();
     }
+    ctx.asks.publish_directory();
 
     // 4. Reposts elsewhere.
     let address = pin_manifest::PortalAddress {
@@ -1109,9 +1154,9 @@ async fn remove_file<P: Publisher>(
         .collect();
     if withdraw_subjects(ctx, &subjects).await? {
         ctx.asks.deliver();
-        ctx.asks.publish_directory();
         ctx.asks.engage();
     }
+    ctx.asks.publish_directory();
 
     // 4. Delete.
     if !removed.object_ids.is_empty() {
@@ -1130,8 +1175,9 @@ async fn remove_file<P: Publisher>(
     Ok(())
 }
 
-/// Withdraw every endorsement of this identity's on a post and its files: the author's own
-/// pin, and any like or repost. Answers whether any was held.
+/// Withdraw this identity's likes and reposts of a post and its files. Answers whether any
+/// was held. Its `pin` endorsements are the pin reconciler's, which drops them once the post
+/// is out of its channel.
 async fn withdraw_own<P: Publisher>(
     ctx: &PendingContext<P>,
     channel_id: &str,
@@ -1147,19 +1193,15 @@ async fn withdraw_own<P: Publisher>(
     withdraw_subjects(ctx, &subjects).await
 }
 
-/// Withdraw every endorsement of this identity's on these subjects. Answers whether any was
-/// held.
+/// Withdraw this identity's likes and reposts of these subjects. Answers whether any was
+/// held. Never a `pin`: those are `pins::reconcile_endorsements`'s alone.
 async fn withdraw_subjects<P: Publisher>(
     ctx: &PendingContext<P>,
     subjects: &[String],
 ) -> Result<bool, String> {
     let mut withdrew = false;
     for subject in subjects {
-        for kind in [
-            pin_engagement::KIND_PIN,
-            pin_engagement::KIND_LIKE,
-            pin_engagement::KIND_REPOST,
-        ] {
+        for kind in [pin_engagement::KIND_LIKE, pin_engagement::KIND_REPOST] {
             let rkey = pin_derive::endorse_rkey(kind, subject);
             let held = read_record(
                 &ctx.doc,
@@ -1525,9 +1567,9 @@ async fn delete_channel<P: Publisher>(
     }
     if withdrew {
         ctx.asks.deliver();
-        ctx.asks.publish_directory();
         ctx.asks.engage();
     }
+    ctx.asks.publish_directory();
 
     // 4. Reposts elsewhere.
     let own_did = crate::own_did(&ctx.app_key);
@@ -1611,6 +1653,9 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     }
     if let Work::EditChannel { .. } = &pending.work {
         return cancel_edit_channel(ctx, pending).await;
+    }
+    if let Work::Pin { .. } = &pending.work {
+        return cancel_pin(ctx, pending).await;
     }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
@@ -2580,8 +2625,8 @@ fn sub_id(id: &str, part: &str) -> String {
 ///    record — from which moment nothing of theirs is taken in. A block already standing
 ///    when this one first runs is left as it is, with what it took; this one ends.
 /// 3. UNFOLLOW them, as a person and each channel of theirs followed.
-/// 4. WITHDRAW this identity's likes on their things and its pin endorsements on them: the
-///    pins stay kept, and the pin reconciler holds their endorsements off while it stands.
+/// 4. WITHDRAW this identity's likes on their things. Its pins of them stay kept, and the pin
+///    reconciler withdraws their endorsements and holds them off while the block stands.
 /// 5. Take this identity's REPOSTS of them down, each as an `unrepost` command.
 /// 6. REMOVE them from the members-only channels named.
 /// 7. LEAVE their members-only channels named: unwatched, and a withdrawal knocked to them.
@@ -2665,9 +2710,9 @@ async fn block<P: Publisher>(
         for like in &undo.likes {
             crate::gesture::withdraw(&gestures, "like", &like_target(like)).await?;
         }
-        for target in pins_on(ctx, &did).await? {
-            crate::gesture::withdraw(&gestures, "pin", &target).await?;
-        }
+        // Pins of their things stay kept and stop being endorsed: the pin reconciler leaves
+        // out whoever is blocked, and puts them back when the block is lifted.
+        ctx.asks.publish_directory();
     });
     for (i, r) in undo.reposts.iter().enumerate() {
         step!(ctx, id, pending, format!("repost:{i}"), {
@@ -2977,97 +3022,393 @@ async fn block_undo<P: Publisher>(
     })
 }
 
-/// What this identity's pins on `did`'s things endorse: each pin's subject, when its author
-/// is them — a kept comment of theirs, or a post (or a file of one) in a channel of theirs.
-async fn pins_on<P: Publisher>(
+/// What a pin or unpin says while an earlier pin or unpin of the same thing is pending.
+pub const WAITING_ON_EARLIER_PIN: &str = "waiting on an earlier pin or unpin of the same thing";
+
+/// Whether a pin or unpin of `target` accepted before this one is pending. The loop does not
+/// run commands in the order they were accepted, so each waits for the one before it: a pin
+/// then an unpin ends unpinned, whichever the loop reaches first.
+async fn earlier_pin_pending<P: Publisher>(
     ctx: &PendingContext<P>,
-    did: &str,
-) -> Result<Vec<crate::gesture::Endorsed>, String> {
-    let key = pin_derive::pinned_key(&ctx.app_key);
-    let mut out = Vec::new();
-    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::PINNED_COLLECTION).await? {
-        let Some(raw) = read_record(
+    id: &str,
+    at: &str,
+    target: &crate::pins::PinTarget,
+) -> Result<bool, String> {
+    Ok(list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+        .await?
+        .iter()
+        .any(|(other, p)| {
+            other != id
+                && (p.at.as_str(), other.as_str()) < (at, id)
+                && p.work.pin_target() == Some(target)
+        }))
+}
+
+/// The key and author of a channel this identity can read: one of its own, one it reads, or
+/// one a visit recorded. Nothing on a screen names a channel outside those.
+async fn channel_to_read<P: Publisher>(
+    ctx: &PendingContext<P>,
+    settings: &crate::settings::Settings,
+    channel_id: &str,
+) -> Option<([u8; 32], String)> {
+    if let Some(own) = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+    {
+        let k = pin_crypto::channel_key_from_base64(&own.record.channel_key)?;
+        return Some((k, crate::own_did(&ctx.app_key)));
+    }
+    let view = crate::SettingsView::from(settings);
+    let reading = crate::reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, &view).await;
+    if let Some(c) = reading.channels.iter().find(|c| c.channel_id == channel_id) {
+        if let (Some(k), Some(author)) = (
+            pin_crypto::channel_key_from_base64(&c.channel_key),
+            c.did_dht.clone(),
+        ) {
+            return Some((k, author));
+        }
+    }
+    let sighted =
+        crate::sightings::channel_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, channel_id).await?;
+    Some((
+        pin_crypto::channel_key_from_base64(&sighted.channel_key)?,
+        sighted.author,
+    ))
+}
+
+/// The pin record `target` names, read now, with no objects yet: the post — from the doc
+/// when it is one of this identity's, its source — or a file of it, or a comment under it, or
+/// a file of that, from a read of the channel. An error when it is not there to pin, which
+/// the command shows and retries until it is cancelled.
+async fn found_pin<P: Publisher>(
+    ctx: &PendingContext<P>,
+    settings: &crate::settings::Settings,
+    target: &crate::pins::PinTarget,
+    pinned_at: &str,
+    now: &str,
+) -> Result<crate::pins::PinnedRecord, String> {
+    use crate::pins::{
+        PinOrigin, PinnedChannel, PinnedRecord, LIBRARY_CHANNEL_ID, LIBRARY_CHANNEL_NAME,
+    };
+    let channel_id = &target.channel_id;
+    let owned = settings
+        .own_channels
+        .iter()
+        .find(|c| &c.channel_id == channel_id);
+    let (manifest, author, conversations) = match (owned, &target.comment) {
+        (Some(o), None) => {
+            let k = pin_crypto::channel_key_from_base64(&o.record.channel_key)
+                .ok_or_else(|| format!("{channel_id}: not a channel key"))?;
+            let m = own_manifest(ctx, channel_id, &k)
+                .await
+                .ok_or_else(|| format!("{channel_id}: manifest will not open"))?;
+            (m, crate::own_did(&ctx.app_key), None)
+        }
+        _ => {
+            let (k, author) = channel_to_read(ctx, settings, channel_id)
+                .await
+                .ok_or_else(|| format!("{channel_id}: no key held for this channel"))?;
+            match ctx.publisher.read_channel(&k, &author, now).await {
+                crate::ChannelVisit::Read {
+                    manifest,
+                    conversations,
+                    ..
+                } => (
+                    serde_json::from_value(manifest)
+                        .map_err(|e| format!("{channel_id}: manifest will not read: {e}"))?,
+                    author,
+                    conversations,
+                ),
+                crate::ChannelVisit::Unreachable { reason } => {
+                    return Err(format!("{channel_id}: could not be read: {reason}"))
+                }
+                crate::ChannelVisit::Gone { .. } => {
+                    return Err(format!("{channel_id}: the channel is gone"))
+                }
+                _ => {
+                    return Err(format!(
+                        "{channel_id}: its posts are not readable from here"
+                    ))
+                }
+            }
+        }
+    };
+    let pin_manifest::ChannelManifest { name, items, .. } = manifest;
+    let post = items
+        .into_iter()
+        .find(|i| i.published_at == target.published_at);
+    let library = PinnedChannel {
+        author_handle: String::new(),
+        channel_id: LIBRARY_CHANNEL_ID.into(),
+        name: LIBRARY_CHANNEL_NAME.into(),
+    };
+    let record = |item, channel, origin| PinnedRecord {
+        item,
+        channel,
+        object_id: String::new(),
+        attachment_object_ids: Vec::new(),
+        origin,
+        pinned_at: pinned_at.into(),
+    };
+    let origin = |comment: Option<&crate::pins::PinComment>, file_hash: Option<&String>| {
+        Some(PinOrigin {
+            channel_id: channel_id.clone(),
+            published_at: target.published_at.clone(),
+            comment_actor: comment.map(|c| c.actor.clone()),
+            comment_created_at: comment.map(|c| c.created_at.clone()),
+            comment_file_hash: file_hash.cloned(),
+        })
+    };
+    const NOT_THERE: &str = "the post is not in its channel";
+    match (&target.comment, &target.file) {
+        (None, None) => Ok(record(
+            post.ok_or(NOT_THERE)?,
+            PinnedChannel {
+                author_handle: author,
+                channel_id: channel_id.clone(),
+                name,
+            },
+            None,
+        )),
+        (None, Some(hash)) => {
+            let post = post.ok_or(NOT_THERE)?;
+            let att = post
+                .attachments
+                .iter()
+                .flatten()
+                .find(|a| a.content_hash.as_ref() == Some(hash))
+                .ok_or("the file is not in its post")?;
+            Ok(record(
+                crate::pins::item_from_attachment(att, pinned_at),
+                library,
+                origin(None, None),
+            ))
+        }
+        (Some(c), file) => {
+            let comment = conversations
+                .iter()
+                .flat_map(|m| m.values())
+                .flat_map(|conv| conv.comments.iter())
+                .find(|e| e.actor == c.actor && e.created_at == c.created_at)
+                .ok_or("the comment is not in its post's conversation")?;
+            let item = match file {
+                None => crate::pins::item_from_comment(comment, pinned_at)
+                    .ok_or("the comment's words have no object to keep yet")?,
+                Some(hash) => crate::pins::item_from_comment_file(
+                    comment
+                        .attachments
+                        .iter()
+                        .find(|a| &a.content_hash == hash)
+                        .ok_or("the file is not in its comment")?,
+                    pinned_at,
+                ),
+            };
+            Ok(record(item, library, origin(Some(c), file.as_ref())))
+        }
+    }
+}
+
+/// Whether two pins keep the same version: by content hash when both have one — repack
+/// rewrites the URL of the copy kept — and by URL otherwise.
+fn same_version(a: &pin_manifest::ItemRef, b: &pin_manifest::ItemRef) -> bool {
+    match (&a.content_hash, &b.content_hash) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.item_url == b.item_url,
+    }
+}
+
+/// The steps of a pin, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier pin or unpin of the same thing is pending.
+/// 2. FIND what the target names, read now, and PIN its bytes — the item and every file of
+///    it — into this identity's scope, recording the record to write. Something already kept
+///    as it reads now ends here: a library copy is kept once, and a post's pin is current.
+/// 3. RECORD what a pin of an earlier version of the post holds and this one does not.
+/// 4. WRITE the pin, unless a cancel has landed: from here it is kept. The directory pass
+///    endorses it (`pins::reconcile_endorsements`).
+/// 5. DELETE what step 3 recorded, less anything referenced now. What fails stays recorded.
+async fn pin<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::Pin {
+        target,
+        pinned_at,
+        pin: found,
+        removed,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_pin_pending(ctx, id, &pending.at, &target).await? {
+        return Err(WAITING_ON_EARLIER_PIN.into());
+    }
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let held = crate::pins::pin_of(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key, &target)
+        .await?
+        .map(|(_, p)| p);
+
+    // 2. Find and pin.
+    let record = match found {
+        Some(r) => r,
+        None => {
+            let mut r = found_pin(ctx, &settings, &target, &pinned_at, now).await?;
+            if let Some(h) = &held {
+                let library = h.channel.channel_id == crate::pins::LIBRARY_CHANNEL_ID;
+                if library || same_version(&h.item, &r.item) {
+                    return Ok(());
+                }
+            }
+            r.object_id = ctx.publisher.pin_object(&r.item.item_url).await?;
+            let urls: Vec<String> = r
+                .item
+                .attachments
+                .iter()
+                .flatten()
+                .map(|a| a.url.clone())
+                .collect();
+            for url in urls {
+                r.attachment_object_ids
+                    .push(ctx.publisher.pin_object(&url).await?);
+            }
+            if let Work::Pin { pin: slot, .. } = &mut pending.work {
+                *slot = Some(r.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            r
+        }
+    };
+
+    // 3. Record.
+    let removed = match removed {
+        Some(r) => r,
+        None => {
+            let keeps = record.object_ids();
+            let r: Vec<String> = held
+                .iter()
+                .flat_map(|h| h.object_ids())
+                .filter(|o| !keeps.contains(o))
+                .collect();
+            if !r.is_empty() {
+                if let Work::Pin { removed: slot, .. } = &mut pending.work {
+                    *slot = Some(r.clone());
+                }
+                write_pending(ctx, id, &pending).await?;
+            }
+            r
+        }
+    };
+
+    // 4. Write.
+    if cancelled_now(ctx, id).await {
+        let mut cancelled = pending.clone();
+        cancelled.cancelled = true;
+        return cancel(ctx, &cancelled).await;
+    }
+    crate::pins::write_pin(&ctx.doc, ctx.author_id, &ctx.app_key, &record).await?;
+    ctx.asks.publish_directory();
+
+    // 5. Delete.
+    if !removed.is_empty() {
+        let failed = free(ctx, &settings, &removed).await?;
+        if !failed.is_empty() {
+            if let Work::Pin { removed: slot, .. } = &mut pending.work {
+                *slot = Some(failed.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            return Err(format!("{} object(s) not deleted yet", failed.len()));
+        }
+    }
+    Ok(())
+}
+
+/// Give back what a cancelled pin pinned, less anything referenced now — which, once its
+/// record is written, is all of it: a pin that landed stays, and an unpin takes it.
+async fn cancel_pin<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    let Work::Pin { pin: Some(p), .. } = &pending.work else {
+        return Ok(());
+    };
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let failed = free(ctx, &settings, &p.object_ids()).await?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} pinned object(s) not given back yet",
+            failed.len()
+        ))
+    }
+}
+
+/// The steps of an unpin, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier pin or unpin of the same thing is pending.
+/// 2. RECORD what the pin holds, then DELETE its record. The directory pass withdraws its
+///    endorsement. Nothing kept is nothing to do.
+/// 3. DELETE what step 2 recorded, less anything referenced now: a post or another pin that
+///    holds one of them keeps it. What fails stays recorded.
+async fn unpin<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+) -> Result<(), String> {
+    let Work::Unpin { target, removed } = pending.work.clone() else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_pin_pending(ctx, id, &pending.at, &target).await? {
+        return Err(WAITING_ON_EARLIER_PIN.into());
+    }
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let held =
+        crate::pins::pin_of(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key, &target).await?;
+
+    // 2. Record, then delete.
+    let removed = match removed {
+        Some(r) => r,
+        None => {
+            let r: Vec<String> = held.iter().flat_map(|(_, p)| p.object_ids()).collect();
+            if let Work::Unpin { removed: slot, .. } = &mut pending.work {
+                *slot = Some(r.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            r
+        }
+    };
+    if let Some((rkey, _)) = held {
+        delete_record(
             &ctx.doc,
-            &ctx.blobs,
             ctx.author_id,
             pin_derive::PINNED_COLLECTION,
             &rkey,
         )
-        .await?
-        else {
-            continue;
-        };
-        let Ok(blob) = String::from_utf8(raw) else {
-            continue;
-        };
-        let Ok(json) = pin_crypto::decrypt(&key, &blob) else {
-            continue;
-        };
-        let Ok(pin) = serde_json::from_slice::<serde_json::Value>(&json) else {
-            continue;
-        };
-        let Some(target) = pin_endorses(&pin) else {
-            continue;
-        };
-        let author = match &target {
-            crate::gesture::Endorsed::Comment { actor, .. } => Some(actor.clone()),
-            crate::gesture::Endorsed::Post { channel_id, .. } => crate::sightings::known_channel(
-                &ctx.doc,
-                &ctx.blobs,
-                ctx.author_id,
-                &ctx.app_key,
-                channel_id,
-            )
-            .await
-            .and_then(|c| c.author),
-        };
-        if author.as_deref() == Some(did) {
-            out.push(target);
+        .await?;
+        ctx.asks.publish_directory();
+    }
+
+    // 3. Delete.
+    if !removed.is_empty() {
+        let failed = free(ctx, &settings, &removed).await?;
+        if !failed.is_empty() {
+            if let Work::Unpin { removed: slot, .. } = &mut pending.work {
+                *slot = Some(failed.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            return Err(format!("{} object(s) not deleted yet", failed.len()));
         }
     }
-    Ok(out)
-}
-
-/// What a pin record endorses, or `None` when it endorses nothing. The frontend's
-/// `endorsedItemFor`, which it stays beside until the pins move into the Curator:
-///
-/// - a pin of a post names the post;
-/// - a library pin of a kept COMMENT names the comment;
-/// - a library pin of a comment's FILE names nothing — no subject says that honestly;
-/// - a library pin of a post's file names that file of the post, by its content hash;
-/// - a library pin with no origin names nothing.
-fn pin_endorses(pin: &serde_json::Value) -> Option<crate::gesture::Endorsed> {
-    let channel_id = pin["channel"]["channelID"].as_str()?;
-    if channel_id != "library" {
-        return Some(crate::gesture::Endorsed::Post {
-            channel_id: channel_id.to_string(),
-            published_at: pin["item"]["publishedAt"].as_str()?.to_string(),
-            attachment: None,
-        });
-    }
-    let origin = pin.get("origin")?;
-    if origin
-        .get("commentFileHash")
-        .and_then(|v| v.as_str())
-        .is_some()
-    {
-        return None;
-    }
-    if let (Some(actor), Some(created_at)) = (
-        origin["commentActor"].as_str(),
-        origin["commentCreatedAt"].as_str(),
-    ) {
-        return Some(crate::gesture::Endorsed::Comment {
-            actor: actor.to_string(),
-            created_at: created_at.to_string(),
-        });
-    }
-    let hash = pin["item"]["contentHash"].as_str()?;
-    Some(crate::gesture::Endorsed::Post {
-        channel_id: origin["channelID"].as_str()?.to_string(),
-        published_at: origin["publishedAt"].as_str()?.to_string(),
-        attachment: Some(hash.to_string()),
-    })
+    Ok(())
 }
 
 /// What an edit says while an earlier edit of the same channel is still pending.
@@ -3220,9 +3561,9 @@ pub const WAITING_ON_DEVICE: &str = "waiting on the device that holds its files"
 /// 1. UPLOAD the picked files and the words, in one packed upload, and record the item —
 ///    only on the device holding the files, when there are any. A crash between the upload
 ///    and the record pays for the upload again; nothing else here can be lost.
-/// 2. COMMIT each chosen channel's manifest with the item, recording each as done, and write
-///    this identity's own pin of the post there: the author is pin #1 on their own post. A
-///    channel whose manifest already holds the post is not committed again.
+/// 2. COMMIT each chosen channel's manifest with the item. A channel whose manifest already
+///    holds the post is not committed again. The author's own pin of it — the author is pin
+///    #1 on their own post — follows from the manifest (`pins::reconcile_endorsements`).
 /// 3. RELEASE the staged files, on the device holding them.
 async fn publish_post<P: Publisher>(
     ctx: &PendingContext<P>,
@@ -3278,7 +3619,6 @@ async fn publish_post<P: Publisher>(
     // 2. Commit. A channel's own manifest says whether it holds the post, so a commit that
     // landed before a crash is not made again and nothing else needs recording. A cancel
     // that has landed meanwhile is honoured before every commit.
-    let own_did = crate::own_did(&ctx.app_key);
     for channel_id in &channel_ids {
         if cancelled_now(ctx, id).await {
             let mut cancelled = pending.clone();
@@ -3311,24 +3651,10 @@ async fn publish_post<P: Publisher>(
             let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
             ctx.publisher.commit(&k, &json).await?;
         }
-        // A public channel's record names its author, so it can be followed back to the
-        // post; any other names nothing, or it would give the channel away.
-        let reference = (manifest.visibility == Some(pin_manifest::ChannelVisibility::Public))
-            .then_some(own_did.as_str());
-        crate::gesture::endorse(
-            &ctx.gestures(),
-            pin_engagement::KIND_PIN,
-            &crate::gesture::Endorsed::Post {
-                channel_id: channel_id.clone(),
-                published_at: item.published_at.clone(),
-                attachment: None,
-            },
-            item.content_hash.as_deref().unwrap_or_default(),
-            reference,
-            now,
-        )
-        .await?;
     }
+    // The author's own pin of the post is the pin reconciler's (`pins::reconcile_endorsements`),
+    // which reads it off the manifest just committed.
+    ctx.asks.publish_directory();
 
     // 3. Release.
     release_staged(ctx, &files, device.as_deref()).await
@@ -3339,9 +3665,9 @@ async fn publish_post<P: Publisher>(
 /// 1. UPLOAD the new version, as a publish does, and record it — stamped edited now.
 /// 2. RECORD what replacing the old version frees: its words, and each file the new version
 ///    drops, with the dropped files' content hashes, whose subjects carry endorsements.
-/// 3. COMMIT the channel's manifest with the new version in the old one's place, and write
-///    this identity's own pin against the new version. A manifest already holding the new
-///    version is not committed again.
+/// 3. COMMIT the channel's manifest with the new version in the old one's place. A manifest
+///    already holding the new version is not committed again. The author's own pin follows
+///    the new version through the directory pass.
 /// 4. WITHDRAW this identity's endorsements on the dropped files.
 /// 5. DELETE what step 2 recorded, less anything referenced now. What fails stays recorded.
 /// 6. RELEASE the staged files.
@@ -3485,22 +3811,8 @@ async fn edit_post<P: Publisher>(
         let json = serde_json::to_string(&next).map_err(|e| format!("encode manifest: {e}"))?;
         ctx.publisher.commit(&k, &json).await?;
     }
-    let own_did = crate::own_did(&ctx.app_key);
-    let reference = (manifest.visibility == Some(pin_manifest::ChannelVisibility::Public))
-        .then_some(own_did.as_str());
-    crate::gesture::endorse(
-        &ctx.gestures(),
-        pin_engagement::KIND_PIN,
-        &crate::gesture::Endorsed::Post {
-            channel_id: channel_id.clone(),
-            published_at: published_at.clone(),
-            attachment: None,
-        },
-        item.content_hash.as_deref().unwrap_or_default(),
-        reference,
-        now,
-    )
-    .await?;
+    // The author's own pin, against the new version, is the pin reconciler's.
+    ctx.asks.publish_directory();
 
     // 4. Withdraw.
     let dropped: Vec<String> = removed
@@ -3887,6 +4199,12 @@ mod tests {
         steps: Vec<String>,
         /// Marks still to fail before one succeeds.
         failing_marks: usize,
+        /// Pins still to fail before one succeeds.
+        failing_pins: usize,
+        /// What reading a channel answers, by channel id: `Unreachable` when not set.
+        channels: HashMap<String, crate::ChannelVisit>,
+        /// Channels read, in order.
+        reads: Vec<String>,
     }
 
     impl FakePublisher {
@@ -4024,6 +4342,35 @@ mod tests {
             s.steps
                 .push(format!("mark {}", pin_crypto::channel_id(channel_key)));
             Ok(())
+        }
+
+        /// The object a share URL names is the URL less its scheme, as a fake share URL is
+        /// minted here.
+        async fn pin_object(&self, url: &str) -> Result<String, String> {
+            let mut s = self.state.lock().unwrap();
+            if s.failing_pins > 0 {
+                s.failing_pins -= 1;
+                return Err("Sia is not reachable".into());
+            }
+            s.steps.push(format!("pin {url}"));
+            Ok(url.trim_start_matches("sia://").to_string())
+        }
+
+        async fn read_channel(
+            &self,
+            channel_key: &[u8; 32],
+            _author: &str,
+            _now: &str,
+        ) -> crate::ChannelVisit {
+            let id = pin_crypto::channel_id(channel_key);
+            let mut s = self.state.lock().unwrap();
+            s.reads.push(id.clone());
+            s.channels
+                .get(&id)
+                .cloned()
+                .unwrap_or(crate::ChannelVisit::Unreachable {
+                    reason: "nobody answered".into(),
+                })
         }
     }
 
@@ -4225,17 +4572,11 @@ mod tests {
 
         /// Keep `object` as a library pin.
         async fn pin(&self, object: &str) {
-            let sealed = pin_crypto::encrypt(
-                &pin_derive::pinned_key(&self.me.app_key),
-                &serde_json::to_vec(&serde_json::json!({ "objectID": object })).unwrap(),
-            )
-            .unwrap();
-            write_record(
+            crate::pins::write_pin(
                 &self.me.doc,
                 self.me.author_id,
-                pin_derive::PINNED_COLLECTION,
-                &format!("lib-{object}"),
-                sealed.into_bytes(),
+                &self.me.app_key,
+                &library_pin(object, None),
             )
             .await
             .unwrap();
@@ -4258,6 +4599,41 @@ mod tests {
             d.sort();
             d
         }
+    }
+
+    /// A file saved to the library as `object`, or kept as a copy of what `origin` names.
+    fn library_pin(
+        object: &str,
+        origin: Option<crate::pins::PinOrigin>,
+    ) -> crate::pins::PinnedRecord {
+        crate::pins::PinnedRecord {
+            item: serde_json::from_value(serde_json::json!({
+                "id": object,
+                "itemURL": format!("sia://{object}"),
+                "type": "file",
+                "title": "",
+                "publishedAt": format!("kept-{object}"),
+                "mimeType": "application/octet-stream",
+                "byteSize": 1,
+            }))
+            .unwrap(),
+            channel: crate::pins::PinnedChannel {
+                author_handle: String::new(),
+                channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
+                name: crate::pins::LIBRARY_CHANNEL_NAME.into(),
+            },
+            object_id: object.into(),
+            attachment_object_ids: Vec::new(),
+            origin,
+            pinned_at: NOW.into(),
+        }
+    }
+
+    /// The directory pass's pin reconciler, which owns every `pin` endorsement: what the
+    /// pending loop leaves for it to say.
+    async fn directory_pass(me: &Identity) {
+        crate::pins::reconcile_endorsements(&me.doc, &me.blobs, me.author_id, &me.app_key, NOW)
+            .await;
     }
 
     async fn pass(
@@ -4290,6 +4666,7 @@ mod tests {
         s.accept("c1").await;
 
         let out = pass(&s, &mut HashMap::new(), 0).await;
+        directory_pass(&s.me).await;
         assert_eq!(
             out,
             PendingOutcome {
@@ -4632,6 +5009,7 @@ mod tests {
         s.accept_work("p1", publish(&[s.main], "hello", vec![], None))
             .await;
         assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+        directory_pass(&s.me).await;
 
         assert_eq!(s.uploads(), vec![vec![b"hello".to_vec()]]);
         let item = s.published_in(&s.main).await.expect("in its channel");
@@ -5621,6 +5999,7 @@ mod tests {
             s.accept_work("f1", remove(&s.main_id())).await;
 
             assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            directory_pass(&s.me).await;
 
             let main = s.manifest_of(&s.main).await;
             let edited = main
@@ -5808,6 +6187,7 @@ mod tests {
             let main = s.main_id();
             assert_eq!(s.delete_main().await["ok"], serde_json::Value::Null);
             assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            directory_pass(&s.me).await;
 
             // Marked before anything is freed.
             let steps = s.steps();
@@ -5976,7 +6356,7 @@ mod tests {
         #[tokio::test]
         async fn an_edit_replaces_the_post_in_place_and_frees_what_it_drops() {
             let s = Scene::new().await;
-            s.endorse(pin_engagement::KIND_PIN, &photo_subject(&s))
+            s.endorse(pin_engagement::KIND_LIKE, &photo_subject(&s))
                 .await;
             s.endorse(pin_engagement::KIND_LIKE, &post_subject(&s))
                 .await;
@@ -5999,6 +6379,7 @@ mod tests {
                     .finished,
                 1
             );
+            directory_pass(&s.me).await;
 
             let manifest = s.manifest_of(&s.main).await;
             let order: Vec<&str> = manifest.items.iter().map(|i| i.id.as_str()).collect();
@@ -6020,7 +6401,7 @@ mod tests {
                 "the old words and the dropped file"
             );
             assert!(
-                !s.endorsed(pin_engagement::KIND_PIN, &photo_subject(&s))
+                !s.endorsed(pin_engagement::KIND_LIKE, &photo_subject(&s))
                     .await
             );
             assert!(
@@ -6052,7 +6433,7 @@ mod tests {
         #[tokio::test]
         async fn a_file_the_edit_keeps_is_neither_freed_nor_unpinned() {
             let s = Scene::new().await;
-            s.endorse(pin_engagement::KIND_PIN, &photo_subject(&s))
+            s.endorse(pin_engagement::KIND_LIKE, &photo_subject(&s))
                 .await;
             s.accept_work(
                 "e1",
@@ -6060,6 +6441,7 @@ mod tests {
             )
             .await;
             assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            directory_pass(&s.me).await;
 
             assert_eq!(
                 s.uploads(),
@@ -6069,7 +6451,7 @@ mod tests {
             assert_eq!(edited(&s).await.attachments, Some(vec![photo()]));
             assert_eq!(s.deleted(), ["body"]);
             assert!(
-                s.endorsed(pin_engagement::KIND_PIN, &photo_subject(&s))
+                s.endorsed(pin_engagement::KIND_LIKE, &photo_subject(&s))
                     .await
             );
         }
@@ -7711,49 +8093,32 @@ mod tests {
                 crate::gesture::endorse(&g, "pin", &their_comment(), "hash-comment", None, NOW)
                     .await
                     .unwrap();
-                let pin = serde_json::json!({
-                    "channel": { "channelID": "library", "authorHandle": "", "name": "" },
-                    "item": { "publishedAt": NOW, "contentHash": "hash-comment" },
-                    "objectID": "kept",
-                    "origin": {
-                        "channelID": theirs(),
-                        "publishedAt": THEIR_POST,
-                        "commentActor": them(),
-                        "commentCreatedAt": THEIR_COMMENT,
-                    },
-                    "pinnedAt": NOW,
-                });
-                let sealed = pin_crypto::encrypt(
-                    &pin_derive::pinned_key(&self.me.app_key),
-                    pin.to_string().as_bytes(),
-                )
-                .unwrap();
-                write_record(
-                    &self.me.doc,
-                    self.me.author_id,
-                    pin_derive::PINNED_COLLECTION,
-                    "kept-comment",
-                    sealed.into_bytes(),
-                )
-                .await
-                .unwrap();
+                let mut pin = library_pin(
+                    "kept",
+                    Some(crate::pins::PinOrigin {
+                        channel_id: theirs(),
+                        published_at: THEIR_POST.into(),
+                        comment_actor: Some(them()),
+                        comment_created_at: Some(THEIR_COMMENT.into()),
+                        comment_file_hash: None,
+                    }),
+                );
+                pin.item.content_hash = Some("hash-comment".into());
+                crate::pins::write_pin(&self.me.doc, self.me.author_id, &self.me.app_key, &pin)
+                    .await
+                    .unwrap();
                 // And a kept comment of somebody else's, which a block of them leaves.
-                let mut elses = pin.clone();
-                elses["origin"]["commentActor"] = crate::own_did(&[8u8; 32]).into();
-                let sealed = pin_crypto::encrypt(
-                    &pin_derive::pinned_key(&self.me.app_key),
-                    elses.to_string().as_bytes(),
-                )
-                .unwrap();
-                write_record(
-                    &self.me.doc,
-                    self.me.author_id,
-                    pin_derive::PINNED_COLLECTION,
-                    "kept-elses-comment",
-                    sealed.into_bytes(),
-                )
-                .await
-                .unwrap();
+                let mut elses = library_pin(
+                    "kept-elses",
+                    Some(crate::pins::PinOrigin {
+                        comment_actor: Some(crate::own_did(&[8u8; 32])),
+                        ..pin.origin.clone().unwrap()
+                    }),
+                );
+                elses.item.content_hash = Some("hash-comment".into());
+                crate::pins::write_pin(&self.me.doc, self.me.author_id, &self.me.app_key, &elses)
+                    .await
+                    .unwrap();
                 crate::gesture::endorse(&g, "pin", &elses_comment(), "hash-comment", None, NOW)
                     .await
                     .unwrap();
@@ -7871,6 +8236,7 @@ mod tests {
             assert!(s.block_them().await.get("error").is_none());
             let mut schedule = HashMap::new();
             assert_eq!(pass(&s, &mut schedule, 0).await.finished, 1);
+            directory_pass(&s.me).await;
 
             let block = s.block_record().await.expect("blocked");
             assert_eq!(block.at, NOW);
@@ -8216,6 +8582,475 @@ mod tests {
                 .get("error")
                 .is_none());
             refused(s.cancel("u1").await, "invalid");
+        }
+    }
+
+    mod pinning {
+        use super::*;
+        use crate::pins::{PinComment, PinTarget, PinnedRecord};
+
+        const THEIR_POST: &str = "2026-11-03T00:00:00.000Z";
+        const THEIR_COMMENT: &str = "2026-11-04T00:00:00.000Z";
+
+        fn their_key() -> [u8; 32] {
+            [42u8; 32]
+        }
+
+        fn them() -> String {
+            crate::own_did(&[8u8; 32])
+        }
+
+        fn theirs() -> String {
+            pin_crypto::channel_id(&their_key())
+        }
+
+        /// The scene, reading a channel of theirs: one post with a photo, and under it a
+        /// comment of theirs with words and a file.
+        async fn scene() -> Scene {
+            let s = Scene::new().await;
+            let channel = |k: &[u8; 32]| {
+                serde_json::json!({
+                    "channelID": pin_crypto::channel_id(k),
+                    "channelKey": pin_crypto::channel_key_to_base64(k),
+                    "name": "A channel",
+                    "visibility": "public",
+                })
+            };
+            s.me.set_settings(serde_json::json!({
+                "myChannels": [channel(&s.main), channel(&s.other)],
+                "subscriptions": [{
+                    "channelID": theirs(),
+                    "channelKey": pin_crypto::channel_key_to_base64(&their_key()),
+                    "didDht": them(),
+                }],
+            }))
+            .await;
+            let comment: pin_engagement::Endorsement = serde_json::from_value(serde_json::json!({
+                "kind": "comment",
+                "actor": them(),
+                "subject": "the post's subject",
+                "version": "",
+                "createdAt": THEIR_COMMENT,
+                "sig": "sig-comment",
+                "body": "their words",
+                "bodyURL": "sia://their-words",
+                "attachments": [{
+                    "url": "sia://their-file",
+                    "mimeType": "image/png",
+                    "byteSize": 5,
+                    "contentHash": "hash-their-file",
+                }],
+            }))
+            .unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_str(&manifest(
+                serde_json::json!([item(
+                    "their-body",
+                    THEIR_POST,
+                    Some(("their-photo", "hash-their-photo"))
+                )]),
+                None,
+            ))
+            .unwrap();
+            manifest["name"] = "Theirs".into();
+            s.publisher.state.lock().unwrap().channels.insert(
+                theirs(),
+                crate::ChannelVisit::Read {
+                    manifest,
+                    tallies: None,
+                    conversations: Some(
+                        [(
+                            "the post's subject".to_string(),
+                            pin_engagement::Conversation {
+                                comments: vec![comment],
+                                updated_at: NOW.into(),
+                                withheld: Vec::new(),
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                    freshness: crate::ladder::Freshness::Fresh,
+                },
+            );
+            s
+        }
+
+        fn target(comment: bool, file: Option<&str>) -> PinTarget {
+            PinTarget {
+                channel_id: theirs(),
+                published_at: THEIR_POST.into(),
+                comment: comment.then(|| PinComment {
+                    actor: them(),
+                    created_at: THEIR_COMMENT.into(),
+                }),
+                file: file.map(String::from),
+            }
+        }
+
+        fn pin_of(target: PinTarget) -> Work {
+            Work::Pin {
+                target,
+                pinned_at: NOW.into(),
+                pin: None,
+                removed: None,
+            }
+        }
+
+        fn unpin_of(target: PinTarget) -> Work {
+            Work::Unpin {
+                target,
+                removed: None,
+            }
+        }
+
+        async fn held(s: &Scene) -> Vec<PinnedRecord> {
+            crate::pins::read_pins(&s.me.doc, &s.me.blobs, s.me.author_id, &s.me.app_key)
+                .await
+                .unwrap()
+                .pins
+                .into_iter()
+                .map(|(_, p)| p)
+                .collect()
+        }
+
+        fn pinned(s: &Scene) -> Vec<String> {
+            s.publisher
+                .state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .filter_map(|step| step.strip_prefix("pin ").map(String::from))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_pin_of_a_post_keeps_it_and_every_file_of_it() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(pinned(&s), ["sia://their-body", "sia://their-photo"]);
+            let held = held(&s).await;
+            assert_eq!(held.len(), 1);
+            let pin = &held[0];
+            assert_eq!(pin.channel.channel_id, theirs());
+            assert_eq!(pin.channel.author_handle, them());
+            assert_eq!(pin.channel.name, "Theirs");
+            assert_eq!(pin.item.published_at, THEIR_POST);
+            assert_eq!(pin.object_id, "their-body");
+            assert_eq!(pin.attachment_object_ids, ["their-photo"]);
+            assert_eq!(pin.origin, None);
+            assert_eq!(pin.target(), target(false, None));
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_pin_of_a_file_keeps_it_alone_in_the_library() {
+            let s = scene().await;
+            let t = target(false, Some("hash-their-photo"));
+            s.accept_work("p1", pin_of(t.clone())).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            assert_eq!(pinned(&s), ["sia://their-photo"]);
+            let pin = held(&s).await.remove(0);
+            assert_eq!(pin.channel.channel_id, crate::pins::LIBRARY_CHANNEL_ID);
+            assert_eq!(pin.item.item_url, "sia://their-photo");
+            assert_eq!(pin.item.published_at, NOW, "a library pin is at its moment");
+            assert_eq!(pin.object_id, "their-photo");
+            assert_eq!(pin.target(), t);
+        }
+
+        #[tokio::test]
+        async fn a_pin_of_a_comment_and_one_of_its_file_keep_each() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(true, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            let words = held(&s).await.remove(0);
+            assert_eq!(words.item.item_url, "sia://their-words");
+            assert_eq!(words.item.summary.as_deref(), Some("their words"));
+            assert_eq!(words.item.content_hash.as_deref(), Some("sig-comment"));
+            assert_eq!(words.target(), target(true, None));
+
+            // A second pin at the same moment would land on the same rkey; a minute on.
+            s.accept_work(
+                "p2",
+                Work::Pin {
+                    target: target(true, Some("hash-their-file")),
+                    pinned_at: "2026-11-19T12:01:00.000Z".into(),
+                    pin: None,
+                    removed: None,
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            let file = held(&s)
+                .await
+                .into_iter()
+                .find(|p| p.item.item_url == "sia://their-file")
+                .expect("the file kept");
+            assert_eq!(file.target(), target(true, Some("hash-their-file")));
+            assert_eq!(file.endorses(), None, "a comment's file endorses nothing");
+        }
+
+        #[tokio::test]
+        async fn a_pin_already_kept_as_it_reads_pins_nothing() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            s.accept_work("p2", pin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(pinned(&s).len(), 2, "pinned once, by the first");
+            assert_eq!(held(&s).await.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_pin_of_an_edited_post_replaces_the_copy_and_frees_the_old_one() {
+            let s = scene().await;
+            let mut old = held_post();
+            old.object_id = "old-body".into();
+            old.item.item_url = "sia://old-body".into();
+            old.item.content_hash = Some("hash-old".into());
+            old.attachment_object_ids = vec!["their-photo".into()];
+            crate::pins::write_pin(&s.me.doc, s.me.author_id, &s.me.app_key, &old)
+                .await
+                .unwrap();
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+
+            let held = held(&s).await;
+            assert_eq!(held.len(), 1, "the same record, rewritten");
+            assert_eq!(held[0].object_id, "their-body");
+            assert_eq!(
+                s.deleted(),
+                ["old-body"],
+                "the photo is held by the new copy"
+            );
+        }
+
+        /// A pin of their post, as the scene's first pin writes it.
+        fn held_post() -> PinnedRecord {
+            serde_json::from_value(serde_json::json!({
+                "item": item("their-body", THEIR_POST, Some(("their-photo", "hash-their-photo"))),
+                "channel": { "authorHandle": them(), "channelID": theirs(), "name": "Theirs" },
+                "objectID": "their-body",
+                "attachmentObjectIDs": ["their-photo"],
+                "pinnedAt": NOW,
+            }))
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn an_unpin_deletes_the_record_and_frees_what_nothing_else_holds() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            s.accept_work(
+                "p2",
+                Work::Pin {
+                    target: target(false, Some("hash-their-photo")),
+                    pinned_at: "2026-11-19T12:01:00.000Z".into(),
+                    pin: None,
+                    removed: None,
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 2);
+
+            s.accept_work("u1", unpin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            let held = held(&s).await;
+            assert_eq!(held.len(), 1, "the file pin stays");
+            assert_eq!(held[0].target(), target(false, Some("hash-their-photo")));
+            assert_eq!(
+                s.deleted(),
+                ["their-body"],
+                "the photo is held by the file pin"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unpin_of_nothing_kept_does_nothing() {
+            let s = scene().await;
+            s.accept_work("u1", unpin_of(target(false, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.deleted().is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_unpin_waits_for_an_earlier_pin_of_the_same_thing() {
+            let s = scene().await;
+            s.accept_work("a-pin", pin_of(target(false, None))).await;
+            s.accept_work("b-unpin", unpin_of(target(false, None)))
+                .await;
+            let unpin = s
+                .pending()
+                .await
+                .into_iter()
+                .find(|(id, _)| id == "b-unpin")
+                .unwrap()
+                .1;
+            assert_eq!(
+                finish(&s.ctx(), "b-unpin", unpin, NOW).await,
+                Err(WAITING_ON_EARLIER_PIN.to_string())
+            );
+            assert!(held(&s).await.is_empty(), "the unpin did nothing yet");
+
+            let mut schedule = HashMap::new();
+            pass(&s, &mut schedule, 0).await;
+            pass(&s, &mut schedule, 3600).await;
+            assert!(s.pending().await.is_empty());
+            assert!(held(&s).await.is_empty(), "pinned, then unpinned");
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_pin_gives_back_what_it_pinned() {
+            let s = scene().await;
+            let pending = Pending {
+                work: Work::Pin {
+                    target: target(false, None),
+                    pinned_at: NOW.into(),
+                    pin: Some(held_post()),
+                    removed: None,
+                },
+                at: NOW.into(),
+                last_error: None,
+                cancelled: true,
+            };
+            finish(&s.ctx(), "p1", pending, NOW).await.unwrap();
+            assert!(held(&s).await.is_empty());
+            assert_eq!(s.deleted(), ["their-body", "their-photo"]);
+        }
+
+        #[tokio::test]
+        async fn a_pin_of_a_channel_that_will_not_read_is_retried_and_keeps_nothing() {
+            let s = scene().await;
+            s.publisher.state.lock().unwrap().channels.clear();
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            let out = pass(&s, &mut HashMap::new(), 0).await;
+            assert_eq!(out.failed, 1);
+            assert!(held(&s).await.is_empty());
+            assert!(pinned(&s).is_empty());
+            let (_, pending) = s.pending().await.remove(0);
+            assert!(pending.last_error.unwrap().contains("could not be read"));
+        }
+
+        #[tokio::test]
+        async fn a_pin_whose_bytes_will_not_pin_is_retried() {
+            let s = scene().await;
+            s.publisher.state.lock().unwrap().failing_pins = 1;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            let mut schedule = HashMap::new();
+            assert_eq!(pass(&s, &mut schedule, 0).await.failed, 1);
+            assert!(held(&s).await.is_empty());
+            assert_eq!(pass(&s, &mut schedule, 3600).await.finished, 1);
+            assert_eq!(held(&s).await.len(), 1);
+        }
+
+        async fn endorsed_pin(s: &Scene, subject: &str) -> Option<pin_engagement::Endorsement> {
+            read_record(
+                &s.me.doc,
+                &s.me.blobs,
+                s.me.author_id,
+                pin_derive::ENDORSE_COLLECTION,
+                &pin_derive::endorse_rkey(pin_engagement::KIND_PIN, subject),
+            )
+            .await
+            .unwrap()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        }
+
+        #[tokio::test]
+        async fn the_directory_pass_endorses_what_is_kept_and_own_posts_and_nothing_else() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            s.accept_work(
+                "p2",
+                Work::Pin {
+                    target: target(true, Some("hash-their-file")),
+                    pinned_at: "2026-11-19T12:01:00.000Z".into(),
+                    pin: None,
+                    removed: None,
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 2);
+            let stale = pin_crypto::engagement_subject("gone", POST_AT);
+            s.endorse(pin_engagement::KIND_PIN, &stale).await;
+            directory_pass(&s.me).await;
+
+            let theirs_post = pin_crypto::engagement_subject(&theirs(), THEIR_POST);
+            let theirs_pin = endorsed_pin(&s, &theirs_post).await.expect("their post");
+            assert_eq!(theirs_pin.actor, crate::own_did(&s.me.app_key));
+            for (channel, at) in [
+                (s.main_id(), KEPT_AT),
+                (s.main_id(), POST_AT),
+                (pin_crypto::channel_id(&s.other), KEPT_AT),
+            ] {
+                assert!(
+                    endorsed_pin(&s, &pin_crypto::engagement_subject(&channel, at))
+                        .await
+                        .is_some(),
+                    "own post {channel} {at}"
+                );
+            }
+            assert!(
+                !s.endorsed(pin_engagement::KIND_PIN, &stale).await,
+                "withdrawn"
+            );
+            assert!(
+                endorsed_pin(&s, &pin_crypto::comment_subject(&them(), THEIR_COMMENT))
+                    .await
+                    .is_none(),
+                "a comment's file is no pin of the comment"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_block_withdraws_a_pin_endorsement_and_an_unblock_puts_it_back() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(true, None))).await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            let comment = pin_crypto::comment_subject(&them(), THEIR_COMMENT);
+            directory_pass(&s.me).await;
+            assert!(endorsed_pin(&s, &comment).await.is_some());
+
+            crate::moderation::block(
+                &s.me.doc,
+                &s.me.blobs,
+                s.me.author_id,
+                &them(),
+                NOW,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            directory_pass(&s.me).await;
+            assert!(endorsed_pin(&s, &comment).await.is_none(), "held off");
+            assert_eq!(held(&s).await.len(), 1, "still kept");
+
+            crate::moderation::unblock(&s.me.doc, s.me.author_id, &them())
+                .await
+                .unwrap();
+            directory_pass(&s.me).await;
+            assert!(endorsed_pin(&s, &comment).await.is_some(), "back");
+        }
+
+        #[tokio::test]
+        async fn nothing_is_withdrawn_while_a_pin_will_not_read() {
+            let s = scene().await;
+            let stale = pin_crypto::engagement_subject("gone", POST_AT);
+            s.endorse(pin_engagement::KIND_PIN, &stale).await;
+            write_record(
+                &s.me.doc,
+                s.me.author_id,
+                pin_derive::PINNED_COLLECTION,
+                "unreadable",
+                b"not sealed".to_vec(),
+            )
+            .await
+            .unwrap();
+            directory_pass(&s.me).await;
+            assert!(s.endorsed(pin_engagement::KIND_PIN, &stale).await);
         }
     }
 }

@@ -96,6 +96,7 @@ mod own_manifest;
 mod peer;
 pub mod pending;
 pub mod people;
+pub mod pins;
 mod queue;
 mod reading;
 mod receipts;

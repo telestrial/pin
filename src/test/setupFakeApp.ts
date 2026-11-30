@@ -3,7 +3,10 @@
 // NOT from a vi.mock factory (the factory would race the production
 // modules it's replacing). See fakeModules.ts for the lean mock side.
 
-import { own_channel_writes } from '../../crates/pin-core/pkg/pin_core.js'
+import {
+  own_channel_writes,
+  pin_record_write,
+} from '../../crates/pin-core/pkg/pin_core.js'
 import {
   appendItemToChannel,
   buildItemRef,
@@ -28,7 +31,7 @@ import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
 import { usePendingStore } from '../stores/pending'
-import { usePinStore } from '../stores/pin'
+import { type PinnedItemRef, usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
 import {
@@ -161,6 +164,29 @@ export async function settingsFromCurator(
   if (!useAuthStore.getState().settingsLoaded)
     throw new Error('settings never loaded')
   return stop
+}
+
+/** A pin the Curator holds, as its pending loop leaves the record — this tier runs no
+ *  pending loop. The fake doc must be open as the account (`restoredAs`). */
+export async function holdPin(
+  account: FakeAccount,
+  record: PinnedItemRef,
+): Promise<void> {
+  const w = JSON.parse(
+    pin_record_write(account.appKeyHex, JSON.stringify(record)),
+  ) as { collection: string; rkey: string; value: string }
+  const { putRecord } = await import('../lib/docs')
+  await putRecord(w.collection, w.rkey, new TextEncoder().encode(w.value))
+}
+
+/** `restoredAs`, then keep the app's pin store current with the Curator's pins the way the
+ *  running app does (`keepPinsCurrent`). Returns what stops it. */
+export async function pinsFromCurator(
+  account: FakeAccount,
+): Promise<() => void> {
+  await restoredAs(account)
+  const { keepPinsCurrent } = await import('../lib/hooks/usePins')
+  return keepPinsCurrent(account.appKeyHex)
 }
 
 /** This identity's settings, as the Curator answers them now. */

@@ -23,6 +23,7 @@ import {
   followingList,
   openPinLinkButton,
   waitForChannelPublished,
+  waitForPinsSettled,
 } from '../authHelper'
 
 test('alice publishes a post; bob opens her link, watches, and sees it', async ({
@@ -184,28 +185,18 @@ test('alice publishes a post; bob opens her link, watches, and sees it', async (
       .getByRole('button', { name: channelName })
       .click({ timeout: 30_000 })
 
-    // Pinnable → click → fans out one pin per item. During the batch the
-    // header pin fills bottom-up and the title reads "Pinning N/M…"; we
-    // wait for the settled "Unpin this channel…" title that appears once
-    // every item's bytes have mirrored into bob's scope. These regexes
-    // target only the settled states — distinct from the transient
-    // "Pinning…"/"Unpinning…" titles and from the item PinButtons'
-    // "Pin/Unpin to your storage" — so the waits ride through the busy
-    // window without false-matching.
+    // Pinnable → click → one pin command per post. The channel reads kept on
+    // the press; custody is real once the Curator has finished every pin —
+    // each post's bytes mirrored into bob's scope and recorded as his — and
+    // the title still says kept with nothing pending behind it.
     const pinChannel = bob.getByTitle(/Pin this channel to your storage/)
     await expect(pinChannel).toBeVisible({ timeout: 30_000 })
     await pinChannel.click()
     await expect(bob.getByTitle(/Unpin this channel/)).toBeVisible({
-      timeout: 90_000,
+      timeout: 30_000,
     })
-
-    // Custody is real and persisted: bob's snapshot lives in his own
-    // pinStore (localStorage), independent of alice's channel record.
-    const pinnedCount = await bob.evaluate((key) => {
-      const raw = localStorage.getItem(key)
-      return raw ? (JSON.parse(raw).state?.pinned?.length ?? 0) : 0
-    }, 'sia-pins-f6b7539e181e45ee')
-    expect(pinnedCount).toBeGreaterThan(0)
+    await waitForPinsSettled(bob)
+    await expect(bob.getByTitle(/Unpin this channel/)).toBeVisible()
 
     // Unpin-all (behind the confirm modal) releases bob's mirrored bytes
     // and returns the icon to pinnable — cleaning up after this run.
@@ -213,7 +204,8 @@ test('alice publishes a post; bob opens her link, watches, and sees it', async (
     await bob.getByRole('button', { name: 'Unpin all' }).click()
     await expect(
       bob.getByTitle(/Pin this channel to your storage/),
-    ).toBeVisible({ timeout: 90_000 })
+    ).toBeVisible({ timeout: 30_000 })
+    await waitForPinsSettled(bob)
   } finally {
     // Drain alice's e2e channels so the next run starts clean. Runs even
     // when assertions fail (so a failed run doesn't leave leftovers) and

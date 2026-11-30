@@ -95,52 +95,12 @@ describe('cross-account custody', () => {
     expect(world.scopeOf('bob').has(uploaded.id)).toBe(false)
   })
 
-  it('mirrors bytes into the pinning account, leaving the author holding them too', async () => {
-    const { world, alice, bob } = twoAccounts()
-    const uploaded = await alice.uploadItem(new Uint8Array(500))
-
-    const { objectID } = await bob.pinFromShareURL(uploaded.itemURL)
-
-    expect(objectID).toBe(uploaded.id)
-    expect(world.scopeOf('alice').has(uploaded.id)).toBe(true)
-    expect(world.scopeOf('bob').has(uploaded.id)).toBe(true)
-    expect((await alice.accountSnapshot()).pinnedData).toBe(500)
-    expect((await bob.accountSnapshot()).pinnedData).toBe(500)
-  })
-
   it('resolves an object id without taking custody', async () => {
     const { world, alice, bob } = twoAccounts()
     const uploaded = await alice.uploadItem(new Uint8Array(10))
 
     expect(await bob.resolveObjectID(uploaded.itemURL)).toBe(uploaded.id)
     expect(world.scopeOf('bob').has(uploaded.id)).toBe(false)
-  })
-
-  // The custody promise: a pinned copy is the pinner's, and the author retracting
-  // does not reach into it.
-  it('survives the author deleting their own copy', async () => {
-    const { world, alice, bob } = twoAccounts()
-    const uploaded = await alice.uploadItem(ENCODER.encode('captured'))
-    await bob.pinFromShareURL(uploaded.itemURL)
-
-    await alice.deleteObject(uploaded.id)
-
-    expect(world.scopeOf('alice').has(uploaded.id)).toBe(false)
-    expect(world.scopeOf('bob').has(uploaded.id)).toBe(true)
-    const got = await bob.downloadItem(uploaded.itemURL)
-    expect(DECODER.decode(got)).toBe('captured')
-  })
-
-  it('drops the bytes only once the last holder lets go', async () => {
-    const { world, alice, bob } = twoAccounts()
-    const uploaded = await alice.uploadItem(ENCODER.encode('temporary'))
-    await bob.pinFromShareURL(uploaded.itemURL)
-
-    await alice.deleteObject(uploaded.id)
-    expect(world.objects.has(uploaded.id)).toBe(true)
-
-    await bob.deleteObject(uploaded.id)
-    expect(world.objects.has(uploaded.id)).toBe(false)
   })
 
   it('rejects a URL whose object is gone', async () => {

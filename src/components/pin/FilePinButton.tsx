@@ -1,12 +1,10 @@
 import { useState } from 'react'
 import type { AttachmentRef } from '../../core/types'
-import { call } from '../../lib/api'
-import { itemRefFromAttachment } from '../../lib/filePin'
+import { call, type PinTarget } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
-import { LIBRARY_CHANNEL } from '../../lib/pinUpload'
+import { pin, targetKey, unpin, useKeptTargets } from '../../lib/pins'
 import { useAuthStore } from '../../stores/auth'
 import { usePendingStore } from '../../stores/pending'
-import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
@@ -20,9 +18,9 @@ import { PinIcon } from './PinIcon'
 //                            standalone item (a custody relationship separate
 //                            from a whole-post pin). Click again to release.
 //
-// Standalone-library-pin state keys on attachment.url — true only for a library
-// pin (a whole-post pin stores attachment URLs inside item.attachments, never
-// as a pin's itemURL), so it never aliases the post pin.
+// The library pin is named by the post and the file's content hash, which is the file
+// wherever its bytes are kept — repack rewrites the URL of the copy, never the hash. A file
+// with no content hash has no identity to keep it by, so it offers no pin.
 export function FilePinButton({
   attachment,
   channelID,
@@ -38,15 +36,15 @@ export function FilePinButton({
   const ownedChannel = useAuthStore((s) =>
     s.myChannels.find((c) => c.channelID === channelID),
   )
-  const isPinned = usePinStore((s) => s.isPinned(attachment.url))
-  const isPinning = usePinStore((s) => s.isPinning(attachment.url))
-  const pin = usePinStore((s) => s.pin)
-  const unpin = usePinStore((s) => s.unpin)
   const addToast = useToastStore((s) => s.addToast)
+  const target: PinTarget | null = attachment.contentHash
+    ? { channelID, publishedAt, file: attachment.contentHash }
+    : null
+  const isPinned = useKeptTargets().has(target ? targetKey(target) : '')
 
-  const [removing, setRemoving] = useState(false)
+  const [pressing, setPressing] = useState(false)
   const isOwned = !!ownedChannel
-  const busy = isPinning || removing
+  const busy = pressing
 
   const retractFile = async () => {
     if (!ownedChannel) return
@@ -54,7 +52,7 @@ export function FilePinButton({
       'Remove this file from the post? People who pinned it keep their copies.',
     )
     if (!ok) return
-    setRemoving(true)
+    setPressing(true)
     try {
       // The Curator accepts it at once and finishes it in the background: the file out of
       // the post, your endorsements on it withdrawn, its bytes freed when nothing else of
@@ -80,29 +78,25 @@ export function FilePinButton({
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Remove failed')
     } finally {
-      setRemoving(false)
+      setPressing(false)
     }
   }
 
   const toggleLibraryPin = async () => {
-    if (!client) return
+    if (!client || !target) return
+    setPressing(true)
     try {
       if (isPinned) {
-        await unpin(client, attachment.url)
+        await unpin(target)
         addToast('File removed from your library')
       } else {
-        await pin(client, {
-          item: itemRefFromAttachment(attachment),
-          channel: LIBRARY_CHANNEL,
-          // Where it came from, so this file's own pin count can be reported to the
-          // post's author. A library pin stamps `publishedAt` at the moment of pinning,
-          // so without this nothing in the record says what it is a copy of.
-          origin: { channelID, publishedAt },
-        })
+        await pin(target)
         addToast('File pinned to your library')
       }
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Pin failed')
+    } finally {
+      setPressing(false)
     }
   }
 
@@ -144,6 +138,9 @@ export function FilePinButton({
           state: 'pinnable',
           cls: 'text-green-400 hover:text-green-500',
         } as const)
+
+  // Nothing to keep it by.
+  if (!isOwned && !target) return null
 
   return (
     <button

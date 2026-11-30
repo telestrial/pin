@@ -279,6 +279,24 @@ pub enum Command {
         target: pin_manifest::PortalAddress,
     },
 
+    /// Keep something: a post, one of its files (by content hash), a comment under it, or one
+    /// of the comment's files. ACCEPTED here and finished by the pending loop, which reads
+    /// what the target names, mirrors its bytes into this identity's scope and records the
+    /// pin; the directory pass endorses it. Pinning a post already kept brings the copy up to
+    /// the version its channel shows. Cancellable until the pin is recorded.
+    Pin { target: crate::pins::PinTarget },
+
+    /// Stop keeping something, named as `pin` names it — or, for a file saved straight to the
+    /// library, by `library` and its `publishedAt`. ACCEPTED here and finished by the pending
+    /// loop, after any earlier pin or unpin of the same thing; a pin of it still pending is
+    /// cancelled. Not cancellable: pressing pin again undoes it.
+    Unpin { target: crate::pins::PinTarget },
+
+    /// INTERIM, until saving to the library is a command of its own: record a file this
+    /// identity has just uploaded as kept in its library. The upload put the bytes in this
+    /// identity's scope, so there is nothing to pin.
+    RecordLibraryItem { item: pin_manifest::ItemRef },
+
     /// Stop a publish that has not finished: the Curator gives back what it uploaded and
     /// drops it. A post that reaches a channel first stays published. A delete cannot be
     /// cancelled — once it has begun, the post is out of its channel — and neither can a
@@ -300,8 +318,8 @@ pub struct Local {
     pub staged: std::collections::HashSet<String>,
     /// The pending record a cancel names, as the doc holds it.
     pub pending: Option<crate::pending::Pending>,
-    /// The pending reposts and unreposts a repost or unrepost replaces: the same target in
-    /// the same channel, by command id.
+    /// The pending reposts and unreposts a repost or unrepost replaces — the same target in
+    /// the same channel — or the pending pins an unpin cancels, by command id.
     pub superseded: Vec<String>,
 }
 
@@ -325,6 +343,10 @@ pub enum Read {
     /// the command is accepted. Needs no settings: an empty list is an answer, not a
     /// guess, since nothing pending can exist before the doc is restored.
     Pending,
+    /// Everything this identity keeps, oldest pinned first: each pin record as the doc holds
+    /// it, with the `target` a `pin` or `unpin` names it by. A pin that will not read is left
+    /// out rather than costing the rest.
+    Pins,
 }
 
 /// What kind of failure an error is, for a client to act on.
@@ -1325,6 +1347,67 @@ pub fn plan(
             },
         ),
 
+        Command::Pin { target } => {
+            target.pinnable().map_err(invalid)?;
+            Ok(pending_create(
+                id,
+                crate::pending::Work::Pin {
+                    target: target.clone(),
+                    pinned_at: now.into(),
+                    pin: None,
+                    removed: None,
+                },
+                now,
+            ))
+        }
+
+        Command::Unpin { target } => {
+            let mut writes: Vec<Write> = local
+                .superseded
+                .iter()
+                .filter(|older| older.as_str() != id)
+                .map(|older| Write::Cancel {
+                    collection: pin_derive::PENDING_COLLECTION.into(),
+                    rkey: pin_derive::pending_rkey(older),
+                })
+                .collect();
+            let mut planned = pending_create(
+                id,
+                crate::pending::Work::Unpin {
+                    target: target.clone(),
+                    removed: None,
+                },
+                now,
+            );
+            writes.append(&mut planned.writes);
+            planned.writes = writes;
+            Ok(planned)
+        }
+
+        Command::RecordLibraryItem { item } => {
+            let pin = crate::pins::PinnedRecord {
+                object_id: item.id.clone(),
+                item: item.clone(),
+                channel: crate::pins::PinnedChannel {
+                    author_handle: String::new(),
+                    channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
+                    name: crate::pins::LIBRARY_CHANNEL_NAME.into(),
+                },
+                attachment_object_ids: Vec::new(),
+                origin: None,
+                pinned_at: now.into(),
+            };
+            Ok(changed(
+                vec![Write::Put {
+                    collection: pin_derive::PINNED_COLLECTION.into(),
+                    rkey: pin.rkey(),
+                    value: crate::pins::sealed(app_key, &pin)
+                        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?,
+                }],
+                Vec::new(),
+            ))
+        }
+
         Command::Cancel { command_id } => match &local.pending {
             None => Ok(unchanged()),
             Some(held) if held.cancelled => Ok(unchanged()),
@@ -1363,6 +1446,10 @@ pub fn plan(
                 work: crate::pending::Work::Unblock { .. },
                 ..
             }) => Err(invalid("an unblock is undone by blocking again")),
+            Some(crate::pending::Pending {
+                work: crate::pending::Work::Unpin { .. },
+                ..
+            }) => Err(invalid("an unpin is undone by pinning again")),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),
@@ -1529,9 +1616,19 @@ async fn run(
     Ok(planned.ok)
 }
 
-/// The pending commands a repost or unrepost replaces: those for the same target in the same
-/// channel. Nothing for any other command.
+/// The pending commands a repost or unrepost replaces — those for the same target in the same
+/// channel — and the pins an unpin cancels, of the same thing. Nothing for any other command.
 pub fn superseded(command: &Command, pending: &[(String, crate::pending::Pending)]) -> Vec<String> {
+    if let Command::Unpin { target } = command {
+        return pending
+            .iter()
+            .filter(|(_, p)| {
+                matches!(&p.work, crate::pending::Work::Pin { target: t, .. } if t == target)
+                    && !p.cancelled
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+    }
     let (Command::Repost {
         channel_id, target, ..
     }
@@ -1607,7 +1704,7 @@ async fn local_for(
         _ => None,
     };
     let superseded = match command {
-        Command::Repost { .. } | Command::Unrepost { .. } => superseded(
+        Command::Repost { .. } | Command::Unrepost { .. } | Command::Unpin { .. } => superseded(
             command,
             &crate::pending::list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
                 .await
@@ -1825,6 +1922,19 @@ pub fn read_over(
                 })
                 .collect(),
         )),
+        Ok(Read::Pins) => {
+            let key = pin_derive::pinned_key(app_key);
+            Ok(crate::pins::view(
+                entries
+                    .into_iter()
+                    .filter(|e| e.collection == pin_derive::PINNED_COLLECTION)
+                    .filter_map(|e| {
+                        let json = pin_crypto::decrypt(&key, &e.value).ok()?;
+                        serde_json::from_slice(&json).ok()
+                    })
+                    .collect(),
+            ))
+        }
     };
     answer(None, outcome)
 }
@@ -1846,6 +1956,7 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 o.remove("channelKey");
                 o.remove("undo");
                 o.remove("done");
+                o.remove("pin");
                 if matches!(
                     p.work,
                     crate::pending::Work::PublishPost { .. }
@@ -1898,6 +2009,10 @@ pub async fn read(ctx: &GestureContext, request: &str) -> String {
             .await
             .map(pending_view)
             .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
+        Ok(Read::Pins) => crate::pins::read_pins(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+            .await
+            .map(|held| crate::pins::view(held.pins.into_iter().map(|(_, p)| p).collect()))
+            .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
     };
     answer(None, outcome)
 }
@@ -1911,6 +2026,7 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
             c
         }
         Read::Pending => vec![pin_derive::PENDING_COLLECTION],
+        Read::Pins => vec![pin_derive::PINNED_COLLECTION],
     }
 }
 
@@ -2549,5 +2665,180 @@ mod tests {
             assert!(got.contains(&c), "{c}");
         }
         assert!(got.contains(&pin_derive::RESTORED_COLLECTION));
+    }
+
+    fn their_post() -> crate::pins::PinTarget {
+        crate::pins::PinTarget {
+            channel_id: "theirchannel0001".into(),
+            published_at: "2026-11-01T00:00:00.000Z".into(),
+            comment: None,
+            file: None,
+        }
+    }
+
+    fn pending_of(work: crate::pending::Work) -> crate::pending::Pending {
+        crate::pending::Pending {
+            work,
+            at: NOW.into(),
+            last_error: None,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn an_unpin_cancels_the_pins_of_the_same_thing_still_pending() {
+        let pin = |target| {
+            pending_of(crate::pending::Work::Pin {
+                target,
+                pinned_at: NOW.into(),
+                pin: None,
+                removed: None,
+            })
+        };
+        let mut other = their_post();
+        other.published_at = "2026-11-02T00:00:00.000Z".into();
+        let pending = vec![
+            ("same".to_string(), pin(their_post())),
+            ("other".to_string(), pin(other)),
+        ];
+        let command = Command::Unpin {
+            target: their_post(),
+        };
+        let local = Local {
+            superseded: superseded(&command, &pending),
+            ..Local::default()
+        };
+        assert_eq!(local.superseded, ["same"]);
+        let planned = plan(&[1u8; 32], "u1", &command, None, &local, NOW).unwrap();
+        assert_eq!(
+            planned.writes[0],
+            Write::Cancel {
+                collection: pin_derive::PENDING_COLLECTION.into(),
+                rkey: pin_derive::pending_rkey("same"),
+            }
+        );
+        assert!(matches!(
+            &planned.writes[1],
+            Write::Create { rkey, .. } if rkey == &pin_derive::pending_rkey("u1")
+        ));
+        assert_eq!(planned.writes.len(), 2);
+    }
+
+    #[test]
+    fn a_pin_is_accepted_and_refused_for_the_library() {
+        let pin = Command::Pin {
+            target: their_post(),
+        };
+        let planned = plan(&[1u8; 32], "p1", &pin, None, &Local::default(), NOW).unwrap();
+        assert_eq!(planned.asks, [Ask::Pending]);
+        let library = Command::Pin {
+            target: crate::pins::PinTarget {
+                channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
+                ..their_post()
+            },
+        };
+        let refused = plan(&[1u8; 32], "p2", &library, None, &Local::default(), NOW).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn an_unpin_cannot_be_cancelled_and_a_pin_can() {
+        let cancel = Command::Cancel {
+            command_id: "x".into(),
+        };
+        let unpin = Local {
+            pending: Some(pending_of(crate::pending::Work::Unpin {
+                target: their_post(),
+                removed: None,
+            })),
+            ..Local::default()
+        };
+        assert_eq!(
+            plan(&[1u8; 32], "c1", &cancel, None, &unpin, NOW)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Invalid
+        );
+        let pin = Local {
+            pending: Some(pending_of(crate::pending::Work::Pin {
+                target: their_post(),
+                pinned_at: NOW.into(),
+                pin: None,
+                removed: None,
+            })),
+            ..Local::default()
+        };
+        assert!(matches!(
+            plan(&[1u8; 32], "c2", &cancel, None, &pin, NOW)
+                .unwrap()
+                .writes[..],
+            [Write::Cancel { .. }]
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_library_item_recorded_reads_back_as_a_pin_with_its_target() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let c = ctx(&me);
+        call(&c, r#"{"id":"r0","command":{"verb":"mark-restored"}}"#, NOW).await;
+        let item = serde_json::json!({
+            "id": "obj1",
+            "itemURL": "sia://obj1",
+            "type": "file",
+            "title": "notes.txt",
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "mimeType": "text/plain",
+            "byteSize": 5,
+        });
+        let request = serde_json::json!({
+            "id": "l1",
+            "command": { "verb": "record-library-item", "item": item },
+        })
+        .to_string();
+        let answered = json(&call(&c, &request, NOW).await);
+        assert!(answered.get("error").is_none(), "{answered}");
+
+        let pins = json(&read(&c, r#"{"read":"pins"}"#).await);
+        let pin = &pins["ok"][0];
+        assert_eq!(pin["objectID"], "obj1");
+        assert_eq!(pin["channel"]["channelID"], crate::pins::LIBRARY_CHANNEL_ID);
+        assert_eq!(pin["pinnedAt"], NOW);
+        assert_eq!(
+            pin["target"],
+            serde_json::json!({
+                "channelID": crate::pins::LIBRARY_CHANNEL_ID,
+                "publishedAt": "2026-11-01T00:00:00.000Z",
+            })
+        );
+
+        // The fake's route reads the same records the same way.
+        let held = crate::list_rkeys(&me.doc, me.author_id, pin_derive::PINNED_COLLECTION)
+            .await
+            .unwrap();
+        let mut entries = Vec::new();
+        for rkey in held {
+            let raw = crate::read_record(
+                &me.doc,
+                &me.blobs,
+                me.author_id,
+                pin_derive::PINNED_COLLECTION,
+                &rkey,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            entries.push(crate::settings::Entry {
+                collection: pin_derive::PINNED_COLLECTION.into(),
+                rkey,
+                value: String::from_utf8(raw).unwrap(),
+            });
+        }
+        let over = json(&read_over(&me.app_key, r#"{"read":"pins"}"#, entries, true));
+        assert_eq!(over["ok"], pins["ok"]);
+        assert_eq!(
+            read_collections(&Read::Pins),
+            [pin_derive::PINNED_COLLECTION]
+        );
     }
 }
