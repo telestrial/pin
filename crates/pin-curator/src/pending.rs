@@ -346,6 +346,16 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Vec<String>>,
     },
+    /// Keep every post of a channel as it reads now: a `pin` of each not already kept.
+    PinChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Stop keeping every post of a channel: an `unpin` of each kept or being pinned.
+    UnpinChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
 }
 
 /// A picked image for a new channel: the staged file and its type.
@@ -550,6 +560,14 @@ impl Work {
     pub fn pin_target(&self) -> Option<&crate::pins::PinTarget> {
         match self {
             Work::Pin { target, .. } | Work::Unpin { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The channel a channel pin or unpin is of. A later one of the same channel waits for it.
+    pub fn channel_press(&self) -> Option<&str> {
+        match self {
+            Work::PinChannel { channel_id } | Work::UnpinChannel { channel_id } => Some(channel_id),
             _ => None,
         }
     }
@@ -851,6 +869,8 @@ pub async fn finish<P: Publisher>(
             Work::Unblock { .. } => unblock(ctx, id, pending, now).await?,
             Work::Pin { .. } => pin(ctx, id, pending, now).await?,
             Work::Unpin { .. } => unpin(ctx, id, pending).await?,
+            Work::PinChannel { .. } => pin_channel(ctx, id, &pending, now).await?,
+            Work::UnpinChannel { .. } => unpin_channel(ctx, id, &pending, now).await?,
         }
     }
     delete_record(
@@ -3407,6 +3427,163 @@ async fn unpin<P: Publisher>(
             write_pending(ctx, id, &pending).await?;
             return Err(format!("{} object(s) not deleted yet", failed.len()));
         }
+    }
+    Ok(())
+}
+
+/// Whether a channel pin or unpin of `channel_id` accepted before this one is pending: each
+/// waits for the one before it, as a pin of one post does.
+async fn earlier_channel_press_pending<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    at: &str,
+    channel_id: &str,
+) -> Result<bool, String> {
+    Ok(list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+        .await?
+        .iter()
+        .any(|(other, p)| {
+            other != id
+                && (p.at.as_str(), other.as_str()) < (at, id)
+                && p.work.channel_press() == Some(channel_id)
+        }))
+}
+
+/// A target as part of a sub-command's id: the whole of it, so no two targets share one —
+/// a post and one of its files share a `publishedAt`. `sub_id` hashes what an id cannot hold.
+fn target_part(target: &crate::pins::PinTarget) -> String {
+    serde_json::to_string(target).expect("a target serializes")
+}
+
+/// The steps of a channel pin, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier pin or unpin of the same channel is pending.
+/// 2. READ the channel now, and send a `pin` of each post not already kept as it reads and
+///    not already pending — each its own pending command, with an id of this one's, so a
+///    resend after a crash is the same command and every rule of a pin is the pin's.
+async fn pin_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    pending: &Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::PinChannel { channel_id } = &pending.work else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_channel_press_pending(ctx, id, &pending.at, channel_id).await? {
+        return Err(WAITING_ON_EARLIER_PIN.into());
+    }
+    let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .ok_or("settings not loaded yet")?;
+    let (k, author) = channel_to_read(ctx, &settings, channel_id)
+        .await
+        .ok_or_else(|| format!("{channel_id}: no key held for this channel"))?;
+    let items = match ctx.publisher.read_channel(&k, &author, now).await {
+        crate::ChannelVisit::Read { manifest, .. } => {
+            serde_json::from_value::<pin_manifest::ChannelManifest>(manifest)
+                .map_err(|e| format!("{channel_id}: manifest will not read: {e}"))?
+                .items
+        }
+        crate::ChannelVisit::Unreachable { reason } => {
+            return Err(format!("{channel_id}: could not be read: {reason}"))
+        }
+        crate::ChannelVisit::Gone { .. } => {
+            return Err(format!("{channel_id}: the channel is gone"))
+        }
+        _ => {
+            return Err(format!(
+                "{channel_id}: its posts are not readable from here"
+            ))
+        }
+    };
+    let held = crate::pins::read_pins(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+        .await?
+        .pins;
+    let pending_pins: Vec<crate::pins::PinTarget> =
+        list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+            .await?
+            .into_iter()
+            .filter(|(_, p)| !p.cancelled)
+            .filter_map(|(_, p)| match p.work {
+                Work::Pin { target, .. } => Some(target),
+                _ => None,
+            })
+            .collect();
+    for item in &items {
+        let target = crate::pins::PinTarget {
+            channel_id: channel_id.clone(),
+            published_at: item.published_at.clone(),
+            comment: None,
+            file: None,
+        };
+        let current = held
+            .iter()
+            .any(|(_, p)| p.target() == target && same_version(&p.item, item));
+        if current || pending_pins.contains(&target) {
+            continue;
+        }
+        send(
+            ctx,
+            &sub_id(id, &format!("pin-{}", target_part(&target))),
+            serde_json::json!({ "verb": "pin", "target": target }),
+            now,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The steps of a channel unpin, in order. Each can run again after a crash:
+///
+/// 1. Wait while an earlier pin or unpin of the same channel is pending.
+/// 2. Send an `unpin` of each post of the channel kept or being pinned — an unpin cancels a
+///    pin of the same post still pending. Its files kept on their own, and its comments, stay:
+///    those are separate keeps.
+async fn unpin_channel<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    pending: &Pending,
+    now: &str,
+) -> Result<(), String> {
+    let Work::UnpinChannel { channel_id } = &pending.work else {
+        unreachable!("finish dispatches on the verb");
+    };
+    if earlier_channel_press_pending(ctx, id, &pending.at, channel_id).await? {
+        return Err(WAITING_ON_EARLIER_PIN.into());
+    }
+    let mut targets: std::collections::BTreeSet<crate::pins::PinTarget> =
+        crate::pins::read_pins(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+            .await?
+            .pins
+            .into_iter()
+            .filter(|(_, p)| &p.channel.channel_id == channel_id)
+            .map(|(_, p)| p.target())
+            .collect();
+    targets.extend(
+        list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
+            .await?
+            .into_iter()
+            .filter(|(_, p)| !p.cancelled)
+            .filter_map(|(_, p)| match p.work {
+                Work::Pin { target, .. }
+                    if &target.channel_id == channel_id
+                        && target.comment.is_none()
+                        && target.file.is_none() =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            }),
+    );
+    for target in targets {
+        send(
+            ctx,
+            &sub_id(id, &format!("unpin-{}", target_part(&target))),
+            serde_json::json!({ "verb": "unpin", "target": target }),
+            now,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -9051,6 +9228,180 @@ mod tests {
             .unwrap();
             directory_pass(&s.me).await;
             assert!(s.endorsed(pin_engagement::KIND_PIN, &stale).await);
+        }
+
+        fn pending_pins(pending: &[(String, Pending)]) -> Vec<(PinTarget, bool)> {
+            pending
+                .iter()
+                .filter_map(|(_, p)| match &p.work {
+                    Work::Pin { target, .. } => Some((target.clone(), p.cancelled)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_channel_pin_sends_a_pin_of_each_post_not_kept_and_they_keep_it() {
+            let s = scene().await;
+            s.accept_work(
+                "c1",
+                Work::PinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(
+                pending_pins(&s.pending().await),
+                [(target(false, None), false)],
+                "one pin, of the one post"
+            );
+            assert!(pinned(&s).is_empty(), "the channel pin pins nothing itself");
+
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert_eq!(held(&s).await.len(), 1);
+
+            // Kept as it reads: a second channel pin sends nothing.
+            s.accept_work(
+                "c2",
+                Work::PinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 1);
+            assert!(s.pending().await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_channel_pin_brings_an_older_copy_up_to_date() {
+            let s = scene().await;
+            let mut old = held_post();
+            old.item.item_url = "sia://old-body".into();
+            crate::pins::write_pin(&s.me.doc, s.me.author_id, &s.me.app_key, &old)
+                .await
+                .unwrap();
+            s.accept_work(
+                "c1",
+                Work::PinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            pass(&s, &mut HashMap::new(), 0).await;
+            assert_eq!(
+                pending_pins(&s.pending().await),
+                [(target(false, None), false)]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_channel_unpin_lets_its_posts_go_and_keeps_its_files() {
+            let s = scene().await;
+            s.accept_work("p1", pin_of(target(false, None))).await;
+            s.accept_work(
+                "p2",
+                Work::Pin {
+                    target: target(false, Some("hash-their-photo")),
+                    pinned_at: "2026-11-19T12:01:00.000Z".into(),
+                    pin: None,
+                    removed: None,
+                },
+            )
+            .await;
+            assert_eq!(pass(&s, &mut HashMap::new(), 0).await.finished, 2);
+            // A pin of another post, still pending when the channel is let go.
+            let mut later = target(false, None);
+            later.published_at = "2026-11-05T00:00:00.000Z".into();
+            s.accept_work("p3", pin_of(later.clone())).await;
+
+            s.accept_work(
+                "u1",
+                Work::UnpinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            let u1 = s
+                .pending()
+                .await
+                .into_iter()
+                .find(|(id, _)| id == "u1")
+                .unwrap()
+                .1;
+            finish(&s.ctx(), "u1", u1, NOW).await.unwrap();
+
+            let pending = s.pending().await;
+            assert!(
+                pending_pins(&pending).contains(&(later, true)),
+                "the pending pin is cancelled"
+            );
+            let unpins: Vec<PinTarget> = pending
+                .iter()
+                .filter_map(|(_, p)| match &p.work {
+                    Work::Unpin { target, .. } => Some(target.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(unpins.len(), 2, "the kept post and the pending one");
+            assert!(unpins.contains(&target(false, None)));
+
+            let mut schedule = HashMap::new();
+            pass(&s, &mut schedule, 0).await;
+            pass(&s, &mut schedule, 3600).await;
+            let held = held(&s).await;
+            assert_eq!(held.len(), 1, "the file kept on its own stays");
+            assert_eq!(held[0].target(), target(false, Some("hash-their-photo")));
+        }
+
+        #[tokio::test]
+        async fn a_channel_pin_waits_for_an_earlier_press_of_the_same_channel() {
+            let s = scene().await;
+            s.accept_work(
+                "a-unpin",
+                Work::UnpinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            s.accept_work(
+                "b-pin",
+                Work::PinChannel {
+                    channel_id: theirs(),
+                },
+            )
+            .await;
+            let b = s
+                .pending()
+                .await
+                .into_iter()
+                .find(|(id, _)| id == "b-pin")
+                .unwrap()
+                .1;
+            assert_eq!(
+                finish(&s.ctx(), "b-pin", b, NOW).await,
+                Err(WAITING_ON_EARLIER_PIN.to_string())
+            );
+        }
+
+        #[tokio::test]
+        async fn a_channel_of_ones_own_is_not_pinned() {
+            let s = scene().await;
+            let refused = crate::api::plan(
+                &s.me.app_key,
+                "c1",
+                &crate::api::Command::PinChannel {
+                    channel_id: s.main_id(),
+                },
+                crate::settings::read(&s.me.doc, &s.me.blobs, s.me.author_id, &s.me.app_key)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                &Default::default(),
+                NOW,
+            )
+            .unwrap_err();
+            assert_eq!(refused.kind, crate::api::ErrorKind::Invalid);
         }
     }
 }

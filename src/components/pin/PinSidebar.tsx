@@ -60,7 +60,11 @@ function PendingRow({
                             ? 'Pinning'
                             : c.verb === 'unpin'
                               ? 'Unpinning'
-                              : 'Deleting a post'
+                              : c.verb === 'pin-channel'
+                                ? 'Pinning a channel'
+                                : c.verb === 'unpin-channel'
+                                  ? 'Unpinning a channel'
+                                  : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
@@ -97,7 +101,11 @@ function PendingRow({
                       ? 'Keeping it…'
                       : c.verb === 'unpin'
                         ? 'Letting it go…'
-                        : 'Taking it down everywhere…'
+                        : c.verb === 'pin-channel'
+                          ? 'Reading its posts…'
+                          : c.verb === 'unpin-channel'
+                            ? 'Letting its posts go…'
+                            : 'Taking it down everywhere…'
   const failing =
     !c.cancelled &&
     !!c.lastError &&
@@ -164,6 +172,72 @@ function PendingRow({
           />
         </div>
       )}
+    </li>
+  )
+}
+
+type PostPins = {
+  key: string
+  verb: 'pin' | 'unpin'
+  commands: PendingCommand[]
+}
+
+/** Pins or unpins of several posts of one channel, as one row: a channel's pin sends one
+ *  per post, and a row each would bury everything else in flight. */
+function groupPostPins(
+  commands: readonly PendingCommand[],
+): (PendingCommand | PostPins)[] {
+  const groups = new Map<string, PostPins>()
+  for (const c of commands) {
+    if (
+      (c.verb === 'pin' || c.verb === 'unpin') &&
+      !c.target.comment &&
+      !c.target.file
+    ) {
+      const key = `${c.verb}:${c.target.channelID}`
+      const g = groups.get(key) ?? { key, verb: c.verb, commands: [] }
+      g.commands.push(c)
+      groups.set(key, g)
+    }
+  }
+  const out: (PendingCommand | PostPins)[] = []
+  const placed = new Set<string>()
+  for (const c of commands) {
+    const g =
+      c.verb === 'pin' || c.verb === 'unpin'
+        ? groups.get(`${c.verb}:${c.target.channelID}`)
+        : undefined
+    if (!g || g.commands.length < 2 || !g.commands.includes(c)) {
+      out.push(c)
+      continue
+    }
+    if (placed.has(g.key)) continue
+    placed.add(g.key)
+    out.push(g)
+  }
+  return out
+}
+
+/** Several posts of one channel being pinned or let go. */
+function PostPinsRow({ verb, commands }: PostPins) {
+  const n = commands.length
+  const title = `${verb === 'pin' ? 'Pinning' : 'Unpinning'} ${n} posts`
+  const error = commands.find(
+    (c) =>
+      !c.cancelled && c.lastError && c.lastError !== WAITING_ON_EARLIER_PIN,
+  )?.lastError
+  return (
+    <li className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60">
+      <p className="text-xs font-medium text-neutral-900 truncate">{title}</p>
+      <p
+        className={`text-[10px] truncate ${error ? 'text-red-600' : 'text-neutral-500'}`}
+      >
+        {error
+          ? `Retrying — ${error}`
+          : verb === 'pin'
+            ? 'Keeping them…'
+            : 'Letting them go…'}
+      </p>
     </li>
   )
 }
@@ -468,13 +542,17 @@ export function PinSidebar({
             In flight
           </h2>
           <ul aria-label="Upload queue">
-            {pendingCommands.map((c) => (
-              <PendingRow
-                key={c.id}
-                command={c}
-                progress={uploadProgress[c.id]}
-              />
-            ))}
+            {groupPostPins(pendingCommands).map((row) =>
+              'commands' in row ? (
+                <PostPinsRow {...row} key={row.key} />
+              ) : (
+                <PendingRow
+                  key={row.id}
+                  command={row}
+                  progress={uploadProgress[row.id]}
+                />
+              ),
+            )}
             {inFlight.map((task) => {
               const stateColor =
                 task.state === 'failed'

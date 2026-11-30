@@ -4,7 +4,7 @@ import { isValidAttachment } from '../../core/types'
 import { usePendingStore } from '../../stores/pending'
 import { usePinStore } from '../../stores/pin'
 import type { HeldPin, PendingCommand } from '../api'
-import { pendingPresses, postTarget, targetKey } from '../pins'
+import { pinPresses, postTarget, pressOf } from '../pins'
 
 // Channel-level pin state, derived from the per-item pins of the current
 // manifest — the membership-drift analog of usePinState's content-drift.
@@ -24,23 +24,26 @@ export function computeChannelPinState(
   pending: readonly PendingCommand[] = [],
 ): PinState {
   if (items.length === 0) return 'pinnable'
-  const presses = pendingPresses(pending)
-  const mine = pinned.filter(
-    (p) =>
-      p.channel.channelID === channelID &&
-      presses.get(targetKey(p.target)) !== false,
-  )
+  const presses = pinPresses(pending)
 
   let heldAny = 0
   let heldCurrent = 0
   for (const item of items) {
-    // A pin pending is kept and current: it pins the version the channel shows.
-    if (presses.get(targetKey(postTarget(channelID, item.publishedAt)))) {
+    const press = pressOf(presses, postTarget(channelID, item.publishedAt))
+    // Let go, or about to be.
+    if (press === false) continue
+    // A pin pending — of the post, or of its channel — is kept and current: it pins the
+    // version the channel shows.
+    if (press === true) {
       heldAny++
       heldCurrent++
       continue
     }
-    const pin = mine.find((p) => p.item.publishedAt === item.publishedAt)
+    const pin = pinned.find(
+      (p) =>
+        p.channel.channelID === channelID &&
+        p.item.publishedAt === item.publishedAt,
+    )
     if (!pin) continue
     heldAny++
     const drifted =

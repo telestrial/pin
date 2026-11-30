@@ -1,11 +1,11 @@
 // Pinning a whole channel of somebody else's, as the screen sees it.
 //
-// Until a channel's pin is a command of its own, the channel's pin button sends one `pin`
-// per post not already kept as it reads, and one `unpin` per post kept. What this tier owns
-// is which commands a press sends and the channel's pin showing them at once; the Curator's
-// side of each is tested in `pin_curator::pending`.
+// A press is one command, `pin-channel` or `unpin-channel`; the Curator reads the channel and
+// sends a `pin` of each post not kept as it reads, or an `unpin` of each kept — tested in
+// `pin_curator::pending`. What this tier owns is the command a press sends and the channel's
+// pin showing it at once.
 
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,8 +26,10 @@ vi.mock('../lib/api', async () =>
 )
 
 import { ChannelView } from '../components/channel/ChannelView'
+import { PinSidebar } from '../components/pin/PinSidebar'
 import type { ItemRef, SubscriptionRef } from '../core/types'
 import { useFeedStore } from '../stores/feed'
+import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
   authorCreateChannel,
@@ -95,28 +97,22 @@ async function setup(): Promise<{
   return { alice, bob, channel, sub, posts: [one, two] }
 }
 
-/** The posts each pending command of `verb` names, in sorted order. */
-function named(verb: 'pin' | 'unpin'): string[] {
-  return pendingWork()
-    .filter((w) => w.verb === verb)
-    .map((w) => (w.target as { publishedAt: string }).publishedAt)
-    .sort()
-}
-
 describe('integration: channel pin', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
   })
 
-  it('pins every post, and shows the channel kept at once', async () => {
-    const { posts } = await setup()
+  it('asks the Curator to pin the channel, and shows it kept at once', async () => {
+    const { channel } = await setup()
     const pinBtn = await screen.findByTitle(/Pin this channel to your storage/)
     expect(pinBtn).toHaveAttribute('aria-pressed', 'false')
 
     await userEvent.click(pinBtn)
 
-    expect(named('pin')).toEqual(posts.map((p) => p.publishedAt).sort())
+    expect(pendingWork()).toEqual([
+      { verb: 'pin-channel', channelID: channel.channelID },
+    ])
     await waitFor(() =>
       expect(screen.getByTitle(/Unpin this channel/)).toHaveAttribute(
         'aria-pressed',
@@ -125,7 +121,7 @@ describe('integration: channel pin', () => {
     )
   })
 
-  it('catches up by pinning only the post not kept as it reads', async () => {
+  it('catches up with the same command once a post is not kept as it reads', async () => {
     const { alice, bob, channel, sub, posts } = await setup()
     for (const item of posts)
       await holdPin(bob, {
@@ -142,16 +138,19 @@ describe('integration: channel pin', () => {
     await screen.findByTitle(/Unpin this channel/)
 
     await tickMs()
-    const three = await publishTextPost(alice, channel, 'post three')
+    await publishTextPost(alice, channel, 'post three')
     await act(async () => {
       await useFeedStore.getState().refreshChannel(sub)
     })
     await userEvent.click(await screen.findByTitle(/Catch up — pin new items/))
 
-    expect(named('pin')).toEqual([three.publishedAt])
+    expect(pendingWork()).toEqual([
+      { verb: 'pin-channel', channelID: channel.channelID },
+    ])
+    await screen.findByTitle(/Unpin this channel/)
   })
 
-  it('unpins every post kept, through the confirm', async () => {
+  it('unpins the channel through the confirm, and shows it let go at once', async () => {
     const { alice, bob, channel, posts } = await setup()
     for (const item of posts)
       await holdPin(bob, {
@@ -172,11 +171,43 @@ describe('integration: channel pin', () => {
       await screen.findByRole('button', { name: 'Unpin all' }),
     )
 
-    expect(named('unpin')).toEqual(posts.map((p) => p.publishedAt).sort())
+    expect(pendingWork()).toEqual([
+      { verb: 'unpin-channel', channelID: channel.channelID },
+    ])
     await waitFor(() =>
       expect(
         screen.getByTitle(/Pin this channel to your storage/),
       ).toBeInTheDocument(),
     )
+  })
+
+  it('shows the pins a channel pin sends as one row in the sidebar', async () => {
+    const { channel, posts } = await setup()
+    render(<PinSidebar />)
+    const at = new Date().toISOString()
+    usePendingStore.getState().apply([
+      ...posts.map((p, i) => ({
+        verb: 'pin' as const,
+        target: { channelID: channel.channelID, publishedAt: p.publishedAt },
+        pinnedAt: at,
+        id: `p${i}`,
+        at,
+      })),
+      {
+        verb: 'pin' as const,
+        target: {
+          channelID: channel.channelID,
+          publishedAt: posts[0].publishedAt,
+          file: 'bafkfile',
+        },
+        pinnedAt: at,
+        id: 'file',
+        at,
+      },
+    ])
+
+    const queue = await screen.findByRole('list', { name: 'Upload queue' })
+    expect(within(queue).getByText('Pinning 2 posts')).toBeInTheDocument()
+    expect(within(queue).getAllByText(/^Pinning/)).toHaveLength(2)
   })
 })

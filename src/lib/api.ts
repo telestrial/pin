@@ -151,6 +151,11 @@ export type Command =
    *  for a file saved straight to the library). Accepted at once; a pin of it still pending
    *  is cancelled. Pressing pin again undoes it. */
   | { verb: 'unpin'; target: PinTarget }
+  /** Keep every post of somebody else's channel as it reads now. Accepted at once; the
+   *  Curator reads the channel and pins each post not already kept. */
+  | { verb: 'pin-channel'; channelID: string }
+  /** Stop keeping every post of a channel; a file or comment of it kept on its own stays. */
+  | { verb: 'unpin-channel'; channelID: string }
   /** INTERIM, until saving to the library is its own command: record a file this identity
    *  has just uploaded as kept in its library. */
   | { verb: 'record-library-item'; item: ItemRef }
@@ -317,6 +322,8 @@ export type PendingCommand = (
   | { verb: 'unblock'; did: string }
   | { verb: 'pin'; target: PinTarget; pinnedAt: string }
   | { verb: 'unpin'; target: PinTarget }
+  | { verb: 'pin-channel'; channelID: string }
+  | { verb: 'unpin-channel'; channelID: string }
   | {
       verb: 'edit-channel'
       channelID: string

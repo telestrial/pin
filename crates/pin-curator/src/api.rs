@@ -292,6 +292,21 @@ pub enum Command {
     /// cancelled. Not cancellable: pressing pin again undoes it.
     Unpin { target: crate::pins::PinTarget },
 
+    /// Keep every post of somebody else's channel as it reads now. ACCEPTED here; the pending
+    /// loop reads the channel and sends a `pin` of each post not already kept, each its own
+    /// pending command. Not cancellable: unpinning the channel undoes it.
+    PinChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+
+    /// Stop keeping every post of a channel: the pending loop sends an `unpin` of each kept or
+    /// being pinned. A file or comment of it kept on its own stays. Not cancellable.
+    UnpinChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+
     /// INTERIM, until saving to the library is a command of its own: record a file this
     /// identity has just uploaded as kept in its library. The upload put the bytes in this
     /// identity's scope, so there is nothing to pin.
@@ -1384,6 +1399,27 @@ pub fn plan(
             Ok(planned)
         }
 
+        Command::PinChannel { channel_id } | Command::UnpinChannel { channel_id } => {
+            if held
+                .own_channels
+                .iter()
+                .any(|c| &c.channel_id == channel_id)
+            {
+                return Err(invalid(
+                    "a channel of this identity's own is kept already; delete it to let it go",
+                ));
+            }
+            let channel_id = channel_id.clone();
+            Ok(pending_create(
+                id,
+                match command {
+                    Command::PinChannel { .. } => crate::pending::Work::PinChannel { channel_id },
+                    _ => crate::pending::Work::UnpinChannel { channel_id },
+                },
+                now,
+            ))
+        }
+
         Command::RecordLibraryItem { item } => {
             let pin = crate::pins::PinnedRecord {
                 object_id: item.id.clone(),
@@ -1450,6 +1486,11 @@ pub fn plan(
                 work: crate::pending::Work::Unpin { .. },
                 ..
             }) => Err(invalid("an unpin is undone by pinning again")),
+            Some(crate::pending::Pending {
+                work:
+                    crate::pending::Work::PinChannel { .. } | crate::pending::Work::UnpinChannel { .. },
+                ..
+            }) => Err(invalid("a channel's pin is undone by pressing it again")),
             Some(_) => Ok(changed(
                 vec![Write::Cancel {
                     collection: pin_derive::PENDING_COLLECTION.into(),

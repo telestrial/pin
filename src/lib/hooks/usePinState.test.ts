@@ -170,6 +170,51 @@ describe('computePinState', () => {
     expect(computePinState(input(), [], [], presses)).toBe('pinnable')
   })
 
+  it("a press of the post's whole channel counts, the later press winning", () => {
+    const channelPress = (
+      verb: 'pin-channel' | 'unpin-channel',
+      at: string,
+    ): PendingCommand => ({ verb, channelID: CHANNEL, id: verb, at })
+    expect(
+      computePinState(
+        input(),
+        [],
+        [],
+        [channelPress('pin-channel', '2026-05-15T12:00:00Z')],
+      ),
+    ).toBe('pinned')
+    expect(
+      computePinState(
+        input(),
+        [],
+        [makePin({ item: makeItem() })],
+        [channelPress('unpin-channel', '2026-05-15T12:00:00Z')],
+      ),
+    ).toBe('pinnable')
+    expect(
+      computePinState(
+        input(),
+        [],
+        [],
+        [
+          channelPress('unpin-channel', '2026-05-15T12:00:00Z'),
+          press('pin', '2026-05-15T12:00:01Z'),
+        ],
+      ),
+    ).toBe('pinned')
+    // A file of the post is kept on its own: the channel's press is not about it.
+    const file = target()
+    file.file = 'bafkfile'
+    expect(
+      computePinState(
+        input(makeItem(), file),
+        [],
+        [],
+        [channelPress('pin-channel', '2026-05-15T12:00:00Z')],
+      ),
+    ).toBe('pinnable')
+  })
+
   it('a press of another target changes nothing here', () => {
     expect(
       computePinState(

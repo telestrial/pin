@@ -222,14 +222,15 @@ export async function waitForChannelPublished(
 //
 // A pin button flips on the press — the press shows at once, ahead of the Curator doing it
 // — so a button's state says nothing about whether the bytes are kept yet. What does is the
-// command leaving the sidebar's In flight list, where each pending pin or unpin is a row
-// titled "Pinning" or "Unpinning" until its record is written or deleted. Call it after the
-// press has shown, so the row it waits out is already there.
+// command leaving the sidebar's In flight list, where every pending pin or unpin — of a
+// post, of several posts of one channel, of a whole channel — is a row whose title begins
+// "Pinning" or "Unpinning" until it is done. Call it after the press has shown, so the row
+// it waits out is already there.
 export async function waitForPinsSettled(page: Page): Promise<void> {
   await expect(
     page
       .getByRole('list', { name: 'Upload queue' })
-      .getByText(/^(Pinning|Unpinning)$/),
+      .getByText(/^(Pinning|Unpinning)\b/),
   ).toHaveCount(0, { timeout: 180_000 })
 }
 

@@ -102,6 +102,26 @@ describe('computeChannelPinState', () => {
     ).toBe('pinned')
   })
 
+  it('counts a press of the whole channel for every post', () => {
+    const at = '2026-01-04T00:00:00.000Z'
+    expect(
+      computeChannelPinState(
+        [a, b, c],
+        CH,
+        [],
+        [{ verb: 'pin-channel', channelID: CH, id: 'pc', at }],
+      ),
+    ).toBe('pinned')
+    expect(
+      computeChannelPinState(
+        [a, b],
+        CH,
+        [pin(CH, a), pin(CH, b)],
+        [{ verb: 'unpin-channel', channelID: CH, id: 'uc', at }],
+      ),
+    ).toBe('pinnable')
+  })
+
   it('counts an unpin pending as not held', () => {
     const pinned = [pin(CH, a), pin(CH, b)]
     expect(

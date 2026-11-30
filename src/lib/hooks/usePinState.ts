@@ -3,7 +3,7 @@ import { useAuthStore } from '../../stores/auth'
 import { usePendingStore } from '../../stores/pending'
 import { type PinInput, usePinStore } from '../../stores/pin'
 import type { HeldPin, PendingCommand } from '../api'
-import { pendingPresses, targetKey } from '../pins'
+import { pinPresses, pressOf, targetKey } from '../pins'
 
 // Drift-aware pin state for something a screen shows.
 //
@@ -31,9 +31,9 @@ export function computePinState(
   if (myChannels.some((c) => c.channelID === input.channel.channelID))
     return 'pinned'
 
-  const key = targetKey(input.target)
-  const press = pendingPresses(pending).get(key)
+  const press = pressOf(pinPresses(pending), input.target)
   if (press !== undefined) return press ? 'pinned' : 'pinnable'
+  const key = targetKey(input.target)
   const pin = pinned.find((p) => targetKey(p.target) === key)
   if (!pin) return 'pinnable'
   if (

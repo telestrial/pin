@@ -1,22 +1,12 @@
 import { useState } from 'react'
 import type { ChannelManifest } from '../../core/types'
-import type { PinTarget } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import {
   channelPinByteSize,
-  computeChannelPinState,
   useChannelPinState,
 } from '../../lib/hooks/useChannelPinState'
-import {
-  pendingPresses,
-  pin,
-  postTarget,
-  targetKey,
-  unpin,
-} from '../../lib/pins'
+import { pinChannel, unpinChannel } from '../../lib/pins'
 import { useAuthStore } from '../../stores/auth'
-import { usePendingStore } from '../../stores/pending'
-import { usePinStore } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { Modal } from '../ui/Modal'
 import { PinIcon } from './PinIcon'
@@ -40,14 +30,8 @@ export function ChannelPinButton({
   channelName: string
 }) {
   const client = useAuthStore((s) => s.client)
-  // Presses being sent, one per post: each is accepted by the Curator and finished in the
-  // background, so this lasts only as long as the asking.
-  const [job, setJob] = useState<{
-    done: number
-    total: number
-    mode: 'pin' | 'unpin'
-  } | null>(null)
-  const busy = !!job
+  // A press waits only for the Curator to accept it, which is the moment it shows.
+  const [busy, setBusy] = useState(false)
   const addToast = useToastStore((s) => s.addToast)
   const state = useChannelPinState(manifest, channelID)
   const [confirming, setConfirming] = useState(false)
@@ -56,94 +40,49 @@ export function ChannelPinButton({
 
   const size = channelPinByteSize(manifest)
 
-  /** Send one press per target, counting as they are accepted. */
-  async function pressAll(
-    mode: 'pin' | 'unpin',
-    targets: PinTarget[],
-  ): Promise<{ total: number; failed: number }> {
-    setJob({ done: 0, total: targets.length, mode })
-    let failed = 0
-    try {
-      for (const target of targets) {
-        try {
-          await (mode === 'pin' ? pin(target) : unpin(target))
-        } catch {
-          failed++
-        }
-        setJob((j) => (j ? { ...j, done: j.done + 1 } : j))
-      }
-    } finally {
-      setJob(null)
-    }
-    return { total: targets.length, failed }
-  }
-
+  // The Curator reads the channel and pins each post not already kept as it reads, so
+  // pinning and catching up are one press (`pin_curator::pending`).
   async function handleClick() {
     if (!client || !manifest || busy) return
     if (state === 'pinned') {
       setConfirming(true)
       return
     }
-    // Every post not already kept as it reads: a pin of a post brings an older copy up to
-    // date, so catching up and pinning are the same press.
-    const { pinned } = usePinStore.getState()
-    const { commands } = usePendingStore.getState()
-    const targets = manifest.items
-      .filter(
-        (item) =>
-          computeChannelPinState([item], channelID, pinned, commands) !==
-          'pinned',
-      )
-      .map((item) => postTarget(channelID, item.publishedAt))
-    const { total, failed } = await pressAll('pin', targets)
-    if (failed === 0) {
+    setBusy(true)
+    try {
+      await pinChannel(channelID)
       addToast(
         state === 'edited'
           ? 'Catching the channel up'
           : 'Pinning the channel to your storage',
       )
-    } else {
-      addToast(`Pinning ${total - failed} of ${total} — ${failed} failed`)
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Pin failed')
+    } finally {
+      setBusy(false)
     }
   }
 
   async function confirmUnpin() {
     setConfirming(false)
     if (!client) return
-    const { commands } = usePendingStore.getState()
-    const presses = pendingPresses(commands)
-    const targets = usePinStore
-      .getState()
-      .pinned.filter(
-        (p) =>
-          p.channel.channelID === channelID &&
-          presses.get(targetKey(p.target)) !== false,
-      )
-      .map((p) => p.target)
-    const { total, failed } = await pressAll('unpin', targets)
-    addToast(
-      failed === 0
-        ? 'Unpinning the channel'
-        : `Unpinning ${total - failed} of ${total} — ${failed} failed`,
-    )
+    setBusy(true)
+    try {
+      await unpinChannel(channelID)
+      addToast('Unpinning the channel')
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Unpin failed')
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const title = job
-    ? `${job.mode === 'unpin' ? 'Unpinning' : 'Pinning'} ${job.done}/${job.total}…`
-    : state === 'pinned'
+  const title =
+    state === 'pinned'
       ? `Unpin this channel from your storage (${formatBytes(size)})`
       : state === 'edited'
         ? `Catch up — pin new items (channel is ${formatBytes(size)})`
         : `Pin this channel to your storage (${formatBytes(size)})`
-
-  // Fill direction: pinning fills the pin bottom-up (done/total), unpinning
-  // drains it back down (remaining/total).
-  const pct =
-    job && job.total > 0
-      ? job.mode === 'unpin'
-        ? ((job.total - job.done) / job.total) * 100
-        : (job.done / job.total) * 100
-      : 0
 
   // Color axis matches the item PinButton: green = "you own it", light green
   // = "click to own it". (PinIcon uses currentColor; the button drives color +
@@ -167,7 +106,9 @@ export function ChannelPinButton({
         className={`p-1 cursor-pointer transition-all duration-300 disabled:cursor-default disabled:opacity-50 ${colorClass}`}
       >
         {busy ? (
-          <ProgressPin pct={pct} />
+          <span className="block size-6">
+            <span className="block size-6 border-2 border-neutral-300 border-t-neutral-600 rounded-full animate-spin" />
+          </span>
         ) : (
           <PinIcon state={state} aria-hidden="true" />
         )}
@@ -209,27 +150,5 @@ export function ChannelPinButton({
         </Modal>
       )}
     </>
-  )
-}
-
-// The pin glyph as a determinate progress indicator: a neutral outline with
-// a green fill rising from the bottom as `pct` climbs (0→100). The fill is a
-// bottom-anchored, height-clipped copy of the solid pin layered over the
-// outline, so the pin shape itself "fills with green" in place. Pinning
-// fills up; unpinning drains down (caller flips pct accordingly).
-function ProgressPin({ pct }: { pct: number }) {
-  const h = Math.max(0, Math.min(100, pct))
-  return (
-    <span className="relative inline-flex size-6 text-neutral-400">
-      <PinIcon state="pinnable" aria-hidden="true" />
-      <span
-        className="absolute inset-x-0 bottom-0 overflow-hidden text-green-600 transition-[height] duration-200"
-        style={{ height: `${h}%` }}
-      >
-        <span className="absolute bottom-0 left-0 inline-flex size-6">
-          <PinIcon state="pinned" aria-hidden="true" />
-        </span>
-      </span>
-    </span>
   )
 }
