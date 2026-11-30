@@ -307,10 +307,17 @@ pub enum Command {
         channel_id: String,
     },
 
-    /// INTERIM, until saving to the library is a command of its own: record a file this
-    /// identity has just uploaded as kept in its library. The upload put the bytes in this
-    /// identity's scope, so there is nothing to pin.
-    RecordLibraryItem { item: pin_manifest::ItemRef },
+    /// Keep a file the person picked in their library. ACCEPTED here, with the moment it was
+    /// saved; the pending loop uploads it from the device that staged it and records it as a
+    /// library pin, titled by its name. Cancellable until the pin is recorded.
+    SaveToLibrary {
+        #[serde(rename = "stagedID")]
+        staged_id: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(default)]
+        filename: Option<String>,
+    },
 
     /// Stop a publish that has not finished: the Curator gives back what it uploaded and
     /// drops it. A post that reaches a channel first stays published. A delete cannot be
@@ -1420,28 +1427,34 @@ pub fn plan(
             ))
         }
 
-        Command::RecordLibraryItem { item } => {
-            let pin = crate::pins::PinnedRecord {
-                object_id: item.id.clone(),
-                item: item.clone(),
-                channel: crate::pins::PinnedChannel {
-                    author_handle: String::new(),
-                    channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
-                    name: crate::pins::LIBRARY_CHANNEL_NAME.into(),
-                },
-                attachment_object_ids: Vec::new(),
-                origin: None,
-                pinned_at: now.into(),
-            };
-            Ok(changed(
-                vec![Write::Put {
-                    collection: pin_derive::PINNED_COLLECTION.into(),
-                    rkey: pin.rkey(),
-                    value: crate::pins::sealed(app_key, &pin)
-                        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?,
-                }],
-                Vec::new(),
-            ))
+        Command::SaveToLibrary {
+            staged_id,
+            mime_type,
+            filename,
+        } => {
+            if !local.staged.contains(staged_id) {
+                return Err(ApiError::new(
+                    ErrorKind::NotFound,
+                    format!("no staged file {staged_id} on this device"),
+                ));
+            }
+            Ok(Planned {
+                ok: serde_json::json!({ "savedAt": now }),
+                ..pending_create(
+                    id,
+                    crate::pending::Work::SaveToLibrary {
+                        file: crate::pending::PostFile::Staged {
+                            staged_id: staged_id.clone(),
+                            mime_type: mime_type.clone(),
+                            filename: filename.clone(),
+                        },
+                        saved_at: now.into(),
+                        device: local.device.clone(),
+                        pin: None,
+                    },
+                    now,
+                )
+            })
         }
 
         Command::Cancel { command_id } => match &local.pending {
@@ -1801,6 +1814,16 @@ async fn local_for(
             }
         }
     }
+    if let Command::SaveToLibrary { staged_id, .. } = command {
+        if staging
+            .size(staged_id)
+            .await
+            .map_err(|e| ApiError::new(ErrorKind::Failed, e))?
+            .is_some()
+        {
+            staged.insert(staged_id.clone());
+        }
+    }
     if let Command::SetProfileImages { avatar, cover } = command {
         for change in [avatar, cover].into_iter().flatten() {
             if let crate::pending::ImageChange::Set(staged_id) = change {
@@ -1997,6 +2020,9 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
                 o.remove("channelKey");
                 o.remove("undo");
                 o.remove("done");
+                if matches!(p.work, crate::pending::Work::SaveToLibrary { .. }) {
+                    o.insert("uploaded".into(), o.contains_key("pin").into());
+                }
                 o.remove("pin");
                 if matches!(
                     p.work,
@@ -2818,27 +2844,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_library_item_recorded_reads_back_as_a_pin_with_its_target() {
+    async fn a_pin_held_reads_back_with_its_target_by_either_route() {
         let world = World::new();
         let me = Identity::new(&world, 1).await;
         let c = ctx(&me);
-        call(&c, r#"{"id":"r0","command":{"verb":"mark-restored"}}"#, NOW).await;
         let item = serde_json::json!({
             "id": "obj1",
             "itemURL": "sia://obj1",
             "type": "file",
-            "title": "notes.txt",
+            "title": "notes",
             "publishedAt": "2026-11-01T00:00:00.000Z",
             "mimeType": "text/plain",
             "byteSize": 5,
         });
-        let request = serde_json::json!({
-            "id": "l1",
-            "command": { "verb": "record-library-item", "item": item },
-        })
-        .to_string();
-        let answered = json(&call(&c, &request, NOW).await);
-        assert!(answered.get("error").is_none(), "{answered}");
+        let pin: crate::pins::PinnedRecord = serde_json::from_value(serde_json::json!({
+            "item": item,
+            "channel": {
+                "authorHandle": "",
+                "channelID": crate::pins::LIBRARY_CHANNEL_ID,
+                "name": crate::pins::LIBRARY_CHANNEL_NAME,
+            },
+            "objectID": "obj1",
+            "pinnedAt": NOW,
+        }))
+        .unwrap();
+        crate::pins::write_pin(&me.doc, me.author_id, &me.app_key, &pin)
+            .await
+            .unwrap();
 
         let pins = json(&read(&c, r#"{"read":"pins"}"#).await);
         let pin = &pins["ok"][0];

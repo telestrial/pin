@@ -1,4 +1,4 @@
-import { Box, CheckCircle2, HardDrive, RotateCw, Search, X } from 'lucide-react'
+import { Box, HardDrive, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ItemRef } from '../../core/types'
 import { call, type PendingCommand } from '../../lib/api'
@@ -6,7 +6,6 @@ import { formatBytes } from '../../lib/format'
 import { useFadeCancelUnpin } from '../../lib/hooks/useFadeCancelUnpin'
 import { uploadsBytes, usePendingProgress } from '../../lib/hooks/usePending'
 import { useShownPins } from '../../lib/pins'
-import { type Action, useActionStore } from '../../stores/actionQueue'
 import { useAuthStore } from '../../stores/auth'
 import { useComposeStore } from '../../stores/compose'
 import { useFeedStore } from '../../stores/feed'
@@ -17,7 +16,6 @@ import {
   WAITING_ON_EARLIER_PIN,
 } from '../../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../../stores/pin'
-import { useStorageActivityStore } from '../../stores/storageActivity'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
@@ -64,7 +62,9 @@ function PendingRow({
                                 ? 'Pinning a channel'
                                 : c.verb === 'unpin-channel'
                                   ? 'Unpinning a channel'
-                                  : 'Deleting a post'
+                                  : c.verb === 'save-to-library'
+                                    ? 'Saving to your library'
+                                    : 'Deleting a post'
   const status = c.cancelled
     ? 'Cancelling…'
     : c.lastError === WAITING_ON_DEVICE
@@ -85,7 +85,9 @@ function PendingRow({
                       ? 'Updating the channel…'
                       : c.verb === 'edit-post'
                         ? 'Updating its channel…'
-                        : 'Adding it to its channel…'
+                        : c.verb === 'save-to-library'
+                          ? 'Adding it to your library…'
+                          : 'Adding it to its channel…'
                 : progress
                   ? `Uploading ${percentOf(progress)}%`
                   : 'Uploading…'
@@ -276,19 +278,6 @@ type LibraryEntry = {
   pinnedAt?: string
 }
 
-function taskStateLabel(action: Action): string {
-  switch (action.state) {
-    case 'pending':
-      return 'Queued'
-    case 'running':
-      return action.phase ?? 'Working'
-    case 'success':
-      return action.successLabel
-    default:
-      return 'Failed'
-  }
-}
-
 export function PinSidebar({
   onItemClick,
   onStorageClick,
@@ -301,7 +290,6 @@ export function PinSidebar({
   const account = usePinStore((s) => s.account)
   // An unpin shows at once.
   const pinned = useShownPins()
-  const tasks = useActionStore((s) => s.actions)
   // Commands the Curator is finishing, from any device of this identity. It retries them
   // itself, so a row has nothing to offer but what is happening and, while failing, why.
   // A channel being created is shown where the channel will be, in the left sidebar's
@@ -310,15 +298,12 @@ export function PinSidebar({
     (c) => c.verb !== 'create-channel',
   )
   const uploadProgress = usePendingProgress()
-  const retryTask = useActionStore((s) => s.retry)
-  const removeTask = useActionStore((s) => s.remove)
   const feedEntries = useFeedStore((s) => s.entries)
   const armedItem = useComposeStore((s) => s.armedItem)
   const toggleArm = useComposeStore((s) => s.toggle)
   const disarm = useComposeStore((s) => s.disarm)
-  const storageActive = useStorageActivityStore(
-    (s) => s.running || s.savingSettings,
-  )
+  // Lit while the Curator has anything of this identity's in flight.
+  const storageActive = usePendingStore((s) => s.commands.length > 0)
   const [query, setQuery] = useState('')
   // Click-pin → opacity transitions to 0 over FADE_MS, then unpin commits.
   // Re-click during the fade cancels (clean undo). Shared with MyStorage's
@@ -347,10 +332,6 @@ export function PinSidebar({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [armedItem, disarm])
-
-  const inFlight = [...tasks].sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  )
 
   const myChannelIDSet = useMemo(
     () => new Set(myChannels.map((c) => c.channelID)),
@@ -536,7 +517,7 @@ export function PinSidebar({
         </div>
       </section>
 
-      {(inFlight.length > 0 || pendingCommands.length > 0) && (
+      {pendingCommands.length > 0 && (
         <section className="space-y-2">
           <h2 className="text-xs font-semibold tracking-wide uppercase text-neutral-500 px-1">
             In flight
@@ -553,68 +534,6 @@ export function PinSidebar({
                 />
               ),
             )}
-            {inFlight.map((task) => {
-              const stateColor =
-                task.state === 'failed'
-                  ? 'text-red-600'
-                  : task.state === 'success'
-                    ? 'text-green-600'
-                    : 'text-neutral-500'
-              const showProgress = task.state === 'running'
-              return (
-                <li
-                  key={task.id}
-                  className="px-2 py-1.5 rounded space-y-1 bg-neutral-50/60"
-                >
-                  <div className="flex items-start gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-neutral-900 truncate">
-                        {task.title}
-                      </p>
-                      <p className={`text-[10px] ${stateColor} truncate`}>
-                        {taskStateLabel(task)}
-                        {task.state === 'success' && (
-                          <CheckCircle2 className="inline size-3 ml-1 align-text-bottom" />
-                        )}
-                        {task.error ? ` — ${task.error}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {task.state === 'failed' && (
-                        <button
-                          type="button"
-                          onClick={() => retryTask(task.id)}
-                          title="Retry"
-                          aria-label={`Retry ${task.title}`}
-                          className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100"
-                        >
-                          <RotateCw className="size-3" aria-hidden="true" />
-                        </button>
-                      )}
-                      {task.state !== 'running' && (
-                        <button
-                          type="button"
-                          onClick={() => removeTask(task.id)}
-                          title="Dismiss"
-                          aria-label={`Dismiss ${task.title}`}
-                          className="p-1 rounded text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100"
-                        >
-                          <X className="size-3" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {showProgress && (
-                    <div className="h-1 rounded-full bg-neutral-200 overflow-hidden">
-                      <div
-                        className="h-full bg-green-600 transition-[width] duration-200"
-                        style={{ width: `${Math.max(2, task.progress)}%` }}
-                      />
-                    </div>
-                  )}
-                </li>
-              )
-            })}
           </ul>
         </section>
       )}

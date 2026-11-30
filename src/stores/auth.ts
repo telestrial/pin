@@ -12,7 +12,6 @@ import type {
 } from '../core/types'
 import type { Settings } from '../lib/api'
 import { APP_KEY, type RelayPreset } from '../lib/constants'
-import { useActionStore } from './actionQueue'
 import { useFeedStore } from './feed'
 import { usePinStore } from './pin'
 
@@ -178,7 +177,6 @@ export const useAuthStore = create<AuthState>()(
       reset: () => {
         useFeedStore.getState().reset()
         usePinStore.getState().reset()
-        useActionStore.getState().reset()
         set({
           client: null,
           storedKeyHex: null,

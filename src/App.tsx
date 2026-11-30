@@ -5,10 +5,6 @@ import { Home, type View } from './components/Home'
 import { LockScreen } from './components/LockScreen'
 import { Navbar } from './components/Navbar'
 import { Toasts } from './components/ui/Toast'
-import {
-  useActionQueueHydration,
-  useActionRunner,
-} from './lib/hooks/useActionRunner'
 import { useChannelReader } from './lib/hooks/useChannelReader'
 import { useCuratorAutostart } from './lib/hooks/useCuratorAutostart'
 import { useCuratorLoops } from './lib/hooks/useCuratorLoops'
@@ -27,6 +23,7 @@ import { inTauri } from './lib/openExternal'
 import { deriveDidDht } from './lib/pkarr'
 import { useAuthStore } from './stores/auth'
 import { useComposeStore } from './stores/compose'
+import { usePendingStore } from './stores/pending'
 import { usePinStore } from './stores/pin'
 
 // Surface fade duration on lock/unlock — matches the overlay's CSS transition.
@@ -73,8 +70,6 @@ export default function App() {
     document.documentElement.dataset.shell = inTauri() ? 'desktop' : 'web'
   }, [])
 
-  useActionQueueHydration()
-  useActionRunner()
   useCuratorAutostart()
   useDocRestore()
   useSettings()
@@ -126,6 +121,13 @@ export default function App() {
   useEffect(() => {
     if (!client) return
     usePinStore.getState().refreshAccount(client)
+    // Every command the Curator finishes may move bytes — an upload, a pin, a delete — so
+    // the meter is read again whenever one leaves the pending list.
+    return usePendingStore.subscribe((s, prev) => {
+      const now = new Set(s.commands.map((c) => c.id))
+      if (prev.commands.some((c) => !now.has(c.id)))
+        usePinStore.getState().refreshAccount(client)
+    })
   }, [client])
 
   // Derive this identity's own did:dht from the AppKey once connected — the

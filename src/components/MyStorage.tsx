@@ -3,14 +3,13 @@ import { useMemo, useState } from 'react'
 import type { ItemRef } from '../core/types'
 import { formatBytes } from '../lib/format'
 import { useFadeCancelUnpin } from '../lib/hooks/useFadeCancelUnpin'
+import { saveToLibrary } from '../lib/library'
 import { useShownPins } from '../lib/pins'
 import { LIBRARY_CHANNEL } from '../lib/pinUpload'
-import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import type { PinnedItemRef } from '../stores/pin'
 import { useToastStore } from '../stores/toast'
-import { kindForMime } from './AttachmentMedia'
 import { ChannelStorageDetail } from './ChannelStorageDetail'
 import { ChannelHeroCard } from './channel/ChannelHeroCard'
 import type { TileChannel, TileSource } from './ItemTile'
@@ -51,7 +50,6 @@ export function MyStorage({
   // An unpin shows at once.
   const pinned = useShownPins()
   const addToast = useToastStore((s) => s.addToast)
-  const enqueue = useActionStore((s) => s.enqueuePublish)
 
   const [topTab, setTopTab] = useState<TopTab>('files')
   const [selectedChannelID, setSelectedChannelID] = useState<string | null>(
@@ -183,38 +181,21 @@ export function MyStorage({
     if (e.currentTarget === e.target) setIsDragging(false)
   }
 
-  async function intakeFile(file: File) {
-    const buf = await file.arrayBuffer()
-    const bytes = new Uint8Array(buf)
-    const mime = file.type || 'application/octet-stream'
-    const type = kindForMime(mime)
-    const baseTitle = file.name.replace(/\.[^/.]+$/, '') || file.name
-    enqueue({
-      payload: {
-        type,
-        title: baseTitle,
-        mimeType: mime,
-        bytes,
-        filename: file.name,
-      },
-      channelIDs: [],
-      destination: 'library',
-    })
-  }
-
   async function handleDrop(e: React.DragEvent) {
     e.preventDefault()
     setIsDragging(false)
     const files = Array.from(e.dataTransfer.files)
     if (files.length === 0) return
-    for (const file of files) {
-      await intakeFile(file)
+    try {
+      for (const file of files) await saveToLibrary(file)
+      addToast(
+        files.length === 1
+          ? `Pinning "${files[0].name}"`
+          : `Pinning ${files.length} files`,
+      )
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Could not save the file')
     }
-    addToast(
-      files.length === 1
-        ? `Pinning "${files[0].name}"`
-        : `Pinning ${files.length} files`,
-    )
   }
 
   // Drag-drop intake belongs to My Files only — dropping an OS file pins it

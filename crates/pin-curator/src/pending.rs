@@ -356,6 +356,22 @@ pub enum Work {
         #[serde(rename = "channelID")]
         channel_id: String,
     },
+    /// Keep a file the person picked in their library: uploaded, then recorded as a pin.
+    SaveToLibrary {
+        /// The picked file, staged on `device`.
+        file: PostFile,
+        /// When it was saved, minted when the command was accepted: its address in the
+        /// library, so a retry writes the same record.
+        #[serde(rename = "savedAt")]
+        saved_at: String,
+        /// The store holding the picked file, until it is uploaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The pin the upload makes, recorded before it is written: what a cancel gives back
+        /// while no record names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<crate::pins::PinnedRecord>,
+    },
 }
 
 /// A picked image for a new channel: the staged file and its type.
@@ -592,6 +608,11 @@ impl Work {
                     PostFile::Held(_) => None,
                 })
                 .collect(),
+            Work::SaveToLibrary {
+                file: PostFile::Staged { staged_id, .. },
+                pin: None,
+                ..
+            } => vec![staged_id.as_str()],
             Work::SetProfileImages {
                 avatar,
                 cover,
@@ -871,6 +892,7 @@ pub async fn finish<P: Publisher>(
             Work::Unpin { .. } => unpin(ctx, id, pending).await?,
             Work::PinChannel { .. } => pin_channel(ctx, id, &pending, now).await?,
             Work::UnpinChannel { .. } => unpin_channel(ctx, id, &pending, now).await?,
+            Work::SaveToLibrary { .. } => save_to_library(ctx, id, pending).await?,
         }
     }
     delete_record(
@@ -1676,6 +1698,9 @@ async fn cancel<P: Publisher>(ctx: &PendingContext<P>, pending: &Pending) -> Res
     }
     if let Work::Pin { .. } = &pending.work {
         return cancel_pin(ctx, pending).await;
+    }
+    if let Work::SaveToLibrary { .. } = &pending.work {
+        return cancel_save_to_library(ctx, pending).await;
     }
     let (channel_ids, files, device, item, reached): (Vec<String>, _, _, _, Reached) =
         match &pending.work {
@@ -3586,6 +3611,127 @@ async fn unpin_channel<P: Publisher>(
         .await?;
     }
     Ok(())
+}
+
+/// What a file saved to the library is called: its name without the extension, or the whole
+/// name when that leaves nothing.
+fn library_title(filename: Option<&str>) -> String {
+    let name = filename.unwrap_or_default();
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => name[..dot].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// The steps of saving a file to the library, in order. Each can run again after a crash:
+///
+/// 1. UPLOAD the picked file — only on the device holding it — and record the pin it makes.
+///    A crash between the upload and the record pays for the upload again.
+/// 2. WRITE the pin, unless a cancel has landed: from here it is kept, and an unpin lets it
+///    go.
+/// 3. RELEASE the staged file, on the device holding it.
+async fn save_to_library<P: Publisher>(
+    ctx: &PendingContext<P>,
+    id: &str,
+    mut pending: Pending,
+) -> Result<(), String> {
+    let Work::SaveToLibrary {
+        file,
+        saved_at,
+        device,
+        pin: recorded,
+    } = pending.work.clone()
+    else {
+        unreachable!("finish dispatches on the verb");
+    };
+    let PostFile::Staged {
+        staged_id,
+        mime_type,
+        filename,
+    } = &file
+    else {
+        return Err("a library save names a staged file".into());
+    };
+
+    // 1. Upload.
+    let pin = match recorded {
+        Some(pin) => pin,
+        None => {
+            let uploaded = upload_staged(ctx, id, &[staged_id.as_str()], device.as_deref())
+                .await?
+                .remove(0);
+            let pin = crate::pins::PinnedRecord {
+                item: pin_manifest::ItemRef {
+                    id: uploaded.id.clone(),
+                    item_url: uploaded.item_url,
+                    type_: crate::pins::item_type_for_mime(mime_type),
+                    title: library_title(filename.as_deref()),
+                    summary: None,
+                    published_at: saved_at.clone(),
+                    mime_type: mime_type.clone(),
+                    byte_size: uploaded.byte_size,
+                    duration_ms: None,
+                    filename: filename.clone(),
+                    attachments: None,
+                    facets: None,
+                    content_hash: Some(uploaded.content_hash),
+                    edited_at: None,
+                },
+                channel: crate::pins::PinnedChannel {
+                    author_handle: String::new(),
+                    channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
+                    name: crate::pins::LIBRARY_CHANNEL_NAME.into(),
+                },
+                object_id: uploaded.id,
+                attachment_object_ids: Vec::new(),
+                origin: None,
+                pinned_at: saved_at.clone(),
+            };
+            if let Work::SaveToLibrary { pin: slot, .. } = &mut pending.work {
+                *slot = Some(pin.clone());
+            }
+            write_pending(ctx, id, &pending).await?;
+            pin
+        }
+    };
+
+    // 2. Write.
+    if cancelled_now(ctx, id).await {
+        let mut cancelled = pending.clone();
+        cancelled.cancelled = true;
+        return cancel(ctx, &cancelled).await;
+    }
+    crate::pins::write_pin(&ctx.doc, ctx.author_id, &ctx.app_key, &pin).await?;
+
+    // 3. Release.
+    release_staged(ctx, &[file], device.as_deref()).await
+}
+
+/// Give back what a cancelled library save uploaded — nothing, once its pin is written — and
+/// release its staged file.
+async fn cancel_save_to_library<P: Publisher>(
+    ctx: &PendingContext<P>,
+    pending: &Pending,
+) -> Result<(), String> {
+    let Work::SaveToLibrary {
+        file, device, pin, ..
+    } = &pending.work
+    else {
+        return Ok(());
+    };
+    if let Some(pin) = pin {
+        let settings = crate::settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key)
+            .await?
+            .ok_or("settings not loaded yet")?;
+        let failed = free(ctx, &settings, &pin.object_ids()).await?;
+        if !failed.is_empty() {
+            return Err(format!(
+                "{} uploaded object(s) not given back yet",
+                failed.len()
+            ));
+        }
+    }
+    release_staged(ctx, std::slice::from_ref(file), device.as_deref()).await
 }
 
 /// What an edit says while an earlier edit of the same channel is still pending.
@@ -9402,6 +9548,102 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(refused.kind, crate::api::ErrorKind::Invalid);
+        }
+
+        fn save_of(staged_id: &str, device: &str) -> Work {
+            Work::SaveToLibrary {
+                file: PostFile::Staged {
+                    staged_id: staged_id.into(),
+                    mime_type: "text/plain".into(),
+                    filename: Some("notes.txt".into()),
+                },
+                saved_at: NOW.into(),
+                device: Some(device.into()),
+                pin: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_saved_file_is_uploaded_and_kept_in_the_library() {
+            let s = scene().await;
+            let staging = Arc::new(Staging::memory());
+            let file = staged(&staging, b"hello").await;
+            s.accept_work("l1", save_of(&file, staging.device())).await;
+            assert_eq!(
+                pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0)
+                    .await
+                    .finished,
+                1
+            );
+
+            assert_eq!(s.uploads(), vec![vec![b"hello".to_vec()]]);
+            let pin = held(&s).await.remove(0);
+            assert_eq!(pin.channel.channel_id, crate::pins::LIBRARY_CHANNEL_ID);
+            assert_eq!(pin.item.title, "notes");
+            assert_eq!(pin.item.filename.as_deref(), Some("notes.txt"));
+            assert_eq!(pin.item.type_, pin_manifest::ItemType::File);
+            assert_eq!(pin.item.published_at, NOW);
+            assert_eq!(pin.item.byte_size, 5);
+            assert_eq!(
+                pin.item.content_hash,
+                Some(pin_crypto::content_hash(b"hello"))
+            );
+            assert_eq!(pin.object_id, "up0-0");
+            assert_eq!(pin.item.item_url, "sia://up0-0");
+            assert_eq!(pin.endorses(), None, "nothing published, nothing counted");
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+        }
+
+        #[tokio::test]
+        async fn a_save_waits_for_the_device_holding_its_file() {
+            let s = scene().await;
+            let staging = Arc::new(Staging::memory());
+            let file = staged(&staging, b"hello").await;
+            s.accept_work("l1", save_of(&file, staging.device())).await;
+            // Another instance: no store of its own, or not that one.
+            let out = pass(&s, &mut HashMap::new(), 0).await;
+            assert_eq!(out.failed, 1);
+            assert!(s.uploads().is_empty());
+            assert_eq!(
+                s.pending().await[0].1.last_error.as_deref(),
+                Some(WAITING_ON_DEVICE)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_save_gives_back_its_upload_and_keeps_nothing() {
+            let s = scene().await;
+            let staging = Arc::new(Staging::memory());
+            let file = staged(&staging, b"hello").await;
+            s.accept_work("l1", save_of(&file, staging.device())).await;
+            s.publisher.state.lock().unwrap().cancel_after_upload = Some("l1".into());
+            pass_with(&s.ctx_with(&staging), &mut HashMap::new(), 0).await;
+
+            assert!(held(&s).await.is_empty());
+            assert_eq!(s.deleted(), ["up0-0"]);
+            assert!(staging.finished().await.unwrap().is_empty(), "released");
+            assert!(s.pending().await.is_empty());
+        }
+
+        /// What the loop's sweep of unused staged files is told to leave alone (`Staging::unused`):
+        /// a file a restart would otherwise remove before it is uploaded.
+        #[test]
+        fn a_library_save_names_its_staged_file_until_its_upload_is_recorded() {
+            let mut work = save_of("staged-1", "device");
+            assert_eq!(work.staged(), ["staged-1"]);
+            if let Work::SaveToLibrary { pin, .. } = &mut work {
+                *pin = Some(held_post());
+            }
+            assert!(work.staged().is_empty());
+        }
+
+        #[test]
+        fn a_saved_file_is_titled_by_its_name() {
+            assert_eq!(library_title(Some("notes.txt")), "notes");
+            assert_eq!(library_title(Some("a.tar.gz")), "a.tar");
+            assert_eq!(library_title(Some(".hidden")), ".hidden");
+            assert_eq!(library_title(Some("README")), "README");
+            assert_eq!(library_title(None), "");
         }
     }
 }

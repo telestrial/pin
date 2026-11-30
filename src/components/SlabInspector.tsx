@@ -7,8 +7,8 @@ import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { usePinStore } from '../stores/pin'
 
-// SDK default: 10 data shards × ~4 MiB each = ~40 MiB usable per slab
-// (the same constant the publish handler in lib/actions/publish uses).
+// SDK default: 10 data shards × ~4 MiB each = ~40 MiB usable per slab, which `pin_sia`
+// uploads with.
 const SHARD_BYTES = 4 * 1024 * 1024
 
 type SlabPiece = {

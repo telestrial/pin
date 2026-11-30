@@ -21,7 +21,7 @@ import {
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
 
-import type { AttachmentRef, Facet, ItemRef } from '../core/types'
+import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinnedItemRef } from '../stores/pin'
 import type { CommentAttachment, CommentFacet } from './comments'
@@ -156,9 +156,15 @@ export type Command =
   | { verb: 'pin-channel'; channelID: string }
   /** Stop keeping every post of a channel; a file or comment of it kept on its own stays. */
   | { verb: 'unpin-channel'; channelID: string }
-  /** INTERIM, until saving to the library is its own command: record a file this identity
-   *  has just uploaded as kept in its library. */
-  | { verb: 'record-library-item'; item: ItemRef }
+  /** Keep a picked file, staged on this device, in the library. Accepted at once with the
+   *  moment it was saved; the Curator uploads it and records it as a library pin, titled by
+   *  its name. Cancellable until the pin is recorded. */
+  | {
+      verb: 'save-to-library'
+      stagedID: string
+      mimeType: string
+      filename?: string
+    }
   /** Stop a publish or an edit that has not finished; the Curator gives back what it
    *  uploaded. One that reached its channel first stays. A delete cannot be cancelled, and
    *  neither can a repost, which the opposite press undoes. */
@@ -324,6 +330,14 @@ export type PendingCommand = (
   | { verb: 'unpin'; target: PinTarget }
   | { verb: 'pin-channel'; channelID: string }
   | { verb: 'unpin-channel'; channelID: string }
+  | {
+      verb: 'save-to-library'
+      file: PostFile
+      savedAt: string
+      device?: string
+      /** Whether its file is on Sia, so any device can finish it. */
+      uploaded: boolean
+    }
   | {
       verb: 'edit-channel'
       channelID: string

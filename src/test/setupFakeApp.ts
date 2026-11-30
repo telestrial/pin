@@ -25,7 +25,6 @@ import {
   makeLocatorReader,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
-import { useActionStore } from '../stores/actionQueue'
 import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
@@ -117,7 +116,6 @@ export function resetAllStores(): void {
   useAuthStore.getState().reset()
   useFeedStore.getState().reset()
   usePinStore.getState().reset()
-  useActionStore.getState().reset()
   useComposeStore.getState().disarm()
   useToastStore.setState({ toasts: [] })
   useReadingStore.setState({ channels: null })
