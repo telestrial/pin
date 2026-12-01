@@ -25,9 +25,8 @@ export function SettingsView() {
 
   const handleFullReset = async () => {
     setResetting(true)
-    // A confirmed reset reloads the page — nothing after it runs.
-    if (!(await confirmFullReset(useAuthStore.getState().client)))
-      setResetting(false)
+    // A reset that finishes reloads the page — nothing after it runs.
+    if (!(await confirmFullReset())) setResetting(false)
   }
 
   return (

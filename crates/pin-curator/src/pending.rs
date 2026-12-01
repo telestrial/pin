@@ -5556,7 +5556,8 @@ mod tests {
         async fn call(&self, staging: &Staging, command: serde_json::Value) -> serde_json::Value {
             let request = serde_json::json!({ "id": "p1", "command": command }).to_string();
             serde_json::from_str(
-                &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                &crate::api::call_staged(&self.gestures(), Some(staging), None, &request, NOW)
+                    .await,
             )
             .unwrap()
         }
@@ -6989,7 +6990,7 @@ mod tests {
         async fn command(&self, id: &str, command: serde_json::Value) -> serde_json::Value {
             let request = serde_json::json!({ "id": id, "command": command }).to_string();
             serde_json::from_str(
-                &crate::api::call_staged(&self.gestures(), None, &request, NOW).await,
+                &crate::api::call_staged(&self.gestures(), None, None, &request, NOW).await,
             )
             .unwrap()
         }
@@ -7255,7 +7256,8 @@ mod tests {
             ) -> serde_json::Value {
                 let request = serde_json::json!({ "id": "i1", "command": command }).to_string();
                 serde_json::from_str(
-                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                    &crate::api::call_staged(&self.gestures(), Some(staging), None, &request, NOW)
+                        .await,
                 )
                 .unwrap()
             }
@@ -7567,7 +7569,8 @@ mod tests {
             ) -> serde_json::Value {
                 let request = serde_json::json!({ "id": "c1", "command": command }).to_string();
                 serde_json::from_str(
-                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                    &crate::api::call_staged(&self.gestures(), Some(staging), None, &request, NOW)
+                        .await,
                 )
                 .unwrap()
             }
@@ -7968,7 +7971,8 @@ mod tests {
             ) -> serde_json::Value {
                 let request = serde_json::json!({ "id": "e1", "command": command }).to_string();
                 serde_json::from_str(
-                    &crate::api::call_staged(&self.gestures(), Some(staging), &request, NOW).await,
+                    &crate::api::call_staged(&self.gestures(), Some(staging), None, &request, NOW)
+                        .await,
                 )
                 .unwrap()
             }

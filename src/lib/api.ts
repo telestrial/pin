@@ -169,6 +169,10 @@ export type Command =
    *  uploaded. One that reached its channel first stays. A delete cannot be cancelled, and
    *  neither can a repost, which the opposite press undoes. */
   | { verb: 'cancel'; commandID: string }
+  /** Delete everything this identity holds on Sia. Answers `{deleted}` only once a listing
+   *  finds nothing left; an error means something is still held. Runs while the caller
+   *  waits. */
+  | { verb: 'reset-account' }
 
 /** What a pin or unpin is of. Mirrors `pin_curator::pins::PinTarget`: a post by its
  *  channel and `publishedAt`; one of its files adds the file's content hash; a comment under

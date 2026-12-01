@@ -402,7 +402,11 @@ pub async fn curator_call(request: String) -> Result<String, JsValue> {
     #[cfg(target_arch = "wasm32")]
     {
         let staging = staging().await;
-        Ok(pin_curator::api::call_staged(&ctx, Some(&staging), &request, &now_iso()).await)
+        let sia = sia();
+        Ok(
+            pin_curator::api::call_staged(&ctx, Some(&staging), Some(&sia), &request, &now_iso())
+                .await,
+        )
     }
     #[cfg(not(target_arch = "wasm32"))]
     Ok(pin_curator::api::call(&ctx, &request, &now_iso()).await)

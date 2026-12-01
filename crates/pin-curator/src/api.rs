@@ -328,6 +328,13 @@ pub enum Command {
         #[serde(rename = "commandID")]
         command_id: String,
     },
+
+    /// Delete every object this identity holds on Sia, answering `{"deleted": n}` once a
+    /// listing finds the scope empty (`crate::reset`). Runs while the caller waits, never as
+    /// pending work: the caller clears the device on success, and a pending record would
+    /// sit in the doc that clearing erases. An error means something is still held, and the
+    /// caller clears nothing.
+    ResetAccount {},
 }
 
 /// What only the device running a command can say: the staged files it holds, and which
@@ -615,7 +622,7 @@ fn field(given: &Option<String>, held: Option<&String>) -> Option<String> {
 /// not loaded until the doc holds them: a change planned against settings not yet put
 /// back would be written over them.
 pub fn needs_settings(command: &Command) -> bool {
-    !matches!(command, Command::MarkRestored {})
+    !matches!(command, Command::MarkRestored {} | Command::ResetAccount {})
 }
 
 /// What a command does, given this identity's settings when it needs them.
@@ -1457,6 +1464,11 @@ pub fn plan(
             })
         }
 
+        Command::ResetAccount {} => Err(ApiError::new(
+            ErrorKind::Failed,
+            "reset-account runs against Sia and writes nothing to plan",
+        )),
+
         Command::Cancel { command_id } => match &local.pending {
             None => Ok(unchanged()),
             Some(held) if held.cancelled => Ok(unchanged()),
@@ -1539,13 +1551,15 @@ pub fn plan(
 /// Run a command. Answers `{"id", "ok"}` or `{"id", "error"}` as JSON; `id` is absent only
 /// when the request did not read far enough to have one.
 pub async fn call(ctx: &GestureContext, request: &str, now: &str) -> String {
-    call_staged(ctx, None, request, now).await
+    call_staged(ctx, None, None, request, now).await
 }
 
-/// `call` on a device with a staging store, whose staged files a command may name.
+/// `call` on a device with a staging store, whose staged files a command may name, and a
+/// Sia session, which `reset-account` deletes through.
 pub async fn call_staged(
     ctx: &GestureContext,
     staging: Option<&crate::staging::Staging>,
+    sia: Option<&pin_sia::Session>,
     request: &str,
     now: &str,
 ) -> String {
@@ -1553,7 +1567,13 @@ pub async fn call_staged(
         Ok(call) => call,
         Err((id, e)) => return answer(id, Err(e)),
     };
-    let outcome = run(ctx, staging, &call.id, &call.command, now).await;
+    let outcome = match &call.command {
+        Command::ResetAccount {} => match sia {
+            Some(sia) => reset_account(sia).await,
+            None => Err(ApiError::new(ErrorKind::Failed, "no Sia session here")),
+        },
+        command => run(ctx, staging, &call.id, command, now).await,
+    };
     if let Err(e) = &outcome {
         log::warn!(
             "curator call {}: {:?}: {}",
@@ -1563,6 +1583,13 @@ pub async fn call_staged(
         );
     }
     answer(Some(call.id), outcome)
+}
+
+async fn reset_account(scope: &impl crate::reset::Scope) -> Result<serde_json::Value, ApiError> {
+    let deleted = crate::reset::wipe(scope)
+        .await
+        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+    Ok(serde_json::json!({ "deleted": deleted }))
 }
 
 /// A call parsed, or why not — with its id when the request got that far, so the client
@@ -2188,6 +2215,25 @@ mod tests {
 
         let unread = json(&read(&c, r#"{"read":"nothing"}"#).await);
         assert_eq!(unread["error"]["kind"], "invalid");
+    }
+
+    #[tokio::test]
+    async fn a_reset_without_a_sia_session_fails_before_the_restore_and_writes_nothing() {
+        // Not gated on the restore: an account whose snapshot will not read is reset from
+        // the screen that says so, before anything was restored.
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let answer = json(
+            &call(
+                &ctx(&me),
+                r#"{"id":"r1","command":{"verb":"reset-account"}}"#,
+                NOW,
+            )
+            .await,
+        );
+        assert_eq!(answer["id"], "r1");
+        assert_eq!(answer["error"]["kind"], "failed");
+        assert_eq!(answer["error"]["message"], "no Sia session here");
     }
 
     #[tokio::test]

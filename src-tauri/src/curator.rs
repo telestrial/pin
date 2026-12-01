@@ -753,9 +753,11 @@ pub async fn curator_call(
     app: tauri::AppHandle,
     state: tauri::State<'_, CuratorState>,
     staging: tauri::State<'_, crate::staging::StagingState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
+    let sia = sia.session();
     // A store that will not open fails only the commands that name staged files: they are
     // refused for holding none here.
     let staging = staging
@@ -764,7 +766,7 @@ pub async fn curator_call(
         .inspect_err(|e| log::warn!("curator staging: {e}"))
         .ok();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    Ok(pin_curator::api::call_staged(&ctx, staging.as_deref(), &request, &now).await)
+    Ok(pin_curator::api::call_staged(&ctx, staging.as_deref(), Some(&sia), &request, &now).await)
 }
 
 /// Answer a read from the Curator's API.

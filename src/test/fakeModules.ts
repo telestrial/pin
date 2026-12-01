@@ -1148,10 +1148,17 @@ export const FAKE_STAGING_DEVICE = 'f'.repeat(32)
 /** How far this device's uploads have got, as the Curator would answer `pendingProgress`:
  *  set by a test, since nothing here uploads. */
 export const fakeProgress: Record<string, [number, number]> = {}
+/** What the fake Curator answers `reset-account` with. It runs against Sia in the Curator
+ *  (`pin_curator::reset`, tested there), so a test says what it answered. */
+export const fakeReset: { answer: { ok?: unknown; error?: unknown } } = {
+  answer: { ok: { deleted: 0 } },
+}
 
 export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
+    if ((command as { verb?: string }).verb === 'reset-account')
+      return fakeReset.answer
     // Pending records too: a repost replaces one still pending (`api::superseded`).
     const held = await heldSettings(['pending'])
     // The record a cancel names, as `api::local_for` reads it.

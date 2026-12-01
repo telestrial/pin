@@ -1,33 +1,22 @@
-import { wipeAllSiaObjects } from '../core/reset'
-import type { SiaClient } from '../core/siaClient'
+import { call } from './api'
 import { inTauri } from './openExternal'
 
-// Nuke everything and reload to the login screen. Order matters: do the Sia
-// wipe while the client is still alive, then clear all local storage and reload —
-// a fresh boot with nothing persisted lands the user at the welcome screen.
-// (did:dht/pkarr records aren't deleted; they expire by TTL.)
-//
-// Best-effort throughout: a failed leg is logged but never blocks the rest, so
-// the reset always reaches "logged out at welcome." (A QUIC failure mid Sia
-// wipe can strand a few objects; re-running the reset finishes them.)
-export async function fullReset(opts: {
-  client: SiaClient | null
-}): Promise<void> {
-  const { client } = opts
-
-  if (client) {
-    try {
-      console.log('full reset: objects', await wipeAllSiaObjects(client))
-    } catch (e) {
-      console.warn('full reset: object wipe failed', e)
-    }
-  }
+// Delete everything and return to the welcome screen. The Curator empties this identity's
+// Sia scope first (`reset-account`) and answers only once a listing finds nothing left; the
+// device is cleared after that and only after that, so landing at the welcome screen means
+// the account really is gone. A reset that could not finish clears nothing and says why,
+// and running it again picks up what is left. (DHT records are not deleted; they lapse once
+// nothing re-signs them.)
+export async function fullReset(): Promise<void> {
+  const answer = await call({ verb: 'reset-account' })
+  if (answer.error) throw new Error(answer.error.message)
+  console.log('full reset: Sia', answer.ok)
 
   // The Curator's replica lives outside the webview, so none of the clearing below
   // reaches it. Left in place, restoring the same recovery phrase reopens the same
   // namespace with the old records still there — channels that no longer exist, and
   // publish pointers naming Sia objects this reset has just deleted — which then ride
-  // along in every new snapshot. Do it AFTER the Sia wipe, which needs a live client,
+  // along in every new snapshot. Do it AFTER the Sia wipe, which needs the Curator,
   // and BEFORE the reload, which would otherwise restart the Curator on the old store.
   await resetCuratorStore()
 
@@ -44,16 +33,23 @@ export async function fullReset(opts: {
 
 /** Ask for the typed confirmation, then reset. Resolves false when declined; otherwise
  *  the page reloads and nothing after this runs. */
-export async function confirmFullReset(
-  client: SiaClient | null,
-): Promise<boolean> {
+export async function confirmFullReset(): Promise<boolean> {
   const confirmation = window.prompt(
     'FULL RESET permanently deletes everything — every channel, post, file, ' +
       'subscription, profile, and setting on Sia — and signs you out. This ' +
       'cannot be undone.\n\nType RESET to confirm.',
   )
   if (confirmation !== 'RESET') return false
-  await fullReset({ client })
+  try {
+    await fullReset()
+  } catch (e) {
+    window.alert(
+      `The reset didn't finish: ${e instanceof Error ? e.message : String(e)}
+
+Nothing on this device was cleared. Try again.`,
+    )
+    return false
+  }
   return true
 }
 

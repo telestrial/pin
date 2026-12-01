@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { confirmFullReset } from '../lib/fullReset'
-import { useAuthStore } from '../stores/auth'
 
 // In place of the restore screen when this account's snapshot is in a format this
 // version does not read (`docRestore === 'outdated'`). No retry will read it and the
@@ -11,9 +10,8 @@ export function OutdatedAccount() {
 
   const reset = async () => {
     setResetting(true)
-    // A confirmed reset reloads the page — nothing after it runs.
-    if (!(await confirmFullReset(useAuthStore.getState().client)))
-      setResetting(false)
+    // A reset that finishes reloads the page — nothing after it runs.
+    if (!(await confirmFullReset())) setResetting(false)
   }
 
   return (

@@ -102,6 +102,7 @@ mod reading;
 mod receipts;
 mod rendezvous;
 mod repack;
+pub mod reset;
 pub mod seen;
 mod serve;
 pub mod settings;
