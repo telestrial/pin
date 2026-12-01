@@ -21,6 +21,7 @@ import {
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
 
+import type { AccountSnapshot } from '../core/pin'
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinnedItemRef } from '../stores/pin'
@@ -209,7 +210,11 @@ export type PostFile =
   | ({ from: 'held' } & AttachmentRef)
 
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
-export type Read = { read: 'settings' } | { read: 'pending' } | { read: 'pins' }
+export type Read =
+  | { read: 'settings' }
+  | { read: 'pending' }
+  | { read: 'pins' }
+  | { read: 'account' }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
 export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
@@ -368,6 +373,7 @@ type ReadAnswers = {
   settings: Settings
   pending: PendingCommand[]
   pins: HeldPin[]
+  account: AccountSnapshot
 }
 
 /** One thing this identity keeps, as the `pins` read answers it: the pin record, with the

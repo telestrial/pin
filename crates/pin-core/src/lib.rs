@@ -477,6 +477,12 @@ pub fn pending_progress() -> String {
 #[wasm_bindgen]
 pub async fn curator_read(request: String) -> Result<String, JsValue> {
     let ctx = engine_ctx()?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let sia = sia();
+        Ok(pin_curator::api::read_with(&ctx, Some(&sia), &request).await)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     Ok(pin_curator::api::read(&ctx, &request).await)
 }
 

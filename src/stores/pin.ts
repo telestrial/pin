@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 import type { AccountSnapshot } from '../core/pin'
-import type { SiaClient } from '../core/siaClient'
+
 import type { ItemRef } from '../core/types'
-import type { HeldPin, PinTarget } from '../lib/api'
+import { type HeldPin, type PinTarget, read } from '../lib/api'
 
 // What this identity keeps, as the Curator last answered (`usePins`), and the storage meter.
 //
@@ -43,16 +43,17 @@ export type PinInput = {
 }
 
 // At-most-one-in-flight account refresh. Coalesces bursts into at most one follow-up
-// round-trip after the current one settles.
+// read after the current one settles — each read walks the account's object history.
 let accountRefreshInFlight: Promise<void> | null = null
-let accountRefreshPending: SiaClient | null = null
+let accountRefreshPending = false
 
 type PinState = {
   /** What the Curator holds, oldest pinned first. */
   pinned: HeldPin[]
   account: AccountSnapshot | null
   applyPins: (pinned: HeldPin[]) => void
-  refreshAccount: (client: SiaClient) => Promise<void>
+  /** Read the meter from the Curator again. A read that fails keeps the last reading. */
+  refreshAccount: () => Promise<void>
   reset: () => void
 }
 
@@ -60,22 +61,23 @@ export const usePinStore = create<PinState>()((set, get) => ({
   pinned: [],
   account: null,
   applyPins: (pinned) => set({ pinned }),
-  refreshAccount: async (client) => {
+  refreshAccount: async () => {
     if (accountRefreshInFlight) {
-      accountRefreshPending = client
+      accountRefreshPending = true
       return accountRefreshInFlight
     }
     accountRefreshInFlight = (async () => {
       try {
-        const account = await client.accountSnapshot()
-        set({ account })
-      } catch {
-        // best-effort
+        const answer = await read({ read: 'account' })
+        if (answer.ok) set({ account: answer.ok })
+        else console.warn('account: could not read:', answer.error.message)
+      } catch (e) {
+        console.warn('account: could not read:', e)
       } finally {
         accountRefreshInFlight = null
-        const next = accountRefreshPending
-        accountRefreshPending = null
-        if (next) get().refreshAccount(next)
+        const again = accountRefreshPending
+        accountRefreshPending = false
+        if (again) get().refreshAccount()
       }
     })()
     return accountRefreshInFlight

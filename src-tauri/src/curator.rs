@@ -773,10 +773,12 @@ pub async fn curator_call(
 #[tauri::command]
 pub async fn curator_read(
     state: tauri::State<'_, CuratorState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
-    Ok(pin_curator::api::read(&ctx, &request).await)
+    let sia = sia.session();
+    Ok(pin_curator::api::read_with(&ctx, Some(&sia), &request).await)
 }
 
 /// The collections a read depends on, so the client can read again when one changes.

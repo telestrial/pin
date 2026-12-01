@@ -376,6 +376,10 @@ pub enum Read {
     /// it, with the `target` a `pin` or `unpin` names it by. A pin that will not read is left
     /// out rather than costing the rest.
     Pins,
+    /// What this identity's Sia account holds: its content bytes, its allocation and its
+    /// cap — what the storage meter shows. Read from Sia when asked, so it costs a walk of
+    /// the account's object history; a client reads it again after work that moves bytes.
+    Account,
 }
 
 /// What kind of failure an error is, for a client to act on.
@@ -1570,7 +1574,7 @@ pub async fn call_staged(
     let outcome = match &call.command {
         Command::ResetAccount {} => match sia {
             Some(sia) => reset_account(sia).await,
-            None => Err(ApiError::new(ErrorKind::Failed, "no Sia session here")),
+            None => Err(no_sia()),
         },
         command => run(ctx, staging, &call.id, command, now).await,
     };
@@ -2013,6 +2017,7 @@ pub fn read_over(
                 })
                 .collect(),
         )),
+        Ok(Read::Account) => Err(no_sia()),
         Ok(Read::Pins) => {
             let key = pin_derive::pinned_key(app_key);
             Ok(crate::pins::view(
@@ -2093,6 +2098,15 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
 
 /// Answer a read. `{"ok"}` or `{"error"}` as JSON.
 pub async fn read(ctx: &GestureContext, request: &str) -> String {
+    read_with(ctx, None, request).await
+}
+
+/// `read` on a device with a Sia session, which the `account` read asks.
+pub async fn read_with(
+    ctx: &GestureContext,
+    sia: Option<&pin_sia::Session>,
+    request: &str,
+) -> String {
     let outcome = match serde_json::from_str::<Read>(request) {
         Err(e) => Err(ApiError::new(ErrorKind::Invalid, e.to_string())),
         Ok(Read::Settings) => loaded_settings(ctx).await.and_then(|settings| {
@@ -2107,8 +2121,23 @@ pub async fn read(ctx: &GestureContext, request: &str) -> String {
             .await
             .map(|held| crate::pins::view(held.pins.into_iter().map(|(_, p)| p).collect()))
             .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
+        Ok(Read::Account) => match sia {
+            Some(sia) => sia
+                .account_snapshot()
+                .await
+                .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+                .and_then(|a| {
+                    serde_json::to_value(a)
+                        .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+                }),
+            None => Err(no_sia()),
+        },
     };
     answer(None, outcome)
+}
+
+fn no_sia() -> ApiError {
+    ApiError::new(ErrorKind::Failed, "no Sia session here")
 }
 
 /// The collections a read depends on, so a client can read again when one changes.
@@ -2121,6 +2150,8 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         }
         Read::Pending => vec![pin_derive::PENDING_COLLECTION],
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
+        // Nothing in the doc: the account is Sia's.
+        Read::Account => vec![],
     }
 }
 
@@ -2234,6 +2265,15 @@ mod tests {
         assert_eq!(answer["id"], "r1");
         assert_eq!(answer["error"]["kind"], "failed");
         assert_eq!(answer["error"]["message"], "no Sia session here");
+    }
+
+    #[tokio::test]
+    async fn the_account_is_read_from_sia_and_from_nothing_in_the_doc() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let answer = json(&read(&ctx(&me), r#"{"read":"account"}"#).await);
+        assert_eq!(answer["error"]["message"], "no Sia session here");
+        assert!(read_collections(&Read::Account).is_empty());
     }
 
     #[tokio::test]

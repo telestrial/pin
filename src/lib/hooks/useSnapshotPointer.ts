@@ -56,8 +56,8 @@ export function useSnapshotPointer() {
           mirrorUrl: published.url,
           mirrorError: null,
         })
-        const client = useAuthStore.getState().client
-        if (client) usePinStore.getState().refreshAccount(client)
+        if (useAuthStore.getState().client)
+          usePinStore.getState().refreshAccount()
       } catch {
         // The engine may not be open yet, or the record not downloaded — the next
         // change announces itself and this runs again.
