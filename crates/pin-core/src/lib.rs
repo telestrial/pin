@@ -2349,66 +2349,6 @@ pub fn channel_open(
     String::from_utf8(opened.payload).map_err(|_| JsValue::from_str("payload is not UTF-8"))
 }
 
-/// Where a channel's conversations are (`pin_curator::locate_conversations`), as JSON
-/// `{"url":…,"held":…}`, or `undefined` when nothing is published and nothing is held.
-#[wasm_bindgen]
-pub async fn channel_resolve_conversations_url(
-    channel_key: &[u8],
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<String>, JsValue> {
-    let key = key32(channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    let readers = eng.as_ref().map(|e| &e.readers);
-    pin_curator::locate_conversations(&holdings, readers, &key, &author)
-        .await
-        .map_err(je)?
-        .map(|at| {
-            serde_json::to_string(&at).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-        })
-        .transpose()
-}
-
-/// Download and open a channel's conversations at a URL already resolved for it.
-#[wasm_bindgen]
-pub async fn channel_fetch_conversations(
-    channel_key: &[u8],
-    author: String,
-    item_url: String,
-    app_key_hex: Option<String>,
-) -> Result<String, JsValue> {
-    fetch_object(
-        channel_key,
-        &author,
-        &item_url,
-        app_key_hex,
-        pin_channel::Kind::Conversations,
-    )
-    .await
-}
-
-/// Download one of a channel's objects and open it with what this tab holds.
-async fn fetch_object(
-    channel_key: &[u8],
-    author: &str,
-    item_url: &str,
-    app_key_hex: Option<String>,
-    kind: pin_channel::Kind,
-) -> Result<String, JsValue> {
-    let key = key32(channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    pin_curator::fetch_channel_object(&sia(), &holdings, &key, item_url, kind, author)
-        .await
-        .map(|(json, _, _)| json)
-        .map_err(je)
-}
-
 /// Where a channel's tallies are (`pin_curator::locate_tallies`), as JSON `{"url":…,
 /// "held":…}`, or `undefined` when nothing is published and nothing is held.
 #[wasm_bindgen]
@@ -2430,25 +2370,6 @@ pub async fn channel_resolve_tallies_url(
             serde_json::to_string(&at).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
         })
         .transpose()
-}
-
-/// Download and open a channel's tallies at a URL already resolved for it. Returns the
-/// subject-to-tally map as JSON.
-#[wasm_bindgen]
-pub async fn channel_fetch_tallies(
-    channel_key: &[u8],
-    author: String,
-    item_url: String,
-    app_key_hex: Option<String>,
-) -> Result<String, JsValue> {
-    fetch_object(
-        channel_key,
-        &author,
-        &item_url,
-        app_key_hex,
-        pin_channel::Kind::Tallies,
-    )
-    .await
 }
 
 /// A channel's follower count from the head of its tallies at a URL already resolved for

@@ -2,7 +2,7 @@
 //
 // A plain `#[tauri::command]` takes its arguments in camelCase as Tauri spells it, which
 // knows word boundaries and not acronyms — `item_url` is `itemUrl`, never `itemURL`. This
-// repo shipped `itemURL` to `channel_fetch_tallies`, and the failure was silent: the read
+// repo shipped `itemURL` to a tallies read, and the failure was silent: the read
 // failed inside a catch and the page showed no counts. So the full key set is asserted.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,24 +17,14 @@ describe('the channel commands over Tauri', () => {
     invoke.mockClear()
   })
 
-  it('names a tallies URL as Tauri spells item_url', async () => {
+  it('names an item URL as Tauri spells item_url', async () => {
     const { makeTauriChannelLocator } = await import('./tauriChannelLocator')
     const locator = await makeTauriChannelLocator()
     const key = new Uint8Array([1, 2])
 
-    await locator.fetchTallies(key, 'did:dht:a', 'sia://t', 'ab')
     await locator.fetchFollowerCount(key, 'did:dht:a', 'sia://t')
 
     expect(invoke.mock.calls).toEqual([
-      [
-        'channel_fetch_tallies',
-        {
-          channelKey: [1, 2],
-          author: 'did:dht:a',
-          itemUrl: 'sia://t',
-          appKeyHex: 'ab',
-        },
-      ],
       [
         'channel_fetch_follower_count',
         { channelKey: [1, 2], author: 'did:dht:a', itemUrl: 'sia://t' },

@@ -133,23 +133,6 @@ fn holdings<'a>(
     }
 }
 
-/// Download one of a channel's objects and open it with what the Curator holds.
-async fn fetch_object(
-    s: &pin_sia::Session,
-    engine: Option<std::sync::Arc<crate::docstore::DocEngine>>,
-    app_key: Option<[u8; 32]>,
-    key: [u8; 32],
-    author: String,
-    item_url: String,
-    kind: pin_channel::Kind,
-) -> Result<String, String> {
-    let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
-    pin_curator::fetch_channel_object(s, &holdings, &key, &item_url, kind, &author)
-        .await
-        .map(|(json, _, _)| json)
-}
-
 /// Re-sign a channel's current pointer to refresh its TTL, minting no new object.
 ///
 /// Needs no session — only pkarr — but it runs on the same runtime as the rest so the
@@ -163,59 +146,6 @@ pub async fn channel_republish_pointer(
     let key = key32(&channel_key)?;
     state
         .run(move |_| async move { pin_channel::republish_pointer(&key, &item_url).await })
-        .await
-}
-
-/// Where a channel's conversations are (`pin_curator::locate_conversations`), or `None` when
-/// nothing is published and nothing is held.
-#[tauri::command]
-pub async fn channel_resolve_conversations_url(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<pin_curator::ObjectAt>, String> {
-    let key = key32(&channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
-    let engine = crate::curator::current_engine(&curator).ok();
-    let readers = crate::curator::current_readers(&curator);
-    state
-        .run(move |_| async move {
-            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-            let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
-            pin_curator::locate_conversations(&holdings, readers.as_ref(), &key, &author).await
-        })
-        .await
-}
-
-/// Download and open a channel's conversations at a URL already resolved for it, returning
-/// the subject-to-conversation map as JSON.
-#[tauri::command]
-pub async fn channel_fetch_conversations(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-    item_url: String,
-    app_key_hex: Option<String>,
-) -> Result<String, String> {
-    let key = key32(&channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
-    let engine = crate::curator::current_engine(&curator).ok();
-    state
-        .run(move |s| async move {
-            fetch_object(
-                &s,
-                engine,
-                app_key,
-                key,
-                author,
-                item_url,
-                pin_channel::Kind::Conversations,
-            )
-            .await
-        })
         .await
 }
 
@@ -295,36 +225,6 @@ pub async fn channel_fetch_follower_count(
                 &key,
                 &item_url,
                 pin_channel::Signer::Author(&author),
-            )
-            .await
-        })
-        .await
-}
-
-/// Download and open a channel's tallies at a URL already resolved for it, returning the
-/// subject-to-tally map as JSON.
-#[tauri::command]
-pub async fn channel_fetch_tallies(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-    item_url: String,
-    app_key_hex: Option<String>,
-) -> Result<String, String> {
-    let key = key32(&channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
-    let engine = crate::curator::current_engine(&curator).ok();
-    state
-        .run(move |s| async move {
-            fetch_object(
-                &s,
-                engine,
-                app_key,
-                key,
-                author,
-                item_url,
-                pin_channel::Kind::Tallies,
             )
             .await
         })

@@ -128,21 +128,10 @@ export function channel_deleted_pointer(): string;
 export function channel_doc_namespaces(): any;
 
 /**
- * Download and open a channel's conversations at a URL already resolved for it.
- */
-export function channel_fetch_conversations(channel_key: Uint8Array, author: string, item_url: string, app_key_hex?: string | null): Promise<string>;
-
-/**
  * A channel's follower count from the head of its tallies at a URL already resolved for
  * it, or `undefined` when they carry none — every channel's but a private one's.
  */
 export function channel_fetch_follower_count(channel_key: Uint8Array, author: string, item_url: string): Promise<number | undefined>;
-
-/**
- * Download and open a channel's tallies at a URL already resolved for it. Returns the
- * subject-to-tally map as JSON.
- */
-export function channel_fetch_tallies(channel_key: Uint8Array, author: string, item_url: string, app_key_hex?: string | null): Promise<string>;
 
 /**
  * A channel's public identifier, derived from its key. Pin's own format (a truncated
@@ -203,12 +192,6 @@ export function channel_republish_pointer(channel_key: Uint8Array, item_url: str
  * it, or with a key climbed to as a member, which the open doc holds.
  */
 export function channel_resolve(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
-
-/**
- * Where a channel's conversations are (`pin_curator::locate_conversations`), as JSON
- * `{"url":…,"held":…}`, or `undefined` when nothing is published and nothing is held.
- */
-export function channel_resolve_conversations_url(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
 
 /**
  * What a channel's page shows to somebody holding only K: its profile JSON, or `undefined`
@@ -1276,9 +1259,7 @@ export interface InitOutput {
     readonly channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_deleted_pointer: () => [number, number];
     readonly channel_doc_namespaces: () => [number, number, number];
-    readonly channel_fetch_conversations: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-    readonly channel_fetch_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_id: (a: number, b: number) => [number, number, number, number];
     readonly channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -1288,7 +1269,6 @@ export interface InitOutput {
     readonly channel_read_errors: () => [number, number];
     readonly channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-    readonly channel_resolve_conversations_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_resolve_profile: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];

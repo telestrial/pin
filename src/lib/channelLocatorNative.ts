@@ -32,13 +32,10 @@
 import {
   channel_audit_followers,
   channel_commit,
-  channel_fetch_conversations,
   channel_fetch_follower_count,
-  channel_fetch_tallies,
   channel_open_blob,
   channel_republish_pointer,
   channel_resolve,
-  channel_resolve_conversations_url,
   channel_resolve_profile,
   channel_resolve_tallies_url,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -97,12 +94,6 @@ interface ChannelLocatorTransport {
     author: string,
     appKeyHex: string | undefined,
   ): Promise<ObjectAt | null>
-  fetchTallies(
-    channelKey: Uint8Array,
-    author: string,
-    itemURL: string,
-    appKeyHex: string | undefined,
-  ): Promise<string>
   fetchFollowerCount(
     channelKey: Uint8Array,
     author: string,
@@ -114,17 +105,6 @@ interface ChannelLocatorTransport {
     appKeyHex: string | undefined,
     viewer: string | undefined,
   ): Promise<string | null>
-  resolveConversationsUrl(
-    channelKey: Uint8Array,
-    author: string,
-    appKeyHex: string | undefined,
-  ): Promise<ObjectAt | null>
-  fetchConversations(
-    channelKey: Uint8Array,
-    author: string,
-    itemURL: string,
-    appKeyHex: string | undefined,
-  ): Promise<string>
 }
 
 /** The signed-in identity's AppKey, for opening what only it may read. Imported at call
@@ -181,10 +161,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
       )
       return json === undefined ? null : (JSON.parse(json) as ObjectAt)
     },
-    fetchTallies: async (channelKey, author, itemURL, appKeyHex) => {
-      await ensureWasm()
-      return channel_fetch_tallies(channelKey, author, itemURL, appKeyHex)
-    },
     auditFollowers: async (channelKey, author, appKeyHex, viewer) => {
       await ensureWasm()
       return (
@@ -202,19 +178,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
         (await channel_fetch_follower_count(channelKey, author, itemURL)) ??
         null
       )
-    },
-    resolveConversationsUrl: async (channelKey, author, appKeyHex) => {
-      await ensureWasm()
-      const json = await channel_resolve_conversations_url(
-        channelKey,
-        author,
-        appKeyHex,
-      )
-      return json === undefined ? null : (JSON.parse(json) as ObjectAt)
-    },
-    fetchConversations: async (channelKey, author, itemURL, appKeyHex) => {
-      await ensureWasm()
-      return channel_fetch_conversations(channelKey, author, itemURL, appKeyHex)
     },
   }
 }
@@ -286,21 +249,6 @@ export async function resolveTalliesUrl(
   )
 }
 
-/** Download and open a channel's tallies at a URL already resolved for it, returning the
- *  subject-to-tally map as JSON. */
-export async function fetchTallies(
-  channelKey: Uint8Array,
-  author: string,
-  itemURL: string,
-): Promise<string> {
-  return (await transport()).fetchTallies(
-    channelKey,
-    author,
-    itemURL,
-    await appKeyHex(),
-  )
-}
-
 /** A channel's follower count from the head of its tallies at a URL already resolved for
  *  it — what somebody holding only K may know of a private channel. Null when the tallies
  *  carry none, which is every channel's but a private one's. */
@@ -325,35 +273,6 @@ export async function auditFollowers(
     author,
     await appKeyHex(),
     viewer,
-  )
-}
-
-/** Where a channel's conversations are, read along the ladder
- *  (`pin_curator::locate_conversations`), or null when none are published and none are held
- *  — a channel nobody has commented on. */
-export async function resolveConversationsUrl(
-  channelKey: Uint8Array,
-  author: string,
-): Promise<ObjectAt | null> {
-  return (await transport()).resolveConversationsUrl(
-    channelKey,
-    author,
-    await appKeyHex(),
-  )
-}
-
-/** Download and open a channel's conversations at a URL already resolved for it, returning
- *  the subject-to-conversation map as JSON. */
-export async function fetchConversations(
-  channelKey: Uint8Array,
-  author: string,
-  itemURL: string,
-): Promise<string> {
-  return (await transport()).fetchConversations(
-    channelKey,
-    author,
-    itemURL,
-    await appKeyHex(),
   )
 }
 

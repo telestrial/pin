@@ -63,28 +63,6 @@ export async function makeTauriChannelLocator() {
         itemUrl: itemURL,
       }),
 
-    resolveConversationsUrl: async (
-      channelKey: Uint8Array,
-      author: string,
-      appKeyHex: string | undefined,
-    ) =>
-      (await invoke<ObjectAt | null>('channel_resolve_conversations_url', {
-        channelKey: [...channelKey],
-        author,
-        appKeyHex,
-      })) ?? null,
-    fetchConversations: (
-      channelKey: Uint8Array,
-      author: string,
-      itemURL: string,
-      appKeyHex: string | undefined,
-    ) =>
-      invoke<string>('channel_fetch_conversations', {
-        channelKey: [...channelKey],
-        author,
-        itemUrl: itemURL,
-        appKeyHex,
-      }),
     resolveTalliesUrl: async (
       channelKey: Uint8Array,
       author: string,
@@ -95,19 +73,6 @@ export async function makeTauriChannelLocator() {
         author,
         appKeyHex,
       })) ?? null,
-
-    fetchTallies: (
-      channelKey: Uint8Array,
-      author: string,
-      itemURL: string,
-      appKeyHex: string | undefined,
-    ) =>
-      invoke<string>('channel_fetch_tallies', {
-        channelKey: Array.from(channelKey),
-        author,
-        itemUrl: itemURL,
-        appKeyHex,
-      }),
 
     auditFollowers: async (
       channelKey: Uint8Array,
