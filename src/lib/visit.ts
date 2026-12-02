@@ -104,6 +104,26 @@ export async function visitChannel(
   channelKeyB64: string,
   author: string,
 ): Promise<ChannelVisit> {
+  return readChannel(appKeyHex, channelKeyB64, author, true)
+}
+
+/** A channel read by the Curator as a visit reads it, counting no view
+ *  (`pin_curator::read_channel_now`): for a read no page landed on, such as a portal in a
+ *  feed. */
+export async function readChannelNow(
+  appKeyHex: string,
+  channelKeyB64: string,
+  author: string,
+): Promise<ChannelVisit> {
+  return readChannel(appKeyHex, channelKeyB64, author, false)
+}
+
+async function readChannel(
+  appKeyHex: string,
+  channelKeyB64: string,
+  author: string,
+  view: boolean,
+): Promise<ChannelVisit> {
   const channelKey = channelKeyFromBase64(channelKeyB64)
   if (inTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -112,12 +132,13 @@ export async function visitChannel(
         appKeyHex,
         channelKey: Array.from(channelKey),
         author,
+        view,
       }),
     ) as ChannelVisit
   }
   await openDocs(appKeyHex)
   await ensureWasm()
   return JSON.parse(
-    await visit_channel(appKeyHex, channelKey, author),
+    await visit_channel(appKeyHex, channelKey, author, view),
   ) as ChannelVisit
 }

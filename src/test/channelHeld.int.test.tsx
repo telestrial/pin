@@ -36,12 +36,10 @@ vi.mock('../lib/visit', async () =>
 import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
-import { warmChannelConversations } from '../lib/channelConversations'
 import {
   resolveChannelProfile,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
-import { warmChannelTallies } from '../lib/channelTallies'
 import { visitChannel } from '../lib/visit'
 import {
   didOfSync,
@@ -229,22 +227,6 @@ describe('integration: a channel whose author has gone offline', () => {
     expect(held.kind === 'read' && held.tallies).toEqual(counts)
   })
 
-  it('does not cache counts read from a held tallies URL', async () => {
-    const counts = { 'subject-1': { kinds: { like: { count: 2 } } } }
-    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
-    await visitChannel(me.appKeyHex, KEY, THEM)
-    const cached = () =>
-      [...docStore.keys()].filter((k) => k.startsWith('tally/'))
-
-    expireFakeTallies(channelKeyFromBase64(KEY))
-    await warmChannelTallies(me.appKeyHex, CHANNEL, KEY, THEM)
-    expect(cached()).toEqual([])
-
-    publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
-    await warmChannelTallies(me.appKeyHex, CHANNEL, KEY, THEM)
-    expect(cached()).toHaveLength(1)
-  })
-
   it('shows the comments read last when the conversations pointer has expired', async () => {
     const words = {
       'subject-1': {
@@ -260,32 +242,6 @@ describe('integration: a channel whose author has gone offline', () => {
     expireFakeConversations(channelKeyFromBase64(KEY))
     const held = await visitChannel(me.appKeyHex, KEY, THEM)
     expect(held.kind === 'read' && held.conversations).toEqual(words)
-  })
-
-  it('does not cache comments read from a held conversations URL', async () => {
-    const words = {
-      'subject-1': {
-        comments: [],
-        updatedAt: '2026-09-01T00:00:00Z',
-        withheld: [],
-      },
-    }
-    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
-    await visitChannel(me.appKeyHex, KEY, THEM)
-    const cached = () =>
-      [...docStore.keys()].filter((k) => k.startsWith('thread/'))
-    const warm = () =>
-      warmChannelConversations(me.appKeyHex, CHANNEL, KEY, THEM, {
-        conversations: true,
-      })
-
-    expireFakeConversations(channelKeyFromBase64(KEY))
-    await warm()
-    expect(cached()).toEqual([])
-
-    publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
-    await warm()
-    expect(cached()).toHaveLength(1)
   })
 
   it('says a deleted channel was deleted, whatever was read before', async () => {

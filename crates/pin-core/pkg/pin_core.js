@@ -823,8 +823,9 @@ export function channel_seal_tallies(app_key_hex, channel_key, payload_json, fol
  * would say nothing new. `manifest_json` when the visit read the channel, with
  * `conversations_json` when its conversations read too, each with the URL it was read from,
  * and `tallies_url` when its counts read; `profile_json` when only its profile could be;
- * `fresh` when the pointer named what was read now. For the integration tier's fake visit,
- * which does the reading and leaves the rule to Rust.
+ * `fresh` when the pointer named what was read now; `viewed` when a page landed on it rather
+ * than a read nobody saw (`read_channel_now`). For the integration tier's fake visit, which
+ * does the reading and leaves the rule to Rust.
  * @param {string | null | undefined} held_json
  * @param {Uint8Array} channel_key
  * @param {string} author
@@ -837,9 +838,10 @@ export function channel_seal_tallies(app_key_hex, channel_key, payload_json, fol
  * @param {string | null | undefined} profile_json
  * @param {string} now_iso
  * @param {boolean} fresh
+ * @param {boolean} viewed
  * @returns {string | undefined}
  */
-export function channel_sighting_after(held_json, channel_key, author, own_did, manifest_json, manifest_url, conversations_json, conversations_url, tallies_url, profile_json, now_iso, fresh) {
+export function channel_sighting_after(held_json, channel_key, author, own_did, manifest_json, manifest_url, conversations_json, conversations_url, tallies_url, profile_json, now_iso, fresh, viewed) {
     var ptr0 = isLikeNone(held_json) ? 0 : passStringToWasm0(held_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     var len0 = WASM_VECTOR_LEN;
     const ptr1 = passArray8ToWasm0(channel_key, wasm.__wbindgen_malloc);
@@ -862,7 +864,7 @@ export function channel_sighting_after(held_json, channel_key, author, own_did, 
     var len9 = WASM_VECTOR_LEN;
     const ptr10 = passStringToWasm0(now_iso, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len10 = WASM_VECTOR_LEN;
-    const ret = wasm.channel_sighting_after(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, fresh);
+    const ret = wasm.channel_sighting_after(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, fresh, viewed);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -3691,20 +3693,23 @@ export function thread_rkey(channel_id, subject) {
  * A page landing on a channel: read it now through the crawl's network, record the
  * sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
  * `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
- * Needs the engine, not the discovery loop.
+ * `view` false reads it the same way and counts no view (`pin_curator::read_channel_now`),
+ * for a read no page landed on — a portal in a feed. Needs the engine, not the discovery
+ * loop.
  * @param {string} app_key_hex
  * @param {Uint8Array} channel_key
  * @param {string} author
+ * @param {boolean} view
  * @returns {Promise<string>}
  */
-export function visit_channel(app_key_hex, channel_key, author) {
+export function visit_channel(app_key_hex, channel_key, author, view) {
     const ptr0 = passStringToWasm0(app_key_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
     const ptr1 = passArray8ToWasm0(channel_key, wasm.__wbindgen_malloc);
     const len1 = WASM_VECTOR_LEN;
     const ptr2 = passStringToWasm0(author, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len2 = WASM_VECTOR_LEN;
-    const ret = wasm.visit_channel(ptr0, len0, ptr1, len1, ptr2, len2);
+    const ret = wasm.visit_channel(ptr0, len0, ptr1, len1, ptr2, len2, view);
     return ret;
 }
 

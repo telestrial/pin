@@ -1932,6 +1932,7 @@ pub async fn curator_visit_channel(
     app_key_hex: String,
     channel_key: Vec<u8>,
     author: String,
+    view: bool,
 ) -> Result<String, String> {
     let engine = current_engine(&curator)?;
     let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
@@ -1950,7 +1951,11 @@ pub async fn curator_visit_channel(
     };
     let now = now_iso();
     sia.run(move |_| async move {
-        let visit = pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await;
+        let visit = if view {
+            pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await
+        } else {
+            pin_curator::read_channel_now(&ctx, &own_did, &key, &author, &now).await
+        };
         serde_json::to_string(&visit).map_err(|e| format!("encode: {e}"))
     })
     .await

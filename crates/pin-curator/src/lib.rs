@@ -169,7 +169,7 @@ pub use repack::{
     RepackContext, RepackOutcome, ScopeRef, SlabAggregate, SlabObject, SlabPiece, Source,
 };
 pub use serve::{run_serve_loop, ServeContext};
-pub use sightings::{visit_channel, ChannelVisit};
+pub use sightings::{read_channel_now, visit_channel, ChannelVisit};
 pub use snapshot::{run_snapshot_loop, snapshot_once, SnapshotContext, SnapshotOutcome};
 pub use ticket::{doc_ticket, own_doc_capability};
 

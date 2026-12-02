@@ -11,20 +11,16 @@
 // back deleted or unavailable — the distinction only matters to the channel's owner, who
 // is the only one who can act on it.
 //
-// A source's published counts are cached on the way past, for the same reason its manifest
-// is read here: no loop covers a channel this identity has no relationship with, so this
-// pass is what puts numbers beside a portal's row.
+// A stranger's channel is read through the Curator, and its published counts and
+// conversations come back with it and are held in memory for the rows (`repost.ts`): no
+// loop covers a channel this identity has no relationship with.
 
 import { useEffect, useRef } from 'react'
 import { portalsIn } from '../../core/feed'
 import { useAuthStore } from '../../stores/auth'
 import { manifestsOnScreen, useFeedStore } from '../../stores/feed'
 import { readChannels } from '../../stores/reading'
-import {
-  readConversation,
-  warmChannelConversations,
-} from '../channelConversations'
-import { warmChannelTallies } from '../channelTallies'
+import { readConversation } from '../channelConversations'
 import { type HeldChannels, makePortalResolver } from '../repost'
 
 /** What this identity already holds for a portal's source: K, and the manifest when the
@@ -86,23 +82,10 @@ export function usePortalResolution() {
           const resolver = makePortalResolver(
             appKeyHex,
             heldChannels(),
-            (channelID, channelKey, author, manifest) => {
-              // Unawaited, like every other read of a channel's engagement: the posts are
-              // what the row is waiting on, and counts arriving a moment behind them is
-              // the ordinary shape of this.
-              void warmChannelTallies(appKeyHex, channelID, channelKey, author)
-              void warmChannelConversations(
-                appKeyHex,
-                channelID,
-                channelKey,
-                author,
-                manifest,
-              )
-            },
-            // A portal to a comment reads the comment out of what the HOST publishes, which
-            // is the cache the warm above fills and the pull loop keeps current for anything
-            // subscribed. Null when nothing is cached, which reads as unreachable rather
-            // than as the comment being gone.
+            // A portal to a comment reads the comment out of what the HOST publishes: the
+            // cache the pull loop keeps for anything read, or what the resolver's own read of
+            // a stranger's channel held. Null when neither has it, which reads as
+            // unreachable rather than as the comment being gone.
             async (target) => {
               const held = await readConversation(appKeyHex, {
                 channelID: target.channelID,

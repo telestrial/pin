@@ -1936,6 +1936,40 @@ mod tests {
         assert_eq!(after.comments, Some(false), "and the rest did move");
     }
 
+    /// A READ NO PAGE LANDED ON COUNTS NO VIEW. `read_channel_now` — a portal in a feed, a pin
+    /// of something in the channel — reads it as a visit does and records what it names, and
+    /// leaves the view alone; a visit then sets it.
+    #[tokio::test]
+    async fn a_read_now_records_the_channel_and_no_view() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &OPEN,
+            false,
+            "sia://m1",
+            &manifest("public", true, MENTIONED),
+            None,
+        );
+
+        let read =
+            super::read_channel_now(&ctx, &john.did, &OPEN, &author, "2026-10-24T12:00:00.000Z")
+                .await;
+        assert!(matches!(read, super::ChannelVisit::Read { .. }));
+        let recorded = held(&john, &OPEN).await.expect("recorded");
+        assert_eq!(recorded.manifest_url.as_deref(), Some("sia://m1"));
+        assert_eq!((recorded.looked_on, recorded.days_visited), (None, 0));
+
+        super::visit_channel(&ctx, &john.did, &OPEN, &author, "2026-10-24T13:00:00.000Z").await;
+        let viewed = held(&john, &OPEN).await.unwrap();
+        assert_eq!(
+            (viewed.looked_on.as_deref(), viewed.days_visited),
+            (Some("2026-10-24"), 1)
+        );
+    }
+
     /// VISITING A CHANNEL READS DOWN ITS AUTHOR. Opening one of their channels queues them,
     /// and their server read reaches their other channel too — the one just opened costing
     /// nothing, since nothing in it has moved.

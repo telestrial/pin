@@ -34,11 +34,11 @@
 //
 // A row's counts are read from this identity's own doc, and what fills that cache is a
 // pass over a channel it has a relationship with — the pull loop for a subscription, the
-// engagement loop for one it owns. A portal into a stranger's channel has neither, so
-// nothing would ever write counts for it and the row would render bare beside a post that
-// plainly has them. Rung 2 is therefore also where the channel's published counts get
-// cached, for exactly the reason it is where the manifest gets read: no pass covers this
-// channel, so this read is the only one there is.
+// engagement loop for one it owns. A portal into a stranger's channel has neither, so rung 2
+// reads the channel through the Curator as a visit does, counting no view
+// (`readChannelNow`), and holds the counts and conversations that come back with it in
+// memory (`holdVisited`), where the row's readers find them. Never in the doc: the pull loop
+// deletes what it finds there of a channel nobody reads.
 //
 // ## Absence has two forms and they are not interchangeable
 //
@@ -57,11 +57,12 @@ import type {
   ItemRef,
   RepostRef,
 } from '../core/types'
+import { holdVisited } from '../stores/visited'
 import type { PublishedComment } from './channelConversations'
 import { resolveChannelViaLocator } from './channelLocator'
 import type { DirectoryChannel } from './directories'
 import type { KnownChannel } from './sightings'
-import { lookUpPerson } from './visit'
+import { lookUpPerson, readChannelNow } from './visit'
 
 /** What a portal names. Just the address — the parts of a `RepostRef` that identify the
  *  source, without the parts that are about this copy of it.
@@ -145,19 +146,6 @@ export type HeldChannel = {
  *  the store graph — the same seam `FetchChannel` uses. */
 export type HeldChannels = (target: PortalTarget) => HeldChannel | null
 
-/** Cache what one source channel publishes about its posts — counts and conversations —
- *  so a portal row shows what a subscriber's row shows.
- *
- *  Injected for the same reason `held` is, and called only from rung 2: a channel this
- *  identity already holds has its engagement on the way through the ordinary subscribed
- *  path, so warming there would spend DHT resolves and Sia reads on work already done. */
-export type WarmChannel = (
-  channelID: string,
-  channelKey: string,
-  author: string,
-  manifest: ChannelManifest,
-) => void
-
 /** One post's conversation as this identity currently holds it, or null when it holds none.
  *
  *  Read through THE HOST, never the commenter's own published records, and that is the whole
@@ -166,7 +154,7 @@ export type WarmChannel = (
  *  un-including one take every portal to it dark, which is the same revocability an
  *  un-advertised channel already has.
  *
- *  Injected like `held` and `warm`, so this module stays off the store graph. Null means not
+ *  Injected like `held`, so this module stays off the store graph. Null means not
  *  read rather than empty — a conversation nobody has cached yet says nothing about whether
  *  a comment is published, and treating it as absence is how a read becomes a verdict. */
 export type ReadConversation = (
@@ -193,14 +181,11 @@ export type PortalResolver = {
 export function makePortalResolver(
   appKeyHex: string,
   held: HeldChannels = () => null,
-  warm: WarmChannel = () => {},
   conversation: ReadConversation = async () => null,
 ): PortalResolver {
   const directories = new Map<string, Promise<Directory | null | undefined>>()
   const manifests = new Map<string, Promise<ChannelManifest | null>>()
-  // Counts are per channel rather than per post, so ten portals into one source want one
-  // read of them — the same amortization the two memos above are for.
-  const warmed = new Set<string>()
+  const sources = new Map<string, Promise<ChannelManifest | null>>()
 
   // undefined = the read failed (unreachable); null = read fine, nothing published. Along
   // the ladder, so an author offline past their packet's expiry is read from the record
@@ -237,6 +222,29 @@ export function makePortalResolver(
     return p
   }
 
+  // Rung 2's read: the Curator's, which brings the channel's counts and conversations with
+  // the manifest — one read per channel however many portals point into it, which is what
+  // this memo is for. A read that did not open the manifest is unreachable here.
+  const source = (channelID: string, channelKey: string, author: string) => {
+    const at = `${author} ${channelKey}`
+    let p = sources.get(at)
+    if (!p) {
+      p = readChannelNow(appKeyHex, channelKey, author).then(
+        (read) => {
+          if (read.kind !== 'read') return null
+          holdVisited(channelID, {
+            tallies: read.tallies,
+            conversations: read.conversations,
+          })
+          return read.manifest
+        },
+        () => null,
+      )
+      sources.set(at, p)
+    }
+    return p
+  }
+
   return {
     async resolve(target: PortalTarget): Promise<PortalOutcome> {
       // Rung 1: already holding K. Never `unavailable` from here — that state means the
@@ -267,24 +275,18 @@ export function makePortalResolver(
       if (!advertised)
         return { state: doc.held ? 'unreachable' : 'unavailable' }
 
-      const source = await manifest(advertised.key, target.didDht)
+      const read = await source(target.channelID, advertised.key, target.didDht)
       // A pointer that does not answer says nothing about the post. Propagation lag on
       // the DHT looks exactly like this, so it must not read as a retract.
-      if (!source) return { state: 'unreachable' }
+      if (!read) return { state: 'unreachable' }
 
-      const outcome = found(target, source, advertised.key, advertised.name)
-      // Only for a portal that resolved: the other outcomes have no row to put numbers
-      // beside, and a channel that could not be read is not one to go asking about.
-      //
-      // BEFORE narrowing to a comment, deliberately. This is what fetches the host's
-      // conversations, so a portal to a comment on a channel we have no relationship with
-      // resolves its post now and its comment on a later pass, once the warm has landed.
-      // Waiting on it here would make every portal in the feed wait on a Sia read.
-      if (outcome.state === 'resolved' && !warmed.has(target.channelID)) {
-        warmed.add(target.channelID)
-        warm(target.channelID, advertised.key, target.didDht, source)
-      }
-      return narrow(outcome, target, conversation)
+      // The host's conversations came with the read and are held by now, so a portal to a
+      // comment narrows on this pass.
+      return narrow(
+        found(target, read, advertised.key, advertised.name),
+        target,
+        conversation,
+      )
     },
   }
 }

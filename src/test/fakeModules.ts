@@ -733,200 +733,200 @@ export function fakeVisitModule() {
 
     // The reading over the fake world, through the fake channel round-trip; what the visit
     // records is Rust's own rule (`channel_sighting_after`).
-    visitChannel: async (
+    visitChannel: (appKeyHex: string, channelKeyB64: string, author: string) =>
+      fakeReadChannel(appKeyHex, channelKeyB64, author, true),
+    readChannelNow: (
       appKeyHex: string,
       channelKeyB64: string,
       author: string,
-    ) => {
-      await ensureWasm()
-      const { channelKeyFromBase64 } = await import('../core/crypto')
-      const channelKey = channelKeyFromBase64(channelKeyB64)
-      const own = `did:dht:${pkarr_public_key(
-        derive_did_dht_seed(hexToBytes(appKeyHex)),
-      )}`
-      const channelID = channel_id(channelKey)
-      const world = getCurrentWorld()
-      const rkey = sighting_channel_rkey(channelID)
-      const now = new Date().toISOString()
-      const heldJson = heldSighting(rkey)
-      const held = heldJson
-        ? (JSON.parse(heldJson) as {
-            manifestURL?: string
-            conversationsURL?: string
-          })
-        : undefined
-      // The order Rust reads by (`pin_curator::ladder::decide`): the pointer, then the URL
-      // this identity read last.
-      const pick = (
-        key: string,
-        prefix: string,
-        heldURL: string | undefined,
-      ):
-        | { kind: 'url'; url: string; freshness: 'fresh' | 'held' }
-        | { kind: 'deleted' }
-        | { kind: 'absent' }
-        | { kind: 'unknown' } => {
-        const answered = !fakeUnansweredKeys.has(key)
-        const named = answered
-          ? world.pkarr.get(key)?.find((r) => r.name === prefix)?.value
-          : undefined
-        return JSON.parse(ladder_decide(answered, named, heldURL))
-      }
-      // A read that opened nothing, judged and recorded by Rust's rule
-      // (`pin_curator::sightings::visit_miss`), answering why it is gone if it is.
-      const miss = async (
-        pointer: 'deleted' | 'current' | 'absent' | 'unknown',
-        directory: 'lists' | 'omits' | 'notRead',
-        objectMissing: boolean,
-      ): Promise<string | null> => {
-        const out = JSON.parse(
-          channel_visit_miss(
-            heldSighting(rkey),
-            pointer,
-            directory,
-            objectMissing,
-            now,
-          ),
-        ) as { gone: string | null; sighting: unknown }
-        if (out.sighting) await putSighting(rkey, JSON.stringify(out.sighting))
-        return out.gone
-      }
-      // The pointer alone first, as `visit_channel` reads it, then the URL read last.
-      const locatorKey = locatorKeyFor(channelKey)
-      let manifestPick = pick(locatorKey, '_c0', undefined)
-      if (manifestPick.kind === 'deleted') {
-        await miss('deleted', 'notRead', false)
-        return { kind: 'gone', why: 'deleted' }
-      }
-      if (manifestPick.kind === 'absent' || manifestPick.kind === 'unknown') {
-        const why = await miss(
-          manifestPick.kind,
-          manifestPick.kind === 'absent'
-            ? fakeListedNow(author, channelID)
-            : 'notRead',
-          false,
-        )
-        if (why) return { kind: 'gone', why }
-        manifestPick = pick(locatorKey, '_c0', held?.manifestURL)
-        if (manifestPick.kind === 'unknown') {
-          return {
-            kind: 'unreachable',
-            reason: `${channelID}: nobody answered`,
-          }
-        }
-        if (manifestPick.kind !== 'url') return { kind: 'absent' }
-      }
-      const { url: manifestURL, freshness } = manifestPick
-      const bytes = world.objects.get(fakeObjectID(manifestURL) ?? '')?.bytes
-      if (!bytes) {
-        // A current pointer names a current object, so that object missing counts; a held
-        // URL never does.
-        if (freshness === 'fresh') {
-          const why = await miss('current', 'notRead', true)
-          if (why) return { kind: 'gone', why }
-        }
-        const [, readGone] = channel_read_errors()
-        return { kind: 'unreachable', reason: `${readGone}: ${manifestURL}` }
-      }
-      const blob = new TextDecoder().decode(bytes)
-      const locator = fakeChannelLocatorNativeModule()
-      let manifestJson: string | undefined
-      try {
-        manifestJson = await channel_open_blob(
-          channelKey,
-          author,
-          blob,
-          undefined,
-        )
-      } catch (err) {
-        const text = String(err)
-        const keyNotHeld =
-          text.includes('no read key for epoch') ||
-          text.includes('no content key held')
-        if (!keyNotHeld) return { kind: 'unreachable', reason: text }
-      }
-      if (manifestJson === undefined) {
-        if (fakeDocStore.has(`${membership_collection()}/${channelID}`)) {
-          return { kind: 'opening' }
-        }
-        const profile = channel_open_profile(channelKey, author, blob) ?? null
-        if (!profile) return { kind: 'notInvited' }
-        const seen = channel_sighting_after(
-          heldJson,
-          channelKey,
-          author,
-          own,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          profile,
-          now,
-          freshness === 'fresh',
-        )
-        if (seen) await putSighting(rkey, seen)
-        return {
-          kind: 'membersOnly',
-          profile: JSON.parse(profile),
-          freshness,
-        }
-      }
-      let conversationsJson: string | undefined
-      let conversationsURL: string | undefined
-      try {
-        conversationsURL = (await locator.resolveConversationsUrl(channelKey))
-          ?.url
-        conversationsJson = conversationsURL
-          ? await locator.fetchConversations(
-              channelKey,
-              author,
-              conversationsURL,
-            )
-          : '{}'
-      } catch {
-        conversationsJson = undefined
-      }
-      let talliesJson: string | undefined
-      let talliesURL: string | undefined
-      try {
-        const at = await locator.resolveTalliesUrl(channelKey)
-        talliesURL = at?.url
-        talliesJson = at
-          ? await locator.fetchTallies(channelKey, author, at.url)
-          : '{}'
-      } catch {
-        talliesJson = undefined
-        talliesURL = undefined
-      }
-      if (author !== own) {
-        const seen = channel_sighting_after(
-          heldJson,
-          channelKey,
-          author,
-          own,
-          manifestJson,
-          manifestURL,
-          conversationsJson,
-          conversationsURL,
-          talliesURL,
-          undefined,
-          now,
-          freshness === 'fresh',
-        )
-        if (seen) await putSighting(rkey, seen)
-      }
+    ) => fakeReadChannel(appKeyHex, channelKeyB64, author, false),
+  }
+}
+
+/** `visit_channel` (`view`) and `read_channel_now` over the fake world. */
+async function fakeReadChannel(
+  appKeyHex: string,
+  channelKeyB64: string,
+  author: string,
+  view: boolean,
+) {
+  await ensureWasm()
+  const { channelKeyFromBase64 } = await import('../core/crypto')
+  const channelKey = channelKeyFromBase64(channelKeyB64)
+  const own = `did:dht:${pkarr_public_key(
+    derive_did_dht_seed(hexToBytes(appKeyHex)),
+  )}`
+  const channelID = channel_id(channelKey)
+  const world = getCurrentWorld()
+  const rkey = sighting_channel_rkey(channelID)
+  const now = new Date().toISOString()
+  const heldJson = heldSighting(rkey)
+  const held = heldJson
+    ? (JSON.parse(heldJson) as {
+        manifestURL?: string
+        conversationsURL?: string
+      })
+    : undefined
+  // The order Rust reads by (`pin_curator::ladder::decide`): the pointer, then the URL
+  // this identity read last.
+  const pick = (
+    key: string,
+    prefix: string,
+    heldURL: string | undefined,
+  ):
+    | { kind: 'url'; url: string; freshness: 'fresh' | 'held' }
+    | { kind: 'deleted' }
+    | { kind: 'absent' }
+    | { kind: 'unknown' } => {
+    const answered = !fakeUnansweredKeys.has(key)
+    const named = answered
+      ? world.pkarr.get(key)?.find((r) => r.name === prefix)?.value
+      : undefined
+    return JSON.parse(ladder_decide(answered, named, heldURL))
+  }
+  // A read that opened nothing, judged and recorded by Rust's rule
+  // (`pin_curator::sightings::visit_miss`), answering why it is gone if it is.
+  const miss = async (
+    pointer: 'deleted' | 'current' | 'absent' | 'unknown',
+    directory: 'lists' | 'omits' | 'notRead',
+    objectMissing: boolean,
+  ): Promise<string | null> => {
+    const out = JSON.parse(
+      channel_visit_miss(
+        heldSighting(rkey),
+        pointer,
+        directory,
+        objectMissing,
+        now,
+      ),
+    ) as { gone: string | null; sighting: unknown }
+    if (out.sighting) await putSighting(rkey, JSON.stringify(out.sighting))
+    return out.gone
+  }
+  // The pointer alone first, as `visit_channel` reads it, then the URL read last.
+  const locatorKey = locatorKeyFor(channelKey)
+  let manifestPick = pick(locatorKey, '_c0', undefined)
+  if (manifestPick.kind === 'deleted') {
+    await miss('deleted', 'notRead', false)
+    return { kind: 'gone', why: 'deleted' }
+  }
+  if (manifestPick.kind === 'absent' || manifestPick.kind === 'unknown') {
+    const why = await miss(
+      manifestPick.kind,
+      manifestPick.kind === 'absent'
+        ? fakeListedNow(author, channelID)
+        : 'notRead',
+      false,
+    )
+    if (why) return { kind: 'gone', why }
+    manifestPick = pick(locatorKey, '_c0', held?.manifestURL)
+    if (manifestPick.kind === 'unknown') {
       return {
-        kind: 'read',
-        manifest: JSON.parse(manifestJson),
-        tallies: talliesJson === undefined ? null : JSON.parse(talliesJson),
-        conversations:
-          conversationsJson === undefined
-            ? null
-            : JSON.parse(conversationsJson),
-        freshness,
+        kind: 'unreachable',
+        reason: `${channelID}: nobody answered`,
       }
-    },
+    }
+    if (manifestPick.kind !== 'url') return { kind: 'absent' }
+  }
+  const { url: manifestURL, freshness } = manifestPick
+  const bytes = world.objects.get(fakeObjectID(manifestURL) ?? '')?.bytes
+  if (!bytes) {
+    // A current pointer names a current object, so that object missing counts; a held
+    // URL never does.
+    if (freshness === 'fresh') {
+      const why = await miss('current', 'notRead', true)
+      if (why) return { kind: 'gone', why }
+    }
+    const [, readGone] = channel_read_errors()
+    return { kind: 'unreachable', reason: `${readGone}: ${manifestURL}` }
+  }
+  const blob = new TextDecoder().decode(bytes)
+  const locator = fakeChannelLocatorNativeModule()
+  let manifestJson: string | undefined
+  try {
+    manifestJson = await channel_open_blob(channelKey, author, blob, undefined)
+  } catch (err) {
+    const text = String(err)
+    const keyNotHeld =
+      text.includes('no read key for epoch') ||
+      text.includes('no content key held')
+    if (!keyNotHeld) return { kind: 'unreachable', reason: text }
+  }
+  if (manifestJson === undefined) {
+    if (fakeDocStore.has(`${membership_collection()}/${channelID}`)) {
+      return { kind: 'opening' }
+    }
+    const profile = channel_open_profile(channelKey, author, blob) ?? null
+    if (!profile) return { kind: 'notInvited' }
+    const seen = channel_sighting_after(
+      heldJson,
+      channelKey,
+      author,
+      own,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      profile,
+      now,
+      freshness === 'fresh',
+      view,
+    )
+    if (seen) await putSighting(rkey, seen)
+    return {
+      kind: 'membersOnly',
+      profile: JSON.parse(profile),
+      freshness,
+    }
+  }
+  let conversationsJson: string | undefined
+  let conversationsURL: string | undefined
+  try {
+    conversationsURL = (await locator.resolveConversationsUrl(channelKey))?.url
+    conversationsJson = conversationsURL
+      ? await locator.fetchConversations(channelKey, author, conversationsURL)
+      : '{}'
+  } catch {
+    conversationsJson = undefined
+  }
+  let talliesJson: string | undefined
+  let talliesURL: string | undefined
+  try {
+    const at = await locator.resolveTalliesUrl(channelKey)
+    talliesURL = at?.url
+    talliesJson = at
+      ? await locator.fetchTallies(channelKey, author, at.url)
+      : '{}'
+  } catch {
+    talliesJson = undefined
+    talliesURL = undefined
+  }
+  if (author !== own) {
+    const seen = channel_sighting_after(
+      heldJson,
+      channelKey,
+      author,
+      own,
+      manifestJson,
+      manifestURL,
+      conversationsJson,
+      conversationsURL,
+      talliesURL,
+      undefined,
+      now,
+      freshness === 'fresh',
+      view,
+    )
+    if (seen) await putSighting(rkey, seen)
+  }
+  return {
+    kind: 'read',
+    manifest: JSON.parse(manifestJson),
+    tallies: talliesJson === undefined ? null : JSON.parse(talliesJson),
+    conversations:
+      conversationsJson === undefined ? null : JSON.parse(conversationsJson),
+    freshness,
   }
 }
 

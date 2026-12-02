@@ -16,16 +16,11 @@ import {
   thread_collection,
   thread_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import { channelKeyFromBase64 } from '../core/crypto'
-import type { ChannelManifest, Facet } from '../core/types'
+import type { Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { useVisitedStore } from '../stores/visited'
-import {
-  fetchConversations,
-  resolveConversationsUrl,
-} from './channelLocatorNative'
 import type { CommentAttachment } from './comments'
-import { getRecord, openDocs, putRecord } from './docs'
+import { getRecord, openDocs } from './docs'
 import type { EndorsedItem } from './engagement'
 
 /** One comment, as its author signed it.
@@ -157,47 +152,5 @@ export async function readConversation(
     // with none shows anyway. Nothing about a conversation is worth failing a render over.
     console.warn('could not read a conversation:', e)
     return null
-  }
-}
-
-/** Read one channel's published conversations and cache them, for a channel no pass has
- *  covered yet — a just-pasted subscribe URL, or a tab whose loop hasn't come round.
- *
- *  The fall-through rung, and the counterpart of warming a channel's counts. Best-effort
- *  and unawaited by its caller: a channel with no published conversations is the common
- *  case rather than a failure, and its manifest says so, so it costs no lookup. */
-export async function warmChannelConversations(
-  appKeyHex: string,
-  channelID: string,
-  channelKeyB64: string,
-  author: string,
-  manifest: Pick<ChannelManifest, 'conversations'>,
-): Promise<void> {
-  if (!manifest.conversations) return
-  try {
-    const k = channelKeyFromBase64(channelKeyB64)
-    // A held URL warms nothing: what it names is what was read before, and caching it would
-    // put an older read in as current.
-    const at = await resolveConversationsUrl(k, author)
-    if (!at || at.held) return
-    const itemURL = at.url
-
-    const map = JSON.parse(
-      await fetchConversations(k, author, itemURL),
-    ) as Record<string, Conversation>
-    await openDocs(appKeyHex)
-    await ensureWasm()
-    const collection = thread_collection()
-    const encoder = new TextEncoder()
-    for (const [subject, conversation] of Object.entries(map)) {
-      await putRecord(
-        collection,
-        thread_rkey(channelID, subject),
-        encoder.encode(JSON.stringify(conversation)),
-      )
-    }
-  } catch {
-    // The Curator's loops cover this channel on their own cadence, so a failure here costs
-    // a pass rather than the words.
   }
 }

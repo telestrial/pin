@@ -33,6 +33,7 @@ import { usePendingStore } from '../stores/pending'
 import { type PinnedItemRef, usePinStore } from '../stores/pin'
 import { useReadingStore } from '../stores/reading'
 import { useToastStore } from '../stores/toast'
+import { useVisitedStore } from '../stores/visited'
 import {
   type CreatedChannel,
   createChannel,
@@ -121,6 +122,7 @@ export function resetAllStores(): void {
   useReadingStore.setState({ channels: null })
   useModerationStore.setState({ moderation: null })
   usePendingStore.setState({ commands: [] })
+  useVisitedStore.setState({ channels: {} })
   // The persist middleware re-reads localStorage on rehydrate; nuke it
   // so the next test starts genuinely clean.
   localStorage.clear()

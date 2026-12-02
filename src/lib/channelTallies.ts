@@ -25,10 +25,9 @@ import { useVisitedStore } from '../stores/visited'
 import {
   auditFollowers as auditFollowersAt,
   fetchFollowerCount,
-  fetchTallies,
   resolveTalliesUrl,
 } from './channelLocatorNative'
-import { getRecord, openDocs, putRecord } from './docs'
+import { getRecord, openDocs } from './docs'
 import type { EndorsedItem } from './engagement'
 
 /** One gesture's count for one item.
@@ -172,44 +171,4 @@ export async function auditFollowers(
     viewer,
   )
   return json === null ? null : (JSON.parse(json) as FollowerAudit)
-}
-
-/** Read one channel's published counts and cache them, for a channel no pass has covered
- *  yet — a just-pasted subscribe URL, or a tab whose loop hasn't come round.
- *
- *  The fall-through rung, and the counterpart of resolving a manifest when the cache
- *  misses. Best-effort and unawaited by its caller: counts arriving a moment after the
- *  posts they belong to is the whole shape of this, and a channel with no published
- *  counts is the common case rather than a failure. */
-export async function warmChannelTallies(
-  appKeyHex: string,
-  channelID: string,
-  channelKeyB64: string,
-  author: string,
-): Promise<void> {
-  try {
-    const k = channelKeyFromBase64(channelKeyB64)
-    const at = await resolveTalliesUrl(k, author)
-    // A held read is not cached as the counts they are now.
-    if (!at || at.held) return
-
-    const map = JSON.parse(await fetchTallies(k, author, at.url)) as Record<
-      string,
-      Aggregate
-    >
-    await openDocs(appKeyHex)
-    await ensureWasm()
-    const collection = tally_collection()
-    const encoder = new TextEncoder()
-    for (const [subject, aggregate] of Object.entries(map)) {
-      await putRecord(
-        collection,
-        tally_rkey(channelID, subject),
-        encoder.encode(JSON.stringify(aggregate)),
-      )
-    }
-  } catch {
-    // The Curator's pull loop covers this channel on its own cadence, so a failure here
-    // costs a pass rather than the counts.
-  }
 }

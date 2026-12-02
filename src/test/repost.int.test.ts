@@ -22,10 +22,14 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
-// Wrapped so a case can count the directory reads a resolver makes.
+// Wrapped so a case can count the directory and channel reads a resolver makes.
 vi.mock('../lib/visit', async () => {
   const fake = (await import('./fakeModules')).fakeVisitModule()
-  return { ...fake, lookUpPerson: vi.fn(fake.lookUpPerson) }
+  return {
+    ...fake,
+    lookUpPerson: vi.fn(fake.lookUpPerson),
+    readChannelNow: vi.fn(fake.readChannelNow),
+  }
 })
 
 import { deletePublishedItem } from '../core/channels'
@@ -37,7 +41,7 @@ import {
   commitChannelManifest,
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
-import { readTally, warmChannelTallies } from '../lib/channelTallies'
+import { readTally } from '../lib/channelTallies'
 import {
   commentRepostTargetFor,
   type HeldChannels,
@@ -45,7 +49,7 @@ import {
   makePortalResolver,
   targetOf,
 } from '../lib/repost'
-import { lookUpPerson } from '../lib/visit'
+import { lookUpPerson, readChannelNow } from '../lib/visit'
 import {
   fakeDocStore as docStore,
   publishFakeDirectory,
@@ -173,7 +177,6 @@ describe('integration: resolving a portal', () => {
     const outcome = await makePortalResolver(
       reader.appKeyHex,
       () => null,
-      () => {},
       hostPublishes([
         { actor: COMMENTER, createdAt: SAID_AT, body: 'worth repeating' },
       ]),
@@ -198,7 +201,6 @@ describe('integration: resolving a portal', () => {
     const outcome = await makePortalResolver(
       reader.appKeyHex,
       () => null,
-      () => {},
       hostPublishes([
         {
           actor: 'did:dht:someone-else',
@@ -213,16 +215,14 @@ describe('integration: resolving a portal', () => {
   })
 
   it('reports an uncached conversation as unreachable rather than as an absence', async () => {
-    // The ordinary first pass over a cold portal: the post resolves, the warm that fetches
-    // the host's conversations is still in flight, and nothing has been read. Converting
-    // that into "the host is not publishing it" is the mistake this codebase has made three
-    // times.
+    // A post that resolved with no conversation held for it says nothing about whether the
+    // host publishes the comment. Converting that into "the host is not publishing it" is
+    // the mistake this codebase has made three times.
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
       reader.appKeyHex,
       () => null,
-      () => {},
       async () => null,
     ).resolve(commentPortal(channel.channelID, item))
 
@@ -239,7 +239,6 @@ describe('integration: resolving a portal', () => {
     const outcome = await makePortalResolver(
       reader.appKeyHex,
       () => null,
-      () => {},
       async () => {
         asked = true
         return null
@@ -501,32 +500,16 @@ describe('integration: a portal brings the source’s counts with it', () => {
     )
   }
 
-  /** A resolver warming counts for real, plus the reads to wait on. A row reads the
-   *  cache rather than the callback, so a test has to let the write land. */
-  function warming(held: HeldChannels = () => null) {
-    const reads: Promise<void>[] = []
-    const resolver = makePortalResolver(
-      reader.appKeyHex,
-      held,
-      (channelID, channelKey, author) => {
-        reads.push(
-          warmChannelTallies(FAKE_APP_KEY_HEX, channelID, channelKey, author),
-        )
-      },
-    )
-    return { resolver, reads, settled: () => Promise.all(reads) }
-  }
-
-  it('caches them for a channel it holds nothing for', async () => {
-    // The gap: no loop this identity runs covers a stranger's channel, so nothing else
-    // would ever write its counts and the row would render bare beside a post whose
-    // counts are plainly published.
+  it('holds them for a channel it holds nothing for, in memory and not the doc', async () => {
+    // No loop this identity runs covers a stranger's channel, so the read that resolves the
+    // portal is the one that brings its counts. Held for the rows in memory: the pull loop
+    // deletes the counts it finds in the doc for a channel nobody reads.
     const { channel, item } = await aChannelWorthReposting(author)
     await theyCount(channel, item, 3)
 
-    const { resolver, settled } = warming()
-    const outcome = await resolver.resolve(portal(channel.channelID, item))
-    await settled()
+    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+      portal(channel.channelID, item),
+    )
 
     expect(outcome.state).toBe('resolved')
     // Read by the item the way a row does, and under the ORIGINAL's channel — which is
@@ -536,51 +519,37 @@ describe('integration: a portal brings the source’s counts with it', () => {
       publishedAt: item.publishedAt,
     })
     expect(tally?.kinds.like?.count).toBe(3)
+    expect([...docStore.keys()].filter((k) => k.startsWith('tally/'))).toEqual(
+      [],
+    )
   })
 
-  it('reads one channel’s counts once for many portals into it', async () => {
+  it('reads one channel once for many portals into it', async () => {
     const { channel, item } = await aChannelWorthReposting(author)
     const second = await publishTextPost(author, channel, 'and this one')
 
-    const { resolver, reads } = warming()
+    vi.mocked(readChannelNow).mockClear()
+    const resolver = makePortalResolver(reader.appKeyHex)
     await Promise.all([
       resolver.resolve(portal(channel.channelID, item)),
       resolver.resolve(portal(channel.channelID, second)),
     ])
 
-    // Counts are published per channel rather than per post, so one read serves both
-    // rows — the same amortization the directory and manifest memos are for.
-    expect(reads).toHaveLength(1)
+    expect(readChannelNow).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a channel it already holds to the pass that covers it', async () => {
-    // A subscription's counts arrive through the pull loop and an owned channel's
-    // through the engagement loop. Reading them here would spend a DHT resolve and a
-    // Sia download on work already done.
+    // A subscription's counts arrive through the pull loop and an owned channel's through
+    // the engagement loop, so a held channel is not read here.
     const { channel, item } = await aChannelWorthReposting(author)
 
-    const { resolver, reads } = warming(() => ({
+    vi.mocked(readChannelNow).mockClear()
+    const outcome = await makePortalResolver(reader.appKeyHex, () => ({
       channelKey: channel.channelKey,
-    }))
-    const outcome = await resolver.resolve(portal(channel.channelID, item))
+    })).resolve(portal(channel.channelID, item))
 
     expect(outcome.state).toBe('resolved')
-    expect(reads).toHaveLength(0)
-  })
-
-  it('asks for none when the post it names is gone', async () => {
-    // The manifest WAS read here, so the channel is reachable and the cheap condition
-    // would fire — but a retracted post has no row, and counts are for a row.
-    const { channel, item } = await aChannelWorthReposting(author)
-    const current = await resolveOrThrow(author, channel)
-    const { manifest } = await deletePublishedItem(current, item.id)
-    await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
-
-    const { resolver, reads } = warming()
-    const outcome = await resolver.resolve(portal(channel.channelID, item))
-
-    expect(outcome.state).toBe('deleted')
-    expect(reads).toHaveLength(0)
+    expect(readChannelNow).not.toHaveBeenCalled()
   })
 })
 

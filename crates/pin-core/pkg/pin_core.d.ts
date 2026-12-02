@@ -241,10 +241,11 @@ export function channel_seal_tallies(app_key_hex: string, channel_key: Uint8Arra
  * would say nothing new. `manifest_json` when the visit read the channel, with
  * `conversations_json` when its conversations read too, each with the URL it was read from,
  * and `tallies_url` when its counts read; `profile_json` when only its profile could be;
- * `fresh` when the pointer named what was read now. For the integration tier's fake visit,
- * which does the reading and leaves the rule to Rust.
+ * `fresh` when the pointer named what was read now; `viewed` when a page landed on it rather
+ * than a read nobody saw (`read_channel_now`). For the integration tier's fake visit, which
+ * does the reading and leaves the rule to Rust.
  */
-export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, tallies_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string, fresh: boolean): string | undefined;
+export function channel_sighting_after(held_json: string | null | undefined, channel_key: Uint8Array, author: string, own_did: string, manifest_json: string | null | undefined, manifest_url: string | null | undefined, conversations_json: string | null | undefined, conversations_url: string | null | undefined, tallies_url: string | null | undefined, profile_json: string | null | undefined, now_iso: string, fresh: boolean, viewed: boolean): string | undefined;
 
 /**
  * What a channel visit read that opened nothing comes to (`pin_curator::sightings::visit_miss`),
@@ -1226,9 +1227,11 @@ export function thread_rkey(channel_id: string, subject: string): string;
  * A page landing on a channel: read it now through the crawl's network, record the
  * sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
  * `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
- * Needs the engine, not the discovery loop.
+ * `view` false reads it the same way and counts no view (`pin_curator::read_channel_now`),
+ * for a read no page landed on — a portal in a feed. Needs the engine, not the discovery
+ * loop.
  */
-export function visit_channel(app_key_hex: string, channel_key: Uint8Array, author: string): Promise<string>;
+export function visit_channel(app_key_hex: string, channel_key: Uint8Array, author: string, view: boolean): Promise<string>;
 
 /**
  * A page landing on somebody (`pin_curator::visit_person`): read them along the ladder,
@@ -1290,7 +1293,7 @@ export interface InitOutput {
     readonly channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => [number, number, number, number];
+    readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number, x: number) => [number, number, number, number];
     readonly channel_visit_miss: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly comment_collection: () => [number, number];
     readonly comment_files_collection: () => [number, number];
@@ -1431,7 +1434,7 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
+    readonly visit_channel: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly visit_person: (a: number, b: number, c: number, d: number) => any;
     readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdrawn_addresses: () => any;

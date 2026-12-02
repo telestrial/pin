@@ -1412,12 +1412,15 @@ async fn read_person_command(
 /// A page landing on a channel: read it now through the crawl's network, record the
 /// sighting, and answer with what was found, as JSON — `{"kind":"read","manifest":…}`,
 /// `membersOnly` with its profile, `notInvited`, `opening`, `absent` or `unreachable`.
-/// Needs the engine, not the discovery loop.
+/// `view` false reads it the same way and counts no view (`pin_curator::read_channel_now`),
+/// for a read no page landed on — a portal in a feed. Needs the engine, not the discovery
+/// loop.
 #[wasm_bindgen]
 pub async fn visit_channel(
     app_key_hex: String,
     channel_key: &[u8],
     author: String,
+    view: bool,
 ) -> Result<String, JsValue> {
     let key = key32(channel_key)?;
     let eng = engine()?;
@@ -1442,7 +1445,11 @@ pub async fn visit_channel(
         asks: eng.asks.clone(),
     };
     let now: String = js_sys::Date::new_0().to_iso_string().into();
-    let visit = pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await;
+    let visit = if view {
+        pin_curator::visit_channel(&ctx, &own_did, &key, &author, &now).await
+    } else {
+        pin_curator::read_channel_now(&ctx, &own_did, &key, &author, &now).await
+    };
     serde_json::to_string(&visit).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
 }
 
@@ -2757,8 +2764,9 @@ pub fn directory_record_from(
 /// would say nothing new. `manifest_json` when the visit read the channel, with
 /// `conversations_json` when its conversations read too, each with the URL it was read from,
 /// and `tallies_url` when its counts read; `profile_json` when only its profile could be;
-/// `fresh` when the pointer named what was read now. For the integration tier's fake visit,
-/// which does the reading and leaves the rule to Rust.
+/// `fresh` when the pointer named what was read now; `viewed` when a page landed on it rather
+/// than a read nobody saw (`read_channel_now`). For the integration tier's fake visit, which
+/// does the reading and leaves the rule to Rust.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn channel_sighting_after(
@@ -2774,6 +2782,7 @@ pub fn channel_sighting_after(
     profile_json: Option<String>,
     now_iso: &str,
     fresh: bool,
+    viewed: bool,
 ) -> Result<Option<String>, JsValue> {
     let key = key32(channel_key)?;
     let decode =
@@ -2809,7 +2818,7 @@ pub fn channel_sighting_after(
         author,
         own_did,
         now_iso,
-        true,
+        viewed,
         fresh,
     )
     .map(|s| serde_json::to_string(&s))
