@@ -44,16 +44,19 @@
 // (see `is_older_than_cached`); it holds `K` for these channels anyway, and moving a
 // channel backwards is the failure this exists to prevent.
 //
-// It reads a second artifact per channel: the counts its author published, into
-// `tally/<channelID>:<subject>`. That is engagement's floor rung from the reader's side,
-// and it is what a row renders from — the copy that arrives over live sync reaches only
-// subscribers holding that replica, where everyone who can read a channel holds K.
+// It reads two more artifacts per channel: the counts its author published, into
+// `tally/<channelID>:<subject>`, and — when the manifest says there are any — the
+// conversations, into `thread/<channelID>:<subject>`. That is engagement's floor rung from
+// the reader's side, and it is what a row and a thread render from — the copy that arrives
+// over live sync reaches only subscribers holding that replica, where everyone who can
+// read a channel holds K.
 //
-// Most passes download nothing. Both pointers are Sia URLs, so both are content
-// addresses: unchanged means the bytes behind them are the ones already cached. A pass
-// resolves each pointer and fetches only when something has moved (see `may_skip_pull`
-// and `TallyMark`) — so the steady-state cost of watching a channel is two DHT resolves,
-// and a Sia read happens when there is actually something new to read.
+// Most passes download nothing. Every pointer is a Sia URL, so a content address:
+// unchanged means the bytes behind it are the ones already cached. A pass resolves each
+// pointer and fetches only when something has moved (see `may_skip_pull` and
+// `ObjectMark`) — so the steady-state cost of watching a channel is two DHT resolves, three
+// when it has conversations, and a Sia read happens when there is something new to read.
+
 //
 // It does NOT touch the feed. A pass announces itself by writing a record, and the
 // doc's change feed carries that to whatever is rendering; the loop has no opinion
@@ -222,6 +225,10 @@ pub struct PullOutcome {
     pub tallies: usize,
     /// Channels whose tallies pointer hadn't moved, so their counts weren't downloaded.
     pub tallies_skipped: usize,
+    /// Subjects whose cached conversation was written from a channel's published ones.
+    pub threads: usize,
+    /// Channels whose conversations pointer hadn't moved, so they weren't downloaded.
+    pub threads_skipped: usize,
     /// What climbing this identity's memberships did, before anything was read.
     pub climb: membership::ClimbOutcome,
     /// Channels judged gone this pass (`crate::gone`).
@@ -541,6 +548,23 @@ pub(crate) async fn open_cached_manifest(
     key_b64: &str,
     author: &str,
 ) -> Option<pin_manifest::ChannelManifest> {
+    let json =
+        open_cached_manifest_json(doc, blobs, author_id, app_key, channel_id, key_b64, author)
+            .await?;
+    serde_json::from_str(&json).ok()
+}
+
+/// The JSON of the manifest cached in `sub/` for a channel, exactly as its author wrote it.
+/// `None` for anything that will not read.
+pub(crate) async fn open_cached_manifest_json(
+    doc: &Doc,
+    blobs: &Store,
+    author_id: AuthorId,
+    app_key: &[u8; 32],
+    channel_id: &str,
+    key_b64: &str,
+    author: &str,
+) -> Option<String> {
     let k = pin_crypto::channel_key_from_base64(key_b64)?;
     let sealed = read_record(doc, blobs, author_id, SUB_COLLECTION, channel_id)
         .await
@@ -553,7 +577,7 @@ pub(crate) async fn open_cached_manifest(
     let (json, _) = open_channel_object(&holdings, &k, &blob, pin_channel::Kind::Manifest, author)
         .await
         .ok()?;
-    serde_json::from_str(&json).ok()
+    Some(json)
 }
 
 /// Drop a cached conversation, for a subject nobody comments on any more.
@@ -589,47 +613,44 @@ pub(crate) async fn clear_cached_tally(
     .await;
 }
 
-/// Where a channel's published tallies were when this loop last read them.
+/// Where one of a channel's published objects — its tallies, its conversations — was when
+/// this loop last read it.
 ///
-/// The pointer alone, unlike the manifest's mark. A cached tally is written back only
-/// when what it asserts has changed, and the accelerant rung — a live-synced copy of the
-/// author's own fold — is never older than the floor it would be overwriting. So the
+/// The pointer alone, unlike the manifest's mark. A cached tally or conversation is written
+/// back only when what it asserts has changed, and the accelerant rung — a live-synced copy
+/// of the author's own fold — is never older than the floor it would be overwriting. So the
 /// hazard the manifest's second term guards against, a clobbered cache sitting stale,
 /// doesn't arise: whatever else writes here writes something at least as fresh.
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-struct TallyMark {
+struct ObjectMark {
     url: String,
 }
 
-/// The tallies pointer held for a channel, or None if this loop has never read one.
-async fn read_tally_mark(ctx: &PullContext, channel_id: &str) -> Option<TallyMark> {
-    let raw = read_record(
-        &ctx.doc,
-        &ctx.blobs,
-        ctx.author_id,
-        pin_derive::TALLY_PULL_COLLECTION,
-        channel_id,
-    )
-    .await
-    .ok()??;
+/// The pointer held in `collection` for a channel, or None if this loop has never read one.
+async fn read_object_mark(
+    ctx: &PullContext,
+    collection: &str,
+    channel_id: &str,
+) -> Option<ObjectMark> {
+    let raw = read_record(&ctx.doc, &ctx.blobs, ctx.author_id, collection, channel_id)
+        .await
+        .ok()??;
     serde_json::from_slice(&raw).ok()
 }
 
-/// Record the pointer a pass read to completion. Written after the counts land, never
+/// Record the pointer a pass read to completion. Written after what it names lands, never
 /// before: a mark recorded on a read that failed would skip the channel until its author
 /// next published.
-async fn write_tally_mark(ctx: &PullContext, channel_id: &str, mark: &TallyMark) {
+async fn write_object_mark(
+    ctx: &PullContext,
+    collection: &str,
+    channel_id: &str,
+    mark: &ObjectMark,
+) {
     let Ok(bytes) = serde_json::to_vec(mark) else {
         return;
     };
-    let _ = write_record(
-        &ctx.doc,
-        ctx.author_id,
-        pin_derive::TALLY_PULL_COLLECTION,
-        channel_id,
-        bytes,
-    )
-    .await;
+    let _ = write_record(&ctx.doc, ctx.author_id, collection, channel_id, bytes).await;
 }
 
 /// Read one subscribed channel's published counts into the cache its own screens read.
@@ -645,13 +666,14 @@ async fn pull_tallies(
     outcome: &mut PullOutcome,
 ) {
     let at = locate_tallies(&pull_holdings(ctx), ctx.readers.as_ref(), k, author).await;
-    let mark = match tally_pull_step(at, read_tally_mark(ctx, channel_id).await.as_ref()) {
-        TallyPullStep::Nothing => return,
-        TallyPullStep::Unchanged => {
+    let held = read_object_mark(ctx, pin_derive::TALLY_PULL_COLLECTION, channel_id).await;
+    let mark = match object_pull_step(at, held.as_ref()) {
+        ObjectPullStep::Nothing => return,
+        ObjectPullStep::Unchanged => {
             outcome.tallies_skipped += 1;
             return;
         }
-        TallyPullStep::Read(mark) => mark,
+        ObjectPullStep::Read(mark) => mark,
     };
 
     let Ok(json) =
@@ -690,38 +712,129 @@ async fn pull_tallies(
         }
     }
 
-    write_tally_mark(ctx, channel_id, &mark).await;
+    write_object_mark(ctx, pin_derive::TALLY_PULL_COLLECTION, channel_id, &mark).await;
+}
+
+/// Read one channel's published conversations into the cache its own screens read — the
+/// floor rung for comments, as `pull_tallies` is for counts.
+///
+/// Only for a channel whose manifest says it has published conversations, which costs no
+/// lookup on the many that have none. Read from the manifest this loop cached, so a channel
+/// not yet cached waits for the pass that caches it.
+async fn pull_conversations(
+    ctx: &PullContext,
+    channel_id: &str,
+    channel_key_b64: &str,
+    k: &[u8; 32],
+    author: &str,
+    outcome: &mut PullOutcome,
+) {
+    let publishes = open_cached_manifest(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        channel_id,
+        channel_key_b64,
+        author,
+    )
+    .await
+    .is_some_and(|m| m.conversations == Some(true));
+    if !publishes {
+        return;
+    }
+    let at = locate_conversations(&pull_holdings(ctx), ctx.readers.as_ref(), k, author).await;
+    let held = read_object_mark(ctx, pin_derive::THREAD_PULL_COLLECTION, channel_id).await;
+    let mark = match object_pull_step(at, held.as_ref()) {
+        ObjectPullStep::Nothing => return,
+        ObjectPullStep::Unchanged => {
+            outcome.threads_skipped += 1;
+            return;
+        }
+        ObjectPullStep::Read(mark) => mark,
+    };
+
+    // Opened with whatever this identity holds: a members-only channel's conversations are
+    // sealed under its content key.
+    let Ok((json, _, _)) = fetch_channel_object(
+        &ctx.sia,
+        &pull_holdings(ctx),
+        k,
+        &mark.url,
+        pin_channel::Kind::Conversations,
+        author,
+    )
+    .await
+    else {
+        return;
+    };
+    let Ok(map) = serde_json::from_str::<BTreeMap<String, pin_engagement::Conversation>>(&json)
+    else {
+        return;
+    };
+
+    for (subject, conversation) in &map {
+        if cache_thread(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            channel_id,
+            subject,
+            conversation,
+            &ctx.asks,
+        )
+        .await
+        {
+            outcome.threads += 1;
+        }
+    }
+
+    // Subjects the author no longer publishes a conversation for: every comment on them was
+    // withdrawn or let go.
+    for rkey in list_rkeys(&ctx.doc, ctx.author_id, pin_derive::THREAD_COLLECTION)
+        .await
+        .unwrap_or_default()
+    {
+        let Some((channel, subject)) = rkey.split_once(':') else {
+            continue;
+        };
+        if channel == channel_id && !map.contains_key(subject) {
+            clear_cached_thread(&ctx.doc, ctx.author_id, channel_id, subject).await;
+        }
+    }
+
+    write_object_mark(ctx, pin_derive::THREAD_PULL_COLLECTION, channel_id, &mark).await;
 }
 
 /// What a pass does with a channel's tallies, given where the ladder found them.
 #[derive(Debug, PartialEq, Eq)]
-enum TallyPullStep {
+enum ObjectPullStep {
     /// Nothing published, nobody answered, or only a held URL answered.
     Nothing,
     /// The pointer names what this loop last read.
     Unchanged,
     /// The pointer names something new: read it.
-    Read(TallyMark),
+    Read(ObjectMark),
 }
 
 /// Decide a pass's tallies step. A held answer reads nothing: it is what this loop or a
 /// visit read before, so it can only repeat what is cached or put an older read in as
 /// current, and the subjects it omits must not be cleared on its say.
-fn tally_pull_step(
+fn object_pull_step(
     at: Result<Option<ObjectAt>, String>,
-    mark: Option<&TallyMark>,
-) -> TallyPullStep {
+    mark: Option<&ObjectMark>,
+) -> ObjectPullStep {
     let Ok(Some(at)) = at else {
-        return TallyPullStep::Nothing;
+        return ObjectPullStep::Nothing;
     };
     if at.held {
-        return TallyPullStep::Nothing;
+        return ObjectPullStep::Nothing;
     }
-    let read = TallyMark { url: at.url };
+    let read = ObjectMark { url: at.url };
     if mark == Some(&read) {
-        TallyPullStep::Unchanged
+        ObjectPullStep::Unchanged
     } else {
-        TallyPullStep::Read(read)
+        ObjectPullStep::Read(read)
     }
 }
 
@@ -1785,6 +1898,20 @@ async fn fetch_held(
     .await
 }
 
+/// The network a pull reads people through: their own instances first, when this identity
+/// can dial them.
+fn pull_network(ctx: &PullContext) -> net::LiveNetwork {
+    match &ctx.readers {
+        Some(readers) => net::LiveNetwork::new(ctx.sia.clone()).with_peers(net::PeerRoute {
+            readers: readers.clone(),
+            doc: ctx.doc.clone(),
+            blobs: ctx.blobs.clone(),
+            author_id: ctx.author_id,
+        }),
+        None => net::LiveNetwork::new(ctx.sia.clone()),
+    }
+}
+
 fn pull_holdings(ctx: &PullContext) -> Holdings<'_> {
     Holdings {
         doc: Some((&ctx.doc, &ctx.blobs, ctx.author_id)),
@@ -1813,15 +1940,7 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
     // Climb every membership first, so a rotation lands before this pass reads anything
     // sealed under the new key. A climb that cannot run costs the members-only channels
     // this pass and nothing else, so it never stops the pull.
-    let net = match &ctx.readers {
-        Some(readers) => net::LiveNetwork::new(ctx.sia.clone()).with_peers(net::PeerRoute {
-            readers: readers.clone(),
-            doc: ctx.doc.clone(),
-            blobs: ctx.blobs.clone(),
-            author_id: ctx.author_id,
-        }),
-        None => net::LiveNetwork::new(ctx.sia.clone()),
-    };
+    let net = pull_network(ctx);
     if let Ok(climb) =
         membership::climb_once(&net, &ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await
     {
@@ -1829,184 +1948,13 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
     }
 
     for (channel_id, channel_key_b64, author) in &wanted {
-        let Some(k) = pin_crypto::channel_key_from_base64(channel_key_b64) else {
-            // A key we can't decode can never resolve; counting it as failed would
-            // make the next pass retry something that cannot succeed.
-            continue;
-        };
-        let held_mark = read_pull_mark(ctx, channel_id).await;
-        let author_seen = record_content_hash(
-            &ctx.doc,
-            ctx.author_id,
-            pin_derive::DIRECTORY_COLLECTION,
+        let step = PullStep {
+            channel_id,
+            channel_key_b64,
             author,
-        )
-        .await;
-        if !pull_due(held_mark.as_ref(), author_seen.as_deref(), now) {
-            outcome.dormant += 1;
-            continue;
-        }
-        // A watch holds the key it was given; a followed author's channel holds only what
-        // their directory advertises, so that directory not listing it stops the read.
-        let key_elsewhere = reading
-            .channels
-            .iter()
-            .any(|c| c.channel_id == *channel_id && c.followed_name.is_none());
-        // What a read that cached nothing comes to, judged and recorded.
-        let missed = |seen: gone::Seen| {
-            let mark = after_miss(held_mark.as_ref(), seen, author_seen.clone(), now);
-            let newly = mark.gone.is_some() && held_mark.as_ref().is_none_or(|m| m.gone.is_none());
-            (mark, newly)
+            force: false,
         };
-
-        // Independent of the manifest below: a channel whose posts haven't moved can still
-        // have counts that have, so neither half's skip may stand in for the other's.
-        pull_tallies(ctx, channel_id, &k, author, &mut outcome).await;
-
-        // Nothing held: a held URL would read as unchanged and keep the cache as current.
-        let read =
-            read_manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), &k, author).await;
-        let pointer = match ladder::settle(read, pin_channel::manifest_url_in, None) {
-            (ladder::Pointer::Url { url, served, .. }, from) => {
-                if from == Some(peer::Source::Peer) {
-                    outcome.from_peer += 1;
-                }
-                Ok((url, served))
-            }
-            (ladder::Pointer::Deleted, _) => Err(gone::PointerSeen::Deleted),
-            (ladder::Pointer::Nothing(ladder::Missed::Absent), _) => Err(gone::PointerSeen::Absent),
-            (ladder::Pointer::Nothing(ladder::Missed::Unknown(_)), _) => {
-                Err(gone::PointerSeen::Unknown)
-            }
-        };
-        let (item_url, served) = match pointer {
-            Ok(found) => found,
-            Err(pointer) => {
-                // An absent pointer means something only against the author's directory,
-                // read now.
-                let directory = if pointer == gone::PointerSeen::Absent {
-                    discover::directory_seen(&discover::listed_now(&net, author, channel_id).await)
-                } else {
-                    gone::DirectorySeen::NotRead
-                };
-                let (mark, newly) = missed(gone::Seen {
-                    pointer,
-                    directory,
-                    key_elsewhere,
-                    object_missing: false,
-                });
-                match (&mark.gone, pointer) {
-                    (Some(_), _) if newly => outcome.gone += 1,
-                    (Some(_), _) => outcome.dormant += 1,
-                    (None, gone::PointerSeen::Unknown) => outcome.failed += 1,
-                    (None, _) => outcome.unresolved += 1,
-                }
-                write_pull_mark(ctx, channel_id, &mark).await;
-                if mark.gone.is_some() {
-                    held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
-                }
-                continue;
-            }
-        };
-
-        // Sia is content-addressed, so an unchanged pointer means byte-identical bytes:
-        // downloading would reproduce exactly what is already cached. Confirmed against
-        // the cache too, because this record has other writers.
-        let cached_hash =
-            record_content_hash(&ctx.doc, ctx.author_id, SUB_COLLECTION, channel_id).await;
-        let mark = PullMark {
-            url: item_url,
-            cached: cached_hash.unwrap_or_default(),
-            ..PullMark::default()
-        };
-        if !mark.cached.is_empty() && may_skip_pull(held_mark.as_ref(), &mark) {
-            outcome.skipped += 1;
-            continue;
-        }
-
-        match fetch_held(ctx, &k, &mark.url, served, author).await {
-            Ok((manifest_json, blob, content)) => {
-                // What's already cached may be NEWER than what we just resolved. A
-                // browser resolves through pkarr relays that lag minutes behind the
-                // DHT a desktop reads directly, so a tab syncing with a desktop
-                // routinely holds a fresher manifest than its own pass can find.
-                // Writing anyway would un-publish a post: the record is what the
-                // reader serves and what syncs back to the peer that had it right.
-                let cached = read_record(
-                    &ctx.doc,
-                    &ctx.blobs,
-                    ctx.author_id,
-                    SUB_COLLECTION,
-                    channel_id,
-                )
-                .await
-                .ok()
-                .flatten();
-                if is_older_than_cached(
-                    &k,
-                    author,
-                    &manifest_json,
-                    cached.as_deref(),
-                    Some(&content),
-                ) {
-                    outcome.stale += 1;
-                    continue;
-                }
-                match ctx
-                    .doc
-                    .set_bytes(
-                        ctx.author_id,
-                        record_key(SUB_COLLECTION, channel_id),
-                        blob.into_bytes(),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        outcome.cached += 1;
-                        queue_named_in_manifest(ctx, &manifest_json, author).await;
-                        // After the write, never before: a mark recorded on a cache that
-                        // didn't land would skip this channel until the author republished.
-                        // Re-read rather than reusing the hash from above, because what we
-                        // just wrote is what a later pass has to match.
-                        if let Some(cached) =
-                            record_content_hash(&ctx.doc, ctx.author_id, SUB_COLLECTION, channel_id)
-                                .await
-                        {
-                            write_pull_mark(
-                                ctx,
-                                channel_id,
-                                &PullMark {
-                                    url: mark.url,
-                                    cached,
-                                    ..PullMark::default()
-                                },
-                            )
-                            .await;
-                        }
-                    }
-                    Err(_) => outcome.failed += 1,
-                }
-            }
-            // A current pointer names a current object, so that object missing counts.
-            Err(e) if pin_sia::is_object_not_held(&e) => {
-                let (mark, newly) = missed(gone::Seen {
-                    pointer: gone::PointerSeen::Current,
-                    directory: gone::DirectorySeen::NotRead,
-                    key_elsewhere,
-                    object_missing: true,
-                });
-                match &mark.gone {
-                    Some(_) if newly => outcome.gone += 1,
-                    Some(_) => outcome.dormant += 1,
-                    None => outcome.failed += 1,
-                }
-                write_pull_mark(ctx, channel_id, &mark).await;
-                if mark.gone.is_some() {
-                    held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, &k).await;
-                }
-            }
-            Err(_) => outcome.failed += 1,
-        }
+        let _ = pull_channel(ctx, &net, &reading, &step, now, &mut outcome).await;
     }
 
     // Only on a complete set. A followed person nobody has read yet is missing from
@@ -2018,6 +1966,258 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
         drop_tallies_for_gone_channels(ctx, &settings, &wanted).await;
     }
     Ok(outcome)
+}
+
+/// One channel a pull reads.
+struct PullStep<'a> {
+    channel_id: &'a str,
+    channel_key_b64: &'a str,
+    /// The channel's author, whom everything read from it must be signed by.
+    author: &'a str,
+    /// Read even a channel judged gone and not yet due.
+    force: bool,
+}
+
+/// Read one channel this identity reads: its published counts, its manifest and its
+/// conversations, each cached where the screens read them. Answers why the manifest was
+/// not read — `pin_channel::READ_DELETED`, `READ_GONE`, nothing published, or nobody
+/// answering — for a screen to show; the pass counts it and goes on.
+///
+/// A channel left alone because nothing moved, or because what is cached is newer than
+/// what was found, answers `Ok`: what is cached is current.
+async fn pull_channel(
+    ctx: &PullContext,
+    net: &net::LiveNetwork,
+    reading: &reading::Reading,
+    step: &PullStep<'_>,
+    now: i64,
+    outcome: &mut PullOutcome,
+) -> Result<(), String> {
+    let &PullStep {
+        channel_id,
+        channel_key_b64,
+        author,
+        force,
+    } = step;
+    let Some(k) = pin_crypto::channel_key_from_base64(channel_key_b64) else {
+        // A key we can't decode can never resolve; counting it as failed would
+        // make the next pass retry something that cannot succeed.
+        return Err(format!("channel {channel_id}: its key does not decode"));
+    };
+    let held_mark = read_pull_mark(ctx, channel_id).await;
+    let author_seen = record_content_hash(
+        &ctx.doc,
+        ctx.author_id,
+        pin_derive::DIRECTORY_COLLECTION,
+        author,
+    )
+    .await;
+    if !force && !pull_due(held_mark.as_ref(), author_seen.as_deref(), now) {
+        outcome.dormant += 1;
+        return Ok(());
+    }
+    // Independent of the manifest below: a channel whose posts haven't moved can still
+    // have counts that have, so neither half's skip may stand in for the other's.
+    pull_tallies(ctx, channel_id, &k, author, outcome).await;
+
+    let manifest = pull_manifest(
+        ctx,
+        net,
+        reading,
+        step,
+        &k,
+        held_mark.as_ref(),
+        author_seen,
+        now,
+        outcome,
+    )
+    .await;
+    // After the manifest, which says whether there are conversations to read.
+    pull_conversations(ctx, channel_id, channel_key_b64, &k, author, outcome).await;
+    manifest
+}
+
+/// The manifest half of `pull_channel`: read the pointer, judge a miss, and cache what it
+/// names unless the cache already holds it or something newer.
+#[allow(clippy::too_many_arguments)]
+async fn pull_manifest(
+    ctx: &PullContext,
+    net: &net::LiveNetwork,
+    reading: &reading::Reading,
+    step: &PullStep<'_>,
+    k: &[u8; 32],
+    held_mark: Option<&PullMark>,
+    author_seen: Option<String>,
+    now: i64,
+    outcome: &mut PullOutcome,
+) -> Result<(), String> {
+    let &PullStep {
+        channel_id, author, ..
+    } = step;
+    // A watch holds the key it was given; a followed author's channel holds only what
+    // their directory advertises, so that directory not listing it stops the read.
+    let key_elsewhere = reading
+        .channels
+        .iter()
+        .any(|c| c.channel_id == channel_id && c.followed_name.is_none());
+    // What a read that cached nothing comes to, judged and recorded.
+    let missed = |seen: gone::Seen| {
+        let mark = after_miss(held_mark, seen, author_seen.clone(), now);
+        let newly = mark.gone.is_some() && held_mark.is_none_or(|m| m.gone.is_none());
+        (mark, newly)
+    };
+
+    // Nothing held: a held URL would read as unchanged and keep the cache as current.
+    let read = read_manifest_pointer(&pull_holdings(ctx), ctx.readers.as_ref(), k, author).await;
+    let pointer = match ladder::settle(read, pin_channel::manifest_url_in, None) {
+        (ladder::Pointer::Url { url, served, .. }, from) => {
+            if from == Some(peer::Source::Peer) {
+                outcome.from_peer += 1;
+            }
+            Ok((url, served))
+        }
+        (ladder::Pointer::Deleted, _) => Err((
+            gone::PointerSeen::Deleted,
+            pin_channel::READ_DELETED.to_string(),
+        )),
+        (ladder::Pointer::Nothing(ladder::Missed::Absent), _) => Err((
+            gone::PointerSeen::Absent,
+            format!("channel {channel_id}: nothing published at its locator"),
+        )),
+        (ladder::Pointer::Nothing(ladder::Missed::Unknown(reason)), _) => {
+            Err((gone::PointerSeen::Unknown, reason))
+        }
+    };
+    let (item_url, served) = match pointer {
+        Ok(found) => found,
+        Err((pointer, why)) => {
+            // An absent pointer means something only against the author's directory,
+            // read now.
+            let directory = if pointer == gone::PointerSeen::Absent {
+                discover::directory_seen(&discover::listed_now(net, author, channel_id).await)
+            } else {
+                gone::DirectorySeen::NotRead
+            };
+            let (mark, newly) = missed(gone::Seen {
+                pointer,
+                directory,
+                key_elsewhere,
+                object_missing: false,
+            });
+            match (&mark.gone, pointer) {
+                (Some(_), _) if newly => outcome.gone += 1,
+                (Some(_), _) => outcome.dormant += 1,
+                (None, gone::PointerSeen::Unknown) => outcome.failed += 1,
+                (None, _) => outcome.unresolved += 1,
+            }
+            write_pull_mark(ctx, channel_id, &mark).await;
+            if mark.gone.is_some() {
+                held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, k).await;
+            }
+            return Err(why);
+        }
+    };
+
+    // Sia is content-addressed, so an unchanged pointer means byte-identical bytes:
+    // downloading would reproduce exactly what is already cached. Confirmed against
+    // the cache too, because this record has other writers.
+    let cached_hash =
+        record_content_hash(&ctx.doc, ctx.author_id, SUB_COLLECTION, channel_id).await;
+    let mark = PullMark {
+        url: item_url,
+        cached: cached_hash.unwrap_or_default(),
+        ..PullMark::default()
+    };
+    if !mark.cached.is_empty() && may_skip_pull(held_mark, &mark) {
+        outcome.skipped += 1;
+        return Ok(());
+    }
+
+    match fetch_held(ctx, k, &mark.url, served, author).await {
+        Ok((manifest_json, blob, content)) => {
+            // What's already cached may be NEWER than what we just resolved. A
+            // browser resolves through pkarr relays that lag minutes behind the
+            // DHT a desktop reads directly, so a tab syncing with a desktop
+            // routinely holds a fresher manifest than its own pass can find.
+            // Writing anyway would un-publish a post: the record is what the
+            // reader serves and what syncs back to the peer that had it right.
+            let cached = read_record(
+                &ctx.doc,
+                &ctx.blobs,
+                ctx.author_id,
+                SUB_COLLECTION,
+                channel_id,
+            )
+            .await
+            .ok()
+            .flatten();
+            if is_older_than_cached(k, author, &manifest_json, cached.as_deref(), Some(&content)) {
+                outcome.stale += 1;
+                return Ok(());
+            }
+            match ctx
+                .doc
+                .set_bytes(
+                    ctx.author_id,
+                    record_key(SUB_COLLECTION, channel_id),
+                    blob.into_bytes(),
+                )
+                .await
+            {
+                Ok(_) => {
+                    outcome.cached += 1;
+                    queue_named_in_manifest(ctx, &manifest_json, author).await;
+                    // After the write, never before: a mark recorded on a cache that
+                    // didn't land would skip this channel until the author republished.
+                    // Re-read rather than reusing the hash from above, because what we
+                    // just wrote is what a later pass has to match.
+                    if let Some(cached) =
+                        record_content_hash(&ctx.doc, ctx.author_id, SUB_COLLECTION, channel_id)
+                            .await
+                    {
+                        write_pull_mark(
+                            ctx,
+                            channel_id,
+                            &PullMark {
+                                url: mark.url,
+                                cached,
+                                ..PullMark::default()
+                            },
+                        )
+                        .await;
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    outcome.failed += 1;
+                    Err(e.to_string())
+                }
+            }
+        }
+        // A current pointer names a current object, so that object missing counts.
+        Err(e) if pin_sia::is_object_not_held(&e) => {
+            let (mark, newly) = missed(gone::Seen {
+                pointer: gone::PointerSeen::Current,
+                directory: gone::DirectorySeen::NotRead,
+                key_elsewhere,
+                object_missing: true,
+            });
+            match &mark.gone {
+                Some(_) if newly => outcome.gone += 1,
+                Some(_) => outcome.dormant += 1,
+                None => outcome.failed += 1,
+            }
+            write_pull_mark(ctx, channel_id, &mark).await;
+            if mark.gone.is_some() {
+                held::release_channel(&ctx.doc, &ctx.blobs, ctx.author_id, k).await;
+            }
+            Err(pin_channel::gone_if_not_found(e))
+        }
+        Err(e) => {
+            outcome.failed += 1;
+            Err(e)
+        }
+    }
 }
 
 /// Queue everybody a manifest just cached names that nothing here has read: its author, the
@@ -2200,34 +2400,34 @@ mod tests {
                 held,
             }))
         };
-        let mark = TallyMark { url: "old".into() };
+        let mark = ObjectMark { url: "old".into() };
         assert_eq!(
-            tally_pull_step(at("old", false), Some(&mark)),
-            TallyPullStep::Unchanged
+            object_pull_step(at("old", false), Some(&mark)),
+            ObjectPullStep::Unchanged
         );
         assert_eq!(
-            tally_pull_step(at("new", false), Some(&mark)),
-            TallyPullStep::Read(TallyMark { url: "new".into() })
+            object_pull_step(at("new", false), Some(&mark)),
+            ObjectPullStep::Read(ObjectMark { url: "new".into() })
         );
         assert_eq!(
-            tally_pull_step(at("new", false), None),
-            TallyPullStep::Read(TallyMark { url: "new".into() })
+            object_pull_step(at("new", false), None),
+            ObjectPullStep::Read(ObjectMark { url: "new".into() })
         );
         assert_eq!(
-            tally_pull_step(at("new", true), Some(&mark)),
-            TallyPullStep::Nothing
+            object_pull_step(at("new", true), Some(&mark)),
+            ObjectPullStep::Nothing
         );
         assert_eq!(
-            tally_pull_step(at("new", true), None),
-            TallyPullStep::Nothing
+            object_pull_step(at("new", true), None),
+            ObjectPullStep::Nothing
         );
         assert_eq!(
-            tally_pull_step(Ok(None), Some(&mark)),
-            TallyPullStep::Nothing
+            object_pull_step(Ok(None), Some(&mark)),
+            ObjectPullStep::Nothing
         );
         assert_eq!(
-            tally_pull_step(Err("nobody".into()), Some(&mark)),
-            TallyPullStep::Nothing
+            object_pull_step(Err("nobody".into()), Some(&mark)),
+            ObjectPullStep::Nothing
         );
     }
 

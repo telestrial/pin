@@ -764,6 +764,11 @@ pub fn tally_rkey_channel(rkey: &str) -> Option<&str> {
 /// other's.
 pub const TALLY_PULL_COLLECTION: &str = "tally-pull";
 
+/// The collection recording, per channel this identity reads, the conversations pointer the
+/// pull loop last read to completion. Keyed by channel id. Apart from the tallies' mark for
+/// the reason that one is apart from the manifest's.
+pub const THREAD_PULL_COLLECTION: &str = "thread-pull";
+
 /// The collection recording, per actor, the directory pointer the crawl last read to
 /// completion. Keyed by that actor's `did:dht`.
 ///

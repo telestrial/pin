@@ -173,16 +173,48 @@ pub(crate) async fn held_manifest_url(
         .and_then(|s| s.manifest_url)
 }
 
-/// The conversations URL this identity holds for a channel, from where it last read them.
+/// The conversations URL this identity holds for a channel: where the pull loop last read
+/// them from, for a channel this identity reads, else where a visit last read them.
 pub(crate) async fn held_conversations_url(
     doc: &iroh_docs::api::Doc,
     blobs: &iroh_blobs::api::Store,
     author_id: iroh_docs::AuthorId,
     channel_id: &str,
 ) -> Option<String> {
+    let pulled = pulled_url(
+        doc,
+        blobs,
+        author_id,
+        pin_derive::THREAD_PULL_COLLECTION,
+        channel_id,
+    )
+    .await;
+    if pulled.is_some() {
+        return pulled;
+    }
     crate::sightings::channel_sighting(doc, blobs, author_id, channel_id)
         .await
         .and_then(|s| s.conversations_url)
+}
+
+/// The URL a pull mark in `collection` holds for a channel.
+async fn pulled_url(
+    doc: &iroh_docs::api::Doc,
+    blobs: &iroh_blobs::api::Store,
+    author_id: iroh_docs::AuthorId,
+    collection: &str,
+    channel_id: &str,
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Mark {
+        url: String,
+    }
+    crate::read_record(doc, blobs, author_id, collection, channel_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_slice::<Mark>(&raw).ok())
+        .map(|mark| mark.url)
 }
 
 /// The tallies URL this identity holds for a channel: where the pull loop last read them
@@ -193,22 +225,14 @@ pub(crate) async fn held_tallies_url(
     author_id: iroh_docs::AuthorId,
     channel_id: &str,
 ) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Mark {
-        url: String,
-    }
-    let pulled = crate::read_record(
+    let pulled = pulled_url(
         doc,
         blobs,
         author_id,
         pin_derive::TALLY_PULL_COLLECTION,
         channel_id,
     )
-    .await
-    .ok()
-    .flatten()
-    .and_then(|raw| serde_json::from_slice::<Mark>(&raw).ok())
-    .map(|mark| mark.url);
+    .await;
     if pulled.is_some() {
         return pulled;
     }

@@ -674,7 +674,7 @@ async fn read_all(ctx: &SnapshotContext) -> Result<Vec<SnapshotEntry>, String> {
 /// The list names what may wait, so anything unlisted is prompt: forgetting a collection
 /// here costs an upload, never a delay to something that cannot be read back — a like,
 /// a comment, a settings change, or a stranger's knocked record, which exists nowhere else.
-const DEFERRED: [&str; 13] = [
+const DEFERRED: [&str; 14] = [
     pin_derive::DIRECTORY_COLLECTION,
     pin_derive::SIGHTING_COLLECTION,
     pin_derive::HELD_PACKET_COLLECTION,
@@ -685,6 +685,7 @@ const DEFERRED: [&str; 13] = [
     pin_derive::CRAWL_COLLECTION,
     pin_derive::PULL_COLLECTION,
     pin_derive::TALLY_PULL_COLLECTION,
+    pin_derive::THREAD_PULL_COLLECTION,
     pin_derive::COMMENT_CRAWL_COLLECTION,
     pin_derive::MENTION_SCAN_COLLECTION,
     pin_derive::MENTION_SWEEP_COLLECTION,
@@ -790,6 +791,7 @@ mod tests {
             "crawl/did:dht:x",
             "pull/abc",
             "tally-pull/abc",
+            "thread-pull/abc",
             "comment-crawl/did:dht:x",
             "mention-scan/abc",
             "mention-sweep/self",

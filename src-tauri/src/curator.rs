@@ -1109,11 +1109,13 @@ pub async fn curator_start_pull(
                     || o.unresolved > 0
                     || o.dropped > 0
                     || o.failed > 0
+                    || o.tallies > 0
+                    || o.threads > 0
                     || c.climbed > 0
                     || !c.problems.is_empty()
                 {
                     log::info!(
-                        "curator pull: cached {} from-peer {} unresolved {} failed {} dropped {} gone {} dormant {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {} gone {}{}",
+                        "curator pull: cached {} from-peer {} unresolved {} failed {} dropped {} gone {} dormant {} tallies {} threads {} | climb: climbed {} refused {} failed {} unreachable {} unpublished {} gone {}{}",
                         o.cached,
                         o.from_peer,
                         o.unresolved,
@@ -1121,6 +1123,8 @@ pub async fn curator_start_pull(
                         o.dropped,
                         o.gone,
                         o.dormant,
+                        o.tallies,
+                        o.threads,
                         c.climbed,
                         c.refused,
                         c.failed,
