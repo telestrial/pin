@@ -371,6 +371,9 @@ export function Sidebar({
           <ul aria-label="Channels you follow or watch">
             {subsToShow.map((s) => {
               const active = s.channelID === activeChannelID
+              // The feed's verdict for a channel it reads; the sighting's for one it no
+              // longer does (a followed channel its author stopped listing).
+              const goneWhy = gone[s.channelID] ?? s.gone
               // Public unless nothing in the directory claims it. Marking the PRIVATE
               // ones because public is what the heading already says, so the exception
               // is the thing worth showing. A members-only channel this identity can read
@@ -397,18 +400,16 @@ export function Sidebar({
                       size="xs"
                     />
                     <span className="truncate flex-1">{s.name}</span>
-                    {gone[s.channelID] ? (
+                    {goneWhy ? (
                       <span
                         title={
-                          gone[s.channelID] === 'deleted'
+                          goneWhy === 'deleted'
                             ? 'Its author deleted this channel'
                             : 'This channel is no longer available'
                         }
                         className="shrink-0 text-[10px] uppercase tracking-wide text-neutral-400"
                       >
-                        {gone[s.channelID] === 'deleted'
-                          ? 'Deleted'
-                          : 'Unavailable'}
+                        {goneWhy === 'deleted' ? 'Deleted' : 'Unavailable'}
                       </span>
                     ) : (
                       watchingOnly && (

@@ -34,7 +34,11 @@ vi.mock('../lib/visit', async () =>
   (await import('./fakeModules')).fakeVisitModule(),
 )
 
-import { directory_collection } from '../../crates/pin-core/pkg/pin_core.js'
+import {
+  directory_collection,
+  sighting_channel_rkey,
+  sighting_collection,
+} from '../../crates/pin-core/pkg/pin_core.js'
 import { ChannelView } from '../components/channel/ChannelView'
 import { Sidebar } from '../components/Sidebar'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
@@ -147,6 +151,38 @@ describe('integration: what you follow and watch', () => {
       name: 'Channels you follow or watch',
     })
     expect(list.textContent).toContain(CHANNEL.slice(0, 8))
+  })
+
+  it('names a followed channel its author dropped by its sighting, and says so', async () => {
+    // A channel followed and not watched is read only while its author's directory lists
+    // it, so one its author has deleted leaves the read set and the feed holds no manifest
+    // for it. The sighting the Curator kept of it still knows its name, and was judged
+    // gone when the directory stopped listing it (`sightings::judge_unadvertised`).
+    await putRecord(
+      sighting_collection(),
+      sighting_channel_rkey(CHANNEL),
+      new TextEncoder().encode(
+        JSON.stringify({
+          channelKey: KEY,
+          name: 'Their channel',
+          author: THEM,
+          people: [],
+          gone: { why: 'unadvertised', since: 1 },
+        }),
+      ),
+    )
+    await command({ verb: 'follow-channel', author: THEM, channelID: CHANNEL })
+    await waitFor(() => expect(useAuthStore.getState().follows).toHaveLength(1))
+    expect(useFeedStore.getState().manifests[CHANNEL]).toBeUndefined()
+
+    render(sidebar())
+
+    const list = await screen.findByRole('list', {
+      name: 'Channels you follow or watch',
+    })
+    await waitFor(() => expect(list.textContent).toContain('Their channel'))
+    expect(list.textContent).toContain('Unavailable')
+    expect(list.textContent).not.toContain(CHANNEL.slice(0, 8))
   })
 
   it('names a watched channel by its manifest', async () => {
