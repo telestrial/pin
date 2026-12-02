@@ -81,8 +81,8 @@ pub struct SnapshotOutcome {
 /// One record in the snapshot: collection, rkey, value.
 ///
 /// Short field names keep the JSON compact — a snapshot carries every record an
-/// identity holds. The names and the base64 are a contract with the frontend's reader,
-/// which is the only thing that opens these; a rename here doesn't error, it produces a
+/// identity holds. The names and the base64 are a contract with `crate::restore`, the
+/// only thing that opens these; a rename here doesn't error, it produces a
 /// snapshot that restores nothing.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct SnapshotEntry {
@@ -168,8 +168,8 @@ struct ChunkRef {
     url: Option<String>,
 }
 
-/// The first object, as the restore reads it — a contract with `lib/docsMirror.ts`, whose
-/// reader is the only thing that opens one. Each overflow chunk is a bare `[{c,k,v}]`
+/// The first object, as the restore reads it — a contract with `crate::restore`, the only
+/// thing that opens one. Each overflow chunk is a bare `[{c,k,v}]`
 /// array under the same key.
 #[derive(serde::Serialize)]
 struct FirstObject<'a> {
@@ -241,9 +241,13 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
         if let Some(ledger) = &ledger {
             ledger.forget_absent(&holds).await;
         }
+        let url = previous.and_then(|p| p.url);
+        if let Some(url) = &url {
+            crate::restore::cache_pointer(&ctx.author_id, url).await;
+        }
         return Ok(SnapshotOutcome {
             unchanged: true,
-            url: previous.and_then(|p| p.url),
+            url,
             ..Default::default()
         });
     }
@@ -385,6 +389,8 @@ pub async fn snapshot_once(ctx: &SnapshotContext) -> Result<SnapshotOutcome, Str
     if let Some(ledger) = &ledger {
         ledger.forget_absent(&holds).await;
     }
+    // Where the next session on this device starts its restore (`crate::restore`).
+    crate::restore::cache_pointer(&ctx.author_id, &uploaded_first.item_url).await;
 
     // A FAST PATH to what was just uploaded, and no longer the way back to it. The tag
     // above is what a device holding only the recovery phrase follows, by walking this
@@ -770,6 +776,34 @@ pub async fn run_snapshot_loop(
 
 #[cfg(test)]
 mod tests {
+    /// THE FIRST OBJECT THIS WRITES IS THE ONE `crate::restore` READS. The field names are
+    /// a contract nothing else checks: a rename here produces a snapshot that restores
+    /// nothing, and both sides pass their own tests.
+    #[test]
+    fn the_restore_reads_the_first_object_as_written() {
+        let core = super::SnapshotEntry {
+            c: "endorse".into(),
+            k: "a".into(),
+            v: pin_crypto::b64_encode(b"like"),
+        };
+        let first = super::FirstObject {
+            entries: vec![&core],
+            chunks: vec!["sia://chunk"],
+        };
+        let key = [7u8; 32];
+        let sealed =
+            pin_crypto::encrypt(&key, serde_json::to_string(&first).unwrap().as_bytes()).unwrap();
+        match crate::restore::read_first(Ok(sealed.into_bytes()), &key, "test", None) {
+            crate::restore::Read::Got { first, .. } => {
+                assert_eq!(first.chunks, vec!["sia://chunk".to_string()]);
+                let e = &first.entries[0];
+                assert_eq!((e.c.as_str(), e.k.as_str()), ("endorse", "a"));
+                assert_eq!(pin_crypto::b64_decode(&e.v).unwrap(), b"like");
+            }
+            _ => panic!("the restore did not read what the snapshot wrote"),
+        }
+    }
+
     use super::*;
     use crate::testnet::{synced, wrote};
     use crate::PublishedState;
