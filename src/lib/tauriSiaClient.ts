@@ -7,7 +7,6 @@
 // This is what fixes the WebView2 `download` wart — the byte-stream read happens
 // natively in Rust, not in the webview's WASM SDK.
 
-import type { AccountSnapshot } from '../core/pin'
 import type { UploadedItem } from '../core/sia'
 import type { PinnedObjectInfo, SiaClient } from '../core/siaClient'
 
@@ -61,18 +60,11 @@ export async function makeTauriSiaClient(
       const buf = await invoke<ArrayBuffer>('sia_download_item', { url })
       return new Uint8Array(buf)
     },
-    downloadObjectByID: async (objectID) => {
-      const buf = await invoke<ArrayBuffer>('sia_download_object_by_id', {
-        id: objectID,
-      })
-      return new Uint8Array(buf)
-    },
 
     resolveObjectID: (url) => invoke<string>('sia_resolve_object_id', { url }),
     deleteObject: (id) => invoke<void>('sia_delete_object', { id }),
     pruneSlabs: () => invoke<void>('sia_prune_slabs'),
 
-    accountSnapshot: () => invoke<AccountSnapshot>('sia_account_snapshot'),
     listPinnedObjects: () =>
       invoke<PinnedObjectInfo[]>('sia_list_pinned_objects'),
     getObjectSlabs: (objectID) =>

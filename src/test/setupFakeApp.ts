@@ -86,11 +86,7 @@ export type FakeAccount = {
 
 export type FakeApp = {
   world: FakeWorld
-  createAccount: (params: {
-    did: string
-    handle: string
-    maxPinned?: number
-  }) => FakeAccount
+  createAccount: (params: { did: string; handle: string }) => FakeAccount
 }
 
 export function createFakeApp(): FakeApp {
@@ -98,8 +94,7 @@ export function createFakeApp(): FakeApp {
   setCurrentWorld(world)
   return {
     world,
-    createAccount: ({ did, handle, maxPinned }) => {
-      if (maxPinned !== undefined) world.accountMax.set(did, maxPinned)
+    createAccount: ({ did, handle }) => {
       world.handles.set(did, handle)
       const appKeyHex = appKeyFor(did)
       return {

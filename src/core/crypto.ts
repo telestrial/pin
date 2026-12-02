@@ -18,8 +18,6 @@ import {
   derive_channel_locator_seed,
   derive_did_dht_seed,
   derive_published_key,
-  derive_settings_locator_seed,
-  derive_snapshot_key,
   encrypt_for_channel,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from './wasm'
@@ -70,16 +68,6 @@ export async function decryptForChannel(
 ): Promise<string> {
   await ensureWasm()
   return decrypt_for_channel(key, base64Ciphertext)
-}
-
-// docsMirror snapshot key — the whole-doc Sia snapshot is encrypted under this
-// (its record keys would otherwise leak channel/collection structure). Same
-// derivation family as settings, different domain. Never shared.
-export async function deriveSnapshotKey(
-  appKeyBytes: Uint8Array,
-): Promise<Uint8Array> {
-  await ensureWasm()
-  return derive_snapshot_key(appKeyBytes)
 }
 
 // Publish-state key — what this identity has published to Sia, and which object each
@@ -147,20 +135,6 @@ export async function deriveChannelDocTicketSeed(
 ): Promise<Uint8Array> {
   await ensureWasm()
   return derive_channel_doc_ticket_seed(contentKeyBytes)
-}
-
-// The 32-byte ed25519 seed for your SETTINGS pkarr LOCATOR key — the mutable
-// pointer to the current encrypted settings snapshot on Sia lives on the DHT under
-// this key. AppKey-derived, so it's unlisted (only you can compute it → only you can
-// find your settings pointer, exactly like a channel locator) and domain-separated
-// from the PUBLIC did:dht identity, so resolving someone's did:dht never surfaces
-// their settings pointer. Recoverable from the recovery phrase alone — the durable
-// replacement for the device-local localStorage pointer.
-export async function deriveSettingsLocatorSeed(
-  appKeyBytes: Uint8Array,
-): Promise<Uint8Array> {
-  await ensureWasm()
-  return derive_settings_locator_seed(appKeyBytes)
 }
 
 // The rendezvous keys (where an instance publishes its DocTicket for the identity's

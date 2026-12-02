@@ -196,6 +196,11 @@ export function startPendingLoopNative(appKeyHex: string): Promise<void> {
   return call<void>('curator_start_pending', { appKeyHex })
 }
 
+/** Start putting the doc back from its snapshot. Idempotent — the engine keeps one. */
+export function startRestoreLoopNative(appKeyHex: string): Promise<void> {
+  return call<void>('curator_start_restore', { appKeyHex })
+}
+
 /** Start this instance's registration loop. Idempotent — the engine keeps one. */
 export function startInstanceLoopNative(): Promise<void> {
   return call<void>('curator_start_instance', {})

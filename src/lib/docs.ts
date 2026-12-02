@@ -41,6 +41,7 @@ import {
   start_pull_loop,
   start_rendezvous_loop,
   start_repack_loop,
+  start_restore_loop,
   start_snapshot_loop,
   subscribe_doc_changes,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -75,6 +76,7 @@ import {
   startPullLoopNative,
   startRendezvousLoopNative,
   startRepackLoopNative,
+  startRestoreLoopNative,
   startSnapshotLoopNative,
   startSyncNative,
   subscribeDocChangesNative,
@@ -158,7 +160,7 @@ export async function listRecords(collection: string): Promise<string[]> {
  *  separator-less case wrong. */
 export type DocRecordKey = { collection: string; rkey: string }
 
-/** Every record across all collections. Used to snapshot the whole doc (docsMirror).
+/** Every record across all collections, for a diagnostic listing the whole doc.
  *  Keys that aren't record keys are skipped by the engine, so one stray key can't
  *  make a snapshot unreadable. */
 export async function listAll(): Promise<DocRecordKey[]> {
@@ -493,6 +495,15 @@ export async function startPendingLoop(appKeyHex: string): Promise<void> {
   if (inTauri()) return startPendingLoopNative(appKeyHex)
   await ensureWasm()
   await start_pending_loop(appKeyHex)
+}
+
+/** Start putting this doc back from its Sia snapshot (`pin_curator::restore`). The
+ *  Curator holds the loops that publish current state until it is back, and reports where
+ *  it stands through the `restore` read. Idempotent. */
+export async function startRestoreLoop(appKeyHex: string): Promise<void> {
+  if (inTauri()) return startRestoreLoopNative(appKeyHex)
+  await ensureWasm()
+  await start_restore_loop(appKeyHex)
 }
 
 /** How often this instance re-registers its dial coordinates, in seconds. Well under

@@ -1,54 +1,24 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
-import { call } from '../api'
-import { getRecord, openDocs } from '../docs'
-import { hydrateFromSia } from '../docsMirror'
-import { inTauri } from '../openExternal'
+import { read } from '../api'
+import { openDocs, startRestoreLoop } from '../docs'
 
-// Put back what this instance's doc held last session.
+// Where putting this instance's doc back stands, as the Curator reports it.
 //
-// On web the doc is a fresh MemStore every session and the only thing that refilled it
-// was two mirrors reading localStorage — settings, and pin endorsements via the pin
-// catch-up. Everything else in the doc simply started empty: likes, reposts, comments,
-// channel manifests, the crawl index, delivery marks.
+// The restore is the Curator's (`pin_curator::restore`): it finds the snapshot (a pointer
+// cached on this device, the settings locator, then this identity's own Sia scope), puts
+// back what the doc lacks, marks the doc restored once core is back, then reads the index
+// chunks. It also holds its own loops that publish current state until the doc is back, so
+// nothing here guards anything. What the screens need is the answer: `docRestore` gates the
+// reads that would show a doc not yet put back as empty, and `outdated` puts up the screen
+// that offers a reset.
 //
-// DESKTOP IS NOT EXEMPT, AND READING IT AS EXEMPT IS THE SAME CONFLATION ONE LAYER UP.
-// This reported ready under Tauri without looking at anything, on the reasoning that a
-// persistent store needs no restoring. True of a store that has been populated, and a
-// durable store is not a populated one: a fresh install, or a second identity on an
-// existing install, opens a redb that is EMPTY, because the namespace derives from the
-// AppKey. Reporting ready over that releases the three loops that publish current state,
-// and they do to the durable copy exactly what a tab did to it before the restore
-// existed — identity republishes a directory carrying no endorsements, snapshot mirrors
-// the empty doc and moves the pointer onto it.
-//
-// So the question belongs to the doc rather than to the platform. Asked as "is this doc
-// marked restored": one record, `restored/self`, written by this hook and nothing else —
-// once core is back from the snapshot, or once the snapshot read says there is nothing to
-// put back. Until it is there the Curator reads settings as not loaded and refuses every
-// settings command, so nothing can be written over state not yet put back. Asking
-// `listAll` whether the doc is empty would NOT be safe — the instance loop is in the
-// ungated group and registers this endpoint immediately, so an untouched doc answers
-// non-empty within a second of boot.
-//
-// That is a loss on its own, and worse than a loss for anything published as CURRENT
-// STATE. The identity loop assembles a directory from the doc and a reader takes an
-// absence for a withdrawal, so a reload republished every like and comment as taken
-// back; the snapshot loop mirrors the doc it finds, so the durable copy followed.
-//
-// The restore is the recovery half. `docRestore` is the guard half — see
-// `useCuratorLoops`, which holds the publishing loops until this settles.
-//
-// TWO STEPS, because the snapshot is (see `snapshot.rs`): the first object holds all of
-// core and `docRestore` turns ready as soon as it is back; the index chunks after it set
-// `indexRestore`. A chunk that will not read retries like an unreadable snapshot does,
-// with core already back, so only the snapshot loop is still held.
+// Read again on a short timer until it settles, since only the core half moves a record
+// (`restored/self`) a doc subscription could hear.
 
-// Retry spacing for a snapshot that exists and would not read. Backs off to a minute so
-// a long outage is not a poll, and never stops: the alternative to eventually reading is
-// an instance that never publishes again.
-const RETRY_MS = [2_000, 5_000, 15_000, 60_000] as const
+/** How often the status is read while the restore has not settled. */
+const POLL_MS = 1_000
 
 export function useDocRestore() {
   const client = useAuthStore((s) => s.client)
@@ -58,97 +28,42 @@ export function useDocRestore() {
     if (!client || !storedKeyHex) return
 
     let cancelled = false
-    let attempt = 0
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    // Core put back on an earlier attempt stays put back: a later attempt failing on a
-    // chunk, or failing outright, says nothing about records already in the doc.
-    const notRead = (error: string, core: boolean) => {
-      console.warn(
-        `doc restore: snapshot not read (core ${core ? 'back' : 'not back'}), retrying:`,
-        error,
-      )
-      const store = useCuratorStore.getState()
-      store.set({
-        docRestore: core || store.docRestore === 'ready' ? 'ready' : 'unknown',
-        indexRestore: 'unknown',
-        lastError: error,
-      })
-    }
-
-    // Say the doc holds this identity's state. Refused or failed, it is said again on the
-    // next attempt; the marker is one record and writing it twice changes nothing.
-    const markRestored = async () => {
-      const answer = await call({ verb: 'mark-restored' })
-      if (answer.error)
-        throw new Error(`could not mark restored: ${answer.error.message}`)
-    }
-
-    const attemptRestore = async () => {
+    const poll = async () => {
       if (cancelled) return
+      try {
+        const answer = await read({ read: 'restore' })
+        if (cancelled) return
+        if (answer.error) throw new Error(answer.error.message)
+        const view = answer.ok
+        useCuratorStore.getState().set({
+          docRestore: view.core,
+          indexRestore: view.index,
+          ...(view.lastError && { lastError: view.lastError }),
+        })
+        const settled =
+          view.core === 'outdated' ||
+          (view.core === 'ready' && view.index === 'ready')
+        if (settled) return
+      } catch (e) {
+        if (cancelled) return
+        console.warn('doc restore: status not read:', e)
+      }
+      timer = setTimeout(poll, POLL_MS)
+    }
+
+    void (async () => {
       try {
         await openDocs(storedKeyHex)
         if (cancelled) return
-        // A durable store that has already been populated has nothing to put back, and
-        // reading the snapshot back into it every boot would churn the doc the snapshot
-        // loop is fingerprinting. The marker is what says it was populated.
-        if (inTauri() && (await getRecord('restored', 'self'))) {
-          if (cancelled) return
-          useCuratorStore
-            .getState()
-            .set({ docRestore: 'ready', indexRestore: 'ready' })
-          return
-        }
-        // Core back is what settings live in, so the doc is restored as far as anything
-        // reading them is concerned, whatever the index chunks do after.
-        let marked: Promise<void> | null = null
-        const coreIsBack = () => {
-          marked ??= markRestored().then(() => {
-            if (!cancelled)
-              useCuratorStore.getState().set({ docRestore: 'ready' })
-          })
-          return marked
-        }
-        const outcome = await hydrateFromSia(
-          client,
-          Uint8Array.fromHex(storedKeyHex),
-          () => void coreIsBack().catch(() => {}),
-        )
-        if (cancelled) return
-        if (marked || outcome.kind === 'none') await coreIsBack()
-        if (cancelled) return
-        // An identity that has published no snapshot has nothing to put back, which is
-        // as restored as it can be — a brand-new account, and the state every account
-        // starts in.
-        if (outcome.kind === 'restored' || outcome.kind === 'none') {
-          useCuratorStore
-            .getState()
-            .set({ docRestore: 'ready', indexRestore: 'ready' })
-          return
-        }
-        // Written by an older version, and never going to read. Not ready either: the
-        // loops would publish an empty doc as this identity's state. The restore screen
-        // offers a reset.
-        if (outcome.kind === 'outdated') {
-          console.warn(
-            `doc restore: snapshot is in a format this version does not read: ${outcome.error}`,
-          )
-          useCuratorStore
-            .getState()
-            .set({ docRestore: 'outdated', lastError: outcome.error })
-          return
-        }
-        notRead(outcome.error, outcome.core)
+        await startRestoreLoop(storedKeyHex)
       } catch (e) {
-        if (cancelled) return
-        notRead(String(e), false)
+        console.warn('doc restore: did not start:', e)
       }
-      const wait = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]
-      attempt += 1
-      timer = setTimeout(attemptRestore, wait)
-    }
+      void poll()
+    })()
 
-    void attemptRestore()
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)

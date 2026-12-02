@@ -394,6 +394,11 @@ pub enum Read {
         #[serde(default)]
         fresh: bool,
     },
+    /// Where putting the doc back from its snapshot stands: `{core, index, lastError?}`,
+    /// each `pending`, `ready` or `unknown` (core can also be `outdated`). What a client
+    /// waits on before showing this identity's state, and what says the snapshot is in a
+    /// format this version does not read. Held in memory by the running Curator.
+    Restore,
 }
 
 /// What a read that reaches the network reads through: the Sia session, and the endpoints
@@ -2039,6 +2044,11 @@ pub fn read_over(
                 .collect(),
         )),
         Ok(Read::Account) | Ok(Read::Channel { .. }) => Err(no_sia()),
+        // A restore runs in a Curator, and records handed in have none.
+        Ok(Read::Restore) => Err(ApiError::new(
+            ErrorKind::Failed,
+            "no restore runs over records handed in",
+        )),
         Ok(Read::Pins) => {
             let key = pin_derive::pinned_key(app_key);
             Ok(crate::pins::view(
@@ -2144,6 +2154,7 @@ pub async fn read_with(
             .await
             .map(|held| crate::pins::view(held.pins.into_iter().map(|(_, p)| p).collect()))
             .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
+        Ok(Read::Restore) => restore_view(ctx),
         Ok(Read::Account) => match net {
             Some(net) => net
                 .sia
@@ -2203,12 +2214,20 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
         Read::Account => vec![],
+        // Held in memory; the mark is what moves in the doc when core is back.
+        Read::Restore => vec![pin_derive::RESTORED_COLLECTION],
         // What it answers from: an owned channel's record, and the pull loop's cache.
         Read::Channel { .. } => vec![
             crate::own_manifest::OWN_MANIFEST_COLLECTION,
             crate::SUB_COLLECTION,
         ],
     }
+}
+
+/// The `restore` read: what the running restore reports for this identity's doc.
+fn restore_view(ctx: &GestureContext) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(crate::restore::status(&ctx.author_id).view())
+        .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
 }
 
 fn answer(id: Option<String>, outcome: Result<serde_json::Value, ApiError>) -> String {

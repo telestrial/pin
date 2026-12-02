@@ -17,29 +17,24 @@ type CuratorState = {
   namespace: string | null
   // Result of publishing the did:dht document ("ok …" / "failed: …").
   didDhtPublished: string | null
-  // The doc's durable Sia snapshot (lib/docsMirror.ts): off | pushed | error.
-  // Lives here on BOTH platforms — the snapshot is TS, running over whichever doc
-  // engine is present, so `curatorStatus()` overlays these onto the native status
-  // too rather than the Rust process reporting a mirror it doesn't run.
+  // The doc's durable Sia snapshot (`pin_curator::snapshot`): off | pushed | error,
+  // projected out of its publish state by `useSnapshotPointer` on both platforms.
   mirrorState: string
   mirrorUrl: string | null
   mirrorError: string | null
   lastError: string | null
-  // Whether this instance's doc holds what this identity has published.
+  // Whether this instance's doc holds what this identity has published, as the Curator's
+  // restore reports it (`pin_curator::restore`, read by `useDocRestore`).
   //
-  // 'pending' until a boot establishes it, and on web that takes a read: the doc is a
-  // fresh MemStore every session, so a doc nobody restored says this identity endorses
-  // nothing, comments nothing and follows nobody. Loops that publish current state read
-  // this before saying so on the network. 'unknown' is a snapshot that exists and could
-  // not be reached, which retries; 'ready' covers both a restored doc and an identity
+  // On web the doc is a fresh MemStore every session, so until it is put back it says this
+  // identity endorses nothing, comments nothing and follows nobody; screens that would show
+  // that as empty wait on 'ready'. 'unknown' is a snapshot that exists and could not be
+  // reached, which the Curator retries; 'ready' covers both a restored doc and an identity
   // that has published no snapshot at all. 'outdated' is a snapshot in a format this
-  // version does not read: no retry will read it, so nothing retries, and the loops stay
-  // held until the account is reset.
+  // version does not read, which puts up the screen offering a reset. The Curator holds its
+  // own publishing loops on the same answer.
   docRestore: 'pending' | 'ready' | 'unknown' | 'outdated'
-  // Whether the REST of the snapshot is back too: the index chunks beyond the first
-  // object. Core arrives with the first object and is what `docRestore` reports; the
-  // snapshot loop waits on this one as well, because a mirror taken before the chunks are
-  // back would publish a doc missing them over the copy that has them.
+  // Whether the REST of the snapshot is back too: the index chunks beyond the first object.
   indexRestore: 'pending' | 'ready' | 'unknown'
   set: (p: Partial<Omit<CuratorState, 'set' | 'reset'>>) => void
   reset: () => void

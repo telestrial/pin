@@ -23,10 +23,8 @@
 // pin-sia that asserts the serialized key names.
 
 import {
-  sia_account_snapshot,
   sia_delete_object,
   sia_download_item,
-  sia_download_object_by_id,
   sia_get_object_slabs,
   sia_list_pinned_objects,
   sia_prune_slabs,
@@ -35,7 +33,6 @@ import {
   sia_upload_item,
   sia_upload_items_packed,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import type { AccountSnapshot } from './pin'
 import type { UploadedItem } from './sia'
 import { ensureWasm } from './wasm'
 
@@ -71,8 +68,7 @@ export type PinnedObjectInfo = {
    *
    *  `''` for an untagged object, which is everything the app uploads through this
    *  seam — only the Curator's snapshot writes one, and it reaches Sia without passing
-   *  through here. Read it with `is_snapshot_tag` rather than parsing it: the writer is
-   *  Rust, and a second spelling of the shape would stop matching without erroring. */
+   *  through here; the Curator's restore is what reads it. */
   metadata: string
   slabs: Slab[]
 }
@@ -85,12 +81,6 @@ export interface SiaClient {
     onShard?: () => void,
   ): Promise<UploadedItem[]>
   downloadItem(url: string): Promise<Uint8Array>
-  // One object's bytes by id, for an object this identity holds. Where `downloadItem`
-  // needs a pointer somebody published, this needs only the scope — which is what a
-  // device has left once every pointer to an object has aged off the DHT. Throws when
-  // the object cannot be fetched, and a caller must never read that as the object
-  // being gone.
-  downloadObjectByID(objectID: string): Promise<Uint8Array>
 
   // --- custody ------------------------------------------------------------
   // Resolve a share URL to its object id, without taking custody.
@@ -98,8 +88,7 @@ export interface SiaClient {
   deleteObject(id: string): Promise<void>
   pruneSlabs(): Promise<void>
 
-  // --- accounting / enumeration (plain descriptors, no live handles) ------
-  accountSnapshot(): Promise<AccountSnapshot>
+  // --- enumeration (plain descriptors, no live handles) ---------------------
   // Everything currently held in this scope. Powers the storage meter, the repack
   // scope, full-reset enumeration and the slab inspector.
   listPinnedObjects(): Promise<PinnedObjectInfo[]>
@@ -144,10 +133,6 @@ export function makeWasmSiaClient(publicKey: string): SiaClient {
       await ensureWasm()
       return sia_download_item(url)
     },
-    downloadObjectByID: async (objectID) => {
-      await ensureWasm()
-      return sia_download_object_by_id(objectID)
-    },
 
     resolveObjectID: async (url) => {
       await ensureWasm()
@@ -162,10 +147,6 @@ export function makeWasmSiaClient(publicKey: string): SiaClient {
       return sia_prune_slabs()
     },
 
-    accountSnapshot: async () => {
-      await ensureWasm()
-      return JSON.parse(await sia_account_snapshot()) as AccountSnapshot
-    },
     listPinnedObjects: async () => {
       await ensureWasm()
       return JSON.parse(await sia_list_pinned_objects()) as PinnedObjectInfo[]

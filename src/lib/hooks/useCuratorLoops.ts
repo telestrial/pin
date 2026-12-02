@@ -1,6 +1,5 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/auth'
-import { useCuratorStore } from '../../stores/curator'
 import {
   openDocs,
   startChannelDocLoop,
@@ -53,17 +52,10 @@ import {
 //
 // Started independently: one loop failing to start must not keep the other off.
 //
-// TWO GROUPS, and the split is the whole of what `docRestore` is for. A loop that
-// publishes CURRENT STATE assembled from the doc says, by publishing, that what the doc
-// holds is all this identity has — so running one over a doc nobody put back turns a
-// failure to read into an authoritative write. `identity` republishes the directory,
-// where an absent endorsement reads as a withdrawal. `snapshot` mirrors the doc it finds
-// and moves the durable pointer onto it. `engagement` folds held records into published
-// tallies. The other seven read, or write records that stand on their own, and start as
-// soon as the engine is up.
-//
-// `identity` and `engagement` start once CORE is back (the snapshot's first object);
-// `snapshot` waits for the index chunks too, since what it publishes is the whole doc.
+// The four that publish CURRENT STATE assembled from the doc — `identity`, `engagement`,
+// `pending` and `snapshot` — wait inside the Curator until the doc is put back from its
+// snapshot (`pin_curator::restore`), since publishing over a doc nobody put back turns a
+// failure to read into an authoritative write. So all of them start here at once.
 
 // Settled rather than all, so one loop failing to start doesn't take the rest with it.
 // But a rejection here is a loop that will not run for this whole session, and swallowing
@@ -81,19 +73,13 @@ async function startAll(named: [string, Promise<unknown>][]): Promise<void> {
 export function useCuratorLoops() {
   const client = useAuthStore((s) => s.client)
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
-  // See `useDocRestore`. Desktop reports ready having read nothing; a tab reports it once
-  // the snapshot is back, or once the locator has said there is none to put back.
-  const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
-  // The rest of the snapshot, the index chunks. Only the snapshot loop waits on it: a
-  // mirror taken before they are back would publish a doc missing them.
-  const indexRestored = useCuratorStore((s) => s.indexRestore === 'ready')
 
   useEffect(() => {
     if (!client || !appKeyHex) return
     let cancelled = false
 
     void (async () => {
-      await openDocs(appKeyHex)
+      const namespaceId = await openDocs(appKeyHex)
       if (cancelled) return
       await startAll([
         ['keep-alive', startKeepAliveLoop(appKeyHex)],
@@ -103,6 +89,10 @@ export function useCuratorLoops() {
         ['instance', startInstanceLoop()],
         ['deliver', startDeliverLoop(appKeyHex)],
         ['discover', startDiscoverLoop(appKeyHex)],
+        ['identity', startIdentityLoop(appKeyHex, namespaceId)],
+        ['engagement', startEngagementLoop(appKeyHex)],
+        ['pending', startPendingLoop(appKeyHex)],
+        ['snapshot', startSnapshotLoop(appKeyHex)],
       ])
     })()
 
@@ -110,41 +100,4 @@ export function useCuratorLoops() {
       cancelled = true
     }
   }, [client, appKeyHex])
-
-  // Its own effect, so the seven above are started once and stay started when this one
-  // is still waiting on the restore.
-  useEffect(() => {
-    if (!client || !appKeyHex || !docRestored) return
-    let cancelled = false
-
-    void (async () => {
-      const namespaceId = await openDocs(appKeyHex)
-      if (cancelled) return
-      await startAll([
-        ['identity', startIdentityLoop(appKeyHex, namespaceId)],
-        ['engagement', startEngagementLoop(appKeyHex)],
-        // Its records come back with the restore, and finishing one commits manifests.
-        ['pending', startPendingLoop(appKeyHex)],
-      ])
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [client, appKeyHex, docRestored])
-
-  useEffect(() => {
-    if (!client || !appKeyHex || !indexRestored) return
-    let cancelled = false
-
-    void (async () => {
-      await openDocs(appKeyHex)
-      if (cancelled) return
-      await startAll([['snapshot', startSnapshotLoop(appKeyHex)]])
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [client, appKeyHex, indexRestored])
 }

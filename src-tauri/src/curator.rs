@@ -1270,7 +1270,10 @@ pub async fn curator_start_pending(
             .ok(),
         progress: progress.0.clone(),
     };
+    let restored = pin_curator::restore::status(&engine.author_id);
     let loop_handle = sia.detach(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_pending_loop(
             ctx,
             || chrono::Utc::now().timestamp(),
@@ -1500,8 +1503,11 @@ pub async fn curator_start_snapshot(
         sia: sia.session(),
         app_key,
     };
+    let restored = pin_curator::restore::status(&engine.author_id);
     let loop_handle =
         sia.detach(async move {
+            // Mirrors the whole doc, so not before all of it is put back (`pin_curator::restore`).
+            restored.all_back().await;
             pin_curator::run_snapshot_loop(ctx, SNAPSHOT_CADENCE, SNAPSHOT_SETTLE, |result| {
                 match result {
                     Ok(o) => {
@@ -1521,6 +1527,40 @@ pub async fn curator_start_snapshot(
             })
             .await
         });
+    curator.0.lock().unwrap().loops.push(loop_handle);
+    Ok(())
+}
+
+/// Put this doc back from its Sia snapshot when it holds nothing yet (`pin_curator::restore`):
+/// a fresh install, or another identity on this one. A doc already marked restored is ready
+/// at once. The loops that publish current state wait for it.
+///
+/// Idempotent (the engine keeps one), so a remounting caller can just call it.
+#[tauri::command]
+pub async fn curator_start_restore(
+    curator: tauri::State<'_, CuratorState>,
+    sia: tauri::State<'_, crate::sia::SiaState>,
+    app_key_hex: String,
+) -> Result<(), String> {
+    let engine = current_engine(&curator)?;
+    if engine.restore_started() {
+        return Ok(());
+    }
+    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key hex must be 32 bytes")?;
+    let ctx = pin_curator::restore::RestoreContext {
+        doc: engine.doc.clone(),
+        blobs: (*engine.blobs).clone(),
+        author_id: engine.author_id,
+        app_key,
+        durable: pin_curator::restore::LiveDurable {
+            sia: sia.session(),
+            app_key,
+        },
+        persistent: true,
+    };
+    let status = pin_curator::restore::status(&engine.author_id);
+    let loop_handle =
+        sia.detach(async move { pin_curator::restore::run_restore(ctx, status, now_iso).await });
     curator.0.lock().unwrap().loops.push(loop_handle);
     Ok(())
 }
@@ -1714,7 +1754,10 @@ pub async fn curator_start_engagement(
     if engine.engagement_started() {
         return Ok(());
     }
+    let restored = pin_curator::restore::status(&engine.author_id);
     let loop_handle = sia.detach(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_engagement_loop(
             ctx,
             own_did,
@@ -2250,7 +2293,10 @@ pub async fn curator_start_identity(
         asks: engine.asks.clone(),
     };
     let report = curator.report_handle();
+    let restored = pin_curator::restore::status(&engine.author_id);
     let loop_handle = sia.detach(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_identity_loop(
             ctx,
             IDENTITY_CADENCE,

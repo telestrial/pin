@@ -12,12 +12,9 @@
 // own scope. That property is what the custody tests are actually about.
 
 import { content_hash } from '../../crates/pin-core/pkg/pin_core.js'
-import type { AccountSnapshot } from '../core/pin'
 import type { UploadedItem } from '../core/sia'
 import type { PinnedObjectInfo, SiaClient } from '../core/siaClient'
 import { fakeObjectID, fakeShareURL } from './shareURL'
-
-const DEFAULT_MAX_PINNED = 5 * 1024 * 1024 * 1024 // 5 GiB
 
 type FakeObjectRecord = {
   id: string
@@ -25,7 +22,7 @@ type FakeObjectRecord = {
   createdAt: Date
   // What the object says it is. Empty for everything uploaded through the client
   // surface, matching production: only the Curator tags an object, and it reaches Sia
-  // below this seam. `FakeWorld.putTagged` is how a test stands in for that.
+  // below this seam.
   metadata: string
 }
 
@@ -35,8 +32,6 @@ export class FakeWorld {
   // accountID → set of pinned object IDs. An "account" is whatever string a test
   // uses to identify an isolated AppKey scope.
   readonly scopes = new Map<string, Set<string>>()
-  // Per-account storage cap; a default applies if none is set.
-  readonly accountMax = new Map<string, number>()
   // Monotonic object ID counter — deterministic across a test run.
   private _objectCounter = 0
   // DID → handle. Test bookkeeping for building SubscriptionRefs.
@@ -62,45 +57,10 @@ export class FakeWorld {
   bytesOf(objectID: string): Uint8Array | undefined {
     return this.objects.get(objectID)?.bytes
   }
-
-  /** Put a TAGGED object in an account's scope, standing in for the one writer that
-   *  produces them.
-   *
-   *  Not on the client, because the client cannot do this and neither can the app: only
-   *  the Curator uploads with metadata, and it reaches Sia through `pin_sia::Session`
-   *  below this seam. So a fake whose objects were always untagged would be modelling a
-   *  state production never reaches, and one that let `uploadItem` tag would be
-   *  offering the app a power it does not have.
-   *
-   *  `createdAt` is explicit because ordering two snapshots is the thing being tested
-   *  and `new Date()` twice in a row can return the same millisecond. Real Sia has no
-   *  such problem: the indexer stamps it. */
-  putTagged(
-    accountID: string,
-    bytes: Uint8Array,
-    metadata: string,
-    createdAt: Date,
-  ): string {
-    const id = this.nextObjectID()
-    this.objects.set(id, { id, bytes, createdAt, metadata })
-    this.scopeOf(accountID).add(id)
-    return id
-  }
 }
 
 export function createFakeWorld(): FakeWorld {
   return new FakeWorld()
-}
-
-/** The metadata the Curator's snapshot upload writes, for a test standing in for it.
- *
- *  Mirrors `pin_derive::snapshot_tag`, whose own test pins this exact string. Spelled
- *  here because no production JavaScript writes a tag — only the READER crosses the
- *  seam, as `is_snapshot_tag`, and `fakeSia.test.ts` checks that it accepts what this
- *  produces. So a drift on either side fails somewhere: in pin-derive if the writer
- *  moves, here if the reader does. */
-export function snapshotTag(fingerprint: string): string {
-  return JSON.stringify({ t: 'pin.snapshot.v1', fp: fingerprint })
 }
 
 const shareURLFor = fakeShareURL
@@ -154,20 +114,6 @@ export class FakeSiaClient implements SiaClient {
     return record.bytes
   }
 
-  /** Scoped to this account, like the real read: `sdk.object` resolves inside the
-   *  AppKey's own scope, so an object this account does not hold is unreadable here
-   *  however well-known its id. Throws rather than answering, because a caller learning
-   *  "there is nothing to read" from a failed read is the conflation this whole path
-   *  exists to keep out. */
-  async downloadObjectByID(objectID: string): Promise<Uint8Array> {
-    if (!this.world.scopeOf(this.accountID).has(objectID)) {
-      throw new Error(`Object not in scope: ${objectID}`)
-    }
-    const record = this.world.objects.get(objectID)
-    if (!record) throw new Error(`Object not found: ${objectID}`)
-    return record.bytes
-  }
-
   // -- pin / custody ---------------------------------------------------------
 
   async resolveObjectID(url: string): Promise<string> {
@@ -195,27 +141,7 @@ export class FakeSiaClient implements SiaClient {
 
   async pruneSlabs(): Promise<void> {}
 
-  // -- accounting ------------------------------------------------------------
-
-  async accountSnapshot(): Promise<AccountSnapshot> {
-    let pinnedData = 0
-    for (const id of this.world.scopeOf(this.accountID)) {
-      pinnedData += this.world.objects.get(id)?.bytes.length ?? 0
-    }
-    const maxPinnedData =
-      this.world.accountMax.get(this.accountID) ?? DEFAULT_MAX_PINNED
-    return {
-      pinnedData,
-      // 3x redundancy — the real default of 10 data + 20 parity shards.
-      pinnedSize: pinnedData * 3,
-      // The fake gives each object a single slab covering all its bytes, so the
-      // sum-of-slab-lengths the real walk computes equals the byte total here.
-      rawContentBytes: pinnedData,
-      maxPinnedData,
-      remainingStorage: Math.max(0, maxPinnedData - pinnedData),
-      fetchedAt: new Date().toISOString(),
-    }
-  }
+  // -- enumeration -----------------------------------------------------------
 
   async listPinnedObjects(): Promise<PinnedObjectInfo[]> {
     const out: PinnedObjectInfo[] = []

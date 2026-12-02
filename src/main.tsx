@@ -83,6 +83,9 @@ if (import.meta.env.DEV || inTauri()) {
         on: boolean,
       ) => Promise<boolean>
       startPending: (hex: string) => Promise<void>
+      startRestore: (hex: string) => Promise<void>
+      restoreStatus: () => Promise<string>
+      settleRestore: (hex: string) => Promise<void>
       events: () => string[]
       watchChanges: () => Promise<string>
       changes: () => Array<{ collection: string; rkey: string; kind: string }>
@@ -308,21 +311,6 @@ if (import.meta.env.DEV || inTauri()) {
   // Write a probe record and wait for the Curator to mirror it. Taking the snapshot
   // here would make this a second writer of the one artifact the whole account rests
   // on, which is precisely what moving it into the Curator removed.
-  // A hydration says which of three things it found, so a diagnostic that used to print
-  // a count stops reading "0 records" for a snapshot nobody could reach.
-  const describeHydration = (o: {
-    kind: string
-    records?: number
-    error?: string
-  }): string =>
-    o.kind === 'restored'
-      ? `${o.records} record(s)`
-      : o.kind === 'none'
-        ? 'no snapshot published'
-        : o.kind === 'outdated'
-          ? `OUTDATED FORMAT (${o.error})`
-          : `UNREADABLE (${o.error})`
-
   g.__pinMirrorWrite = async (text: string) => {
     const { hex } = await session()
     if (!hex) return 'not signed in'
@@ -331,35 +319,33 @@ if (import.meta.env.DEV || inTauri()) {
     await putRecord('probe', 'persist', new TextEncoder().encode(text))
     return 'written; the Curator mirrors it on its next pass'
   }
+  // What the probe reads as now. The Curator put the doc back from the snapshot at boot
+  // (`pin_curator::restore`), so after a reload this says whether the probe came back.
   g.__pinMirrorRead = async () => {
-    const { client, hex } = await session()
-    if (!client || !hex) return 'not signed in'
+    const { hex } = await session()
+    if (!hex) return 'not signed in'
     const { openDocs, getRecord } = await import('./lib/docs')
-    const { hydrateFromSia } = await import('./lib/docsMirror')
+    const { read } = await import('./lib/api')
     await openDocs(hex)
-    const n = describeHydration(await hydrateFromSia(client, hexToBytes(hex)))
+    const status = await read({ read: 'restore' })
     const v = await getRecord('probe', 'persist')
-    return `hydrated ${n}; probe/persist = ${v ? new TextDecoder().decode(v) : 'MISSING'}`
+    return `restore ${JSON.stringify(status.ok ?? status.error)}; probe/persist = ${v ? new TextDecoder().decode(v) : 'MISSING'}`
   }
-  // What's in the doc after hydrating from Sia? Lists every record key
-  // (watch/<id>, published/<id>, ...) — the durability check for whatever the
-  // doc currently holds.
+  // Every record key the doc holds (watch/<id>, published/<id>, ...), with where the
+  // restore stands.
   g.__pinDocsList = async () => {
-    const { client, hex } = await session()
-    if (!client || !hex) return 'not signed in'
+    const { hex } = await session()
+    if (!hex) return 'not signed in'
     const { openDocs, listAll } = await import('./lib/docs')
-    const { hydrateFromSia } = await import('./lib/docsMirror')
+    const { read } = await import('./lib/api')
     await openDocs(hex)
-    const n = describeHydration(await hydrateFromSia(client, hexToBytes(hex)))
+    const status = await read({ read: 'restore' })
     const keys = await listAll()
-    return `hydrated ${n}:\n${keys.map((k) => `  ${k.collection}/${k.rkey}`).join('\n')}`
+    return `restore ${JSON.stringify(status.ok ?? status.error)}:\n${keys.map((k) => `  ${k.collection}/${k.rkey}`).join('\n')}`
   }
   // What the boot restore did, WITHOUT doing one.
   //
-  // `__pinDocsList` above hydrates before it lists, which is the right shape for asking
-  // whether a snapshot can be read and exactly the wrong one for asking whether the boot
-  // already read it: a failed restore would be repaired by the act of looking, and then
-  // report a full doc. So this reads state and writes nothing.
+  // Reads state and writes nothing.
   //
   // Three outcomes a filled-or-empty heart cannot tell apart. `pending` is a restore
   // still in flight or one that never started; `unknown` is a snapshot that would not
@@ -372,12 +358,12 @@ if (import.meta.env.DEV || inTauri()) {
     if (!hex) return 'not signed in'
     const out: string[] = []
 
-    // The desktop's doc is a redb store, so there is nothing to restore and the hook
-    // reports ready having read nothing. Say so, or a healthy desktop reads as a restore
+    // The desktop's doc is a redb store, restored once and then marked, so later boots
+    // report ready having read nothing. Say so, or a healthy desktop reads as a restore
     // that was skipped.
     out.push(
       inTauri()
-        ? 'platform: desktop — durable doc, restore is a no-op'
+        ? 'platform: desktop — durable doc, restored once and then a no-op'
         : 'platform: web — MemStore, the doc is rebuilt from the snapshot each session',
     )
 
@@ -830,6 +816,14 @@ if (import.meta.env.DEV || inTauri()) {
     const deliverPasses: string[] = []
     const rendezvousPasses: string[] = []
     const docs = () => import('./lib/docs')
+    // This tier has no Sia account, so no snapshot can be read; the loops the Curator holds
+    // until the doc is put back are released as for an identity with nothing to restore.
+    const settleRestore = async (hex: string) => {
+      await (await docs()).openDocs(hex)
+      ;(
+        await import('../crates/pin-core/pkg/pin_core.js')
+      ).restore_settle_with_nothing_to_restore()
+    }
     g.__pinSync = {
       open: async (hex) => (await docs()).openDocs(hex),
       // Open the doc under the signed-in account's AppKey — the desktop Curator's
@@ -950,6 +944,17 @@ if (import.meta.env.DEV || inTauri()) {
       // The Curator's pending loop, in this tab: what finishes a block or unblock.
       startPending: async (hex) =>
         (await import('./lib/docs')).startPendingLoop(hex),
+      // The Curator's restore in this tab, where it stands, and settling it with no Sia
+      // account to read a snapshot from.
+      startRestore: async (hex) => {
+        await (await docs()).openDocs(hex)
+        await (await docs()).startRestoreLoop(hex)
+      },
+      restoreStatus: async () =>
+        JSON.stringify(
+          await (await import('./lib/api')).read({ read: 'restore' }),
+        ),
+      settleRestore,
       events: () => syncEvents.slice(),
       // The doc-change feed (docs.ts subscribeDocChanges): what the engine reports
       // moved in this identity's doc. Recorded so a spec can assert a peer's write

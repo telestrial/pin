@@ -377,16 +377,6 @@ export function derive_rendezvous_instance_seed(rendezvous_seed: Uint8Array, ins
 export function derive_rendezvous_seed(app_key: Uint8Array): Uint8Array;
 
 /**
- * The pkarr seed for your settings-snapshot pointer.
- */
-export function derive_settings_locator_seed(app_key: Uint8Array): Uint8Array;
-
-/**
- * Sia whole-doc snapshot encryption key.
- */
-export function derive_snapshot_key(app_key: Uint8Array): Uint8Array;
-
-/**
  * The collection holding what this identity knows about other identities — their
  * profile, where to reach them, the channels they advertise and who they point at.
  *
@@ -527,17 +517,6 @@ export function get_record(collection: string, rkey: string): Promise<Uint8Array
  * we most want to see).
  */
 export function import_channel_doc(ticket: string, on_event: Function): Promise<string>;
-
-/**
- * Whether an object's Sia metadata says it is one of this identity's settings
- * snapshots.
- *
- * The Curator writes the tag and the frontend's restore reads it, so this is the
- * reader itself rather than the value it matches on — a field name is as load-bearing
- * as its value, and a second spelling in TypeScript would not error, it would simply
- * stop finding snapshots. See `pin_derive::is_snapshot_tag`.
- */
-export function is_snapshot_tag(metadata: string): boolean;
 
 /**
  * The collection the author's answers to requests live in.
@@ -839,12 +818,11 @@ export function put_record(collection: string, rkey: string, value: Uint8Array):
 export function reading_channels(settings_json: string, held_json: string): string;
 
 /**
- * The TXT prefix the settings locator's pointer is chunked under. Read from here
- * rather than spelled again in TypeScript, because the frontend publishes this record
- * and the Curator republishes it — and a mismatch writes the pointer somewhere no
- * reader looks, which recovery cannot tell apart from having no settings at all.
+ * Settle this doc's restore as an identity with no snapshot, without reading one
+ * (`pin_curator::restore::settle_with_nothing_to_restore`). For the sync harness, which has
+ * no Sia account to read a snapshot from; nothing in the app calls it.
  */
-export function settings_pointer_prefix(): string;
+export function restore_settle_with_nothing_to_restore(): void;
 
 /**
  * Produce a shareable DocTicket for this identity's doc (write capability + this
@@ -860,8 +838,6 @@ export function share(): Promise<string>;
  */
 export function share_channel_doc(ns_id: string): Promise<string>;
 
-export function sia_account_snapshot(): Promise<string>;
-
 export function sia_app_key_hex(): Promise<string | undefined>;
 
 /**
@@ -874,12 +850,6 @@ export function sia_connect(app_key_hex: string, indexer_url: string): Promise<b
 export function sia_delete_object(id: string): Promise<void>;
 
 export function sia_download_item(url: string): Promise<Uint8Array>;
-
-/**
- * One object's bytes by id, for an object this identity holds — the read that needs no
- * published pointer. Errors rather than answering when it cannot be fetched.
- */
-export function sia_download_object_by_id(id: string): Promise<Uint8Array>;
 
 export function sia_generate_recovery_phrase(): string;
 
@@ -1113,6 +1083,13 @@ export function start_rendezvous_loop(app_key_hex: string, cadence_secs: number,
 export function start_repack_loop(app_key_hex: string, cadence_secs: number, on_pass: Function): Promise<void>;
 
 /**
+ * Put this tab's doc back from its Sia snapshot (`pin_curator::restore`): the loops that
+ * publish current state wait for it. Retries until the snapshot reads, and reports where
+ * it stands through the `restore` read.
+ */
+export function start_restore_loop(app_key_hex: string): Promise<void>;
+
+/**
  * Start the doc-to-Sia snapshot loop in this tab.
  *
  * The identity's durability floor: whatever is in the doc, mirrored to Sia and named
@@ -1297,8 +1274,6 @@ export interface InitOutput {
     readonly derive_published_key: (a: number, b: number) => [number, number];
     readonly derive_rendezvous_instance_seed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly derive_rendezvous_seed: (a: number, b: number) => [number, number];
-    readonly derive_settings_locator_seed: (a: number, b: number) => [number, number];
-    readonly derive_snapshot_key: (a: number, b: number) => [number, number];
     readonly directory_collection: () => [number, number];
     readonly directory_record_from: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly discovery_frontier: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -1316,7 +1291,6 @@ export interface InitOutput {
     readonly get_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly get_record: (a: number, b: number, c: number, d: number) => any;
     readonly import_channel_doc: (a: number, b: number, c: any) => any;
-    readonly is_snapshot_tag: (a: number, b: number) => number;
     readonly join_decision_collection: () => [number, number];
     readonly join_denied_collection: () => [number, number];
     readonly join_inbox_collection: () => [number, number];
@@ -1364,15 +1338,13 @@ export interface InitOutput {
     readonly put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly settings_pointer_prefix: () => [number, number];
+    readonly restore_settle_with_nothing_to_restore: () => [number, number];
     readonly share: () => any;
     readonly share_channel_doc: (a: number, b: number) => any;
-    readonly sia_account_snapshot: () => any;
     readonly sia_app_key_hex: () => any;
     readonly sia_connect: (a: number, b: number, c: number, d: number) => any;
     readonly sia_delete_object: (a: number, b: number) => any;
     readonly sia_download_item: (a: number, b: number) => any;
-    readonly sia_download_object_by_id: (a: number, b: number) => any;
     readonly sia_generate_recovery_phrase: () => [number, number];
     readonly sia_get_object_slabs: (a: number, b: number) => any;
     readonly sia_is_connected: () => any;
@@ -1406,6 +1378,7 @@ export interface InitOutput {
     readonly start_pull_loop: (a: number, b: number, c: number, d: any) => any;
     readonly start_rendezvous_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_repack_loop: (a: number, b: number, c: number, d: any) => any;
+    readonly start_restore_loop: (a: number, b: number) => any;
     readonly start_snapshot_loop: (a: number, b: number, c: number, d: number, e: any) => any;
     readonly start_sync: (a: number, b: number, c: any) => any;
     readonly status: () => [number, number, number];

@@ -104,6 +104,7 @@ pub struct DocEngine {
     repack_started: AtomicBool,
     /// Same, for the pending-command loop.
     pending_started: AtomicBool,
+    restore_started: AtomicBool,
     /// Same, for the instance-registration loop.
     instance_started: AtomicBool,
     /// Same, for the identity-publishing loop.
@@ -185,6 +186,10 @@ pub async fn open_or_create(
         .map_err(|e| format!("set marker: {e}"))?;
     }
 
+    // A doc opened again starts a new restore (`pin_curator::restore`): whatever an earlier
+    // engine reported is about a doc this one may not be.
+    pin_curator::restore::begin(author_id);
+
     Ok(DocEngine {
         doc,
         capability,
@@ -204,6 +209,7 @@ pub async fn open_or_create(
         keep_alive_started: AtomicBool::new(false),
         repack_started: AtomicBool::new(false),
         pending_started: AtomicBool::new(false),
+        restore_started: AtomicBool::new(false),
         instance_started: AtomicBool::new(false),
         identity_started: AtomicBool::new(false),
         channel_doc_started: AtomicBool::new(false),
@@ -392,6 +398,11 @@ impl DocEngine {
     /// Whether the keep-alive loop was already running; marks it started either way.
     pub fn repack_started(&self) -> bool {
         self.repack_started.swap(true, Ordering::SeqCst)
+    }
+
+    /// Whether the restore from the snapshot was already running; marks it started.
+    pub fn restore_started(&self) -> bool {
+        self.restore_started.swap(true, Ordering::SeqCst)
     }
 
     /// Whether the pending-command loop was already running; marks it started either way.

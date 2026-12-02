@@ -9,8 +9,7 @@
 // and a real client if one is ever exercised here.
 
 import { describe, expect, it } from 'vitest'
-import { is_snapshot_tag } from '../../crates/pin-core/pkg/pin_core.js'
-import { createFakeWorld, FakeSiaClient, snapshotTag } from './fakeSia'
+import { createFakeWorld, FakeSiaClient } from './fakeSia'
 import { fakeObjectID, fakeShareURL } from './shareURL'
 
 const ENCODER = new TextEncoder()
@@ -113,52 +112,32 @@ describe('cross-account custody', () => {
   })
 })
 
-// The accounting the storage meter, the repack scope and the full-reset walk read.
-describe('accounting', () => {
-  it('reports an empty scope as zero rather than something unusable', async () => {
+// What the repack scope and the slab inspector read.
+describe('enumeration', () => {
+  it('lists nothing for an empty scope', async () => {
     const { alice } = twoAccounts()
-    const snapshot = await alice.accountSnapshot()
-    expect(snapshot.pinnedData).toBe(0)
-    expect(snapshot.rawContentBytes).toBe(0)
-    expect(Number.isFinite(snapshot.rawContentBytes)).toBe(true)
     expect(await alice.listPinnedObjects()).toEqual([])
   })
 
-  it('sums content bytes across everything held', async () => {
-    const { alice } = twoAccounts()
-    await alice.uploadItem(new Uint8Array(100))
-    await alice.uploadItem(new Uint8Array(250))
-    await alice.uploadItem(new Uint8Array(50))
-
-    const snapshot = await alice.accountSnapshot()
-    expect(snapshot.rawContentBytes).toBe(400)
-    expect(snapshot.pinnedData).toBe(400)
-    expect(snapshot.pinnedSize).toBe(400 * 3)
-    expect(snapshot.remainingStorage).toBe(snapshot.maxPinnedData - 400)
-  })
-
-  // Scope isolation is the whole point of the walk — it must answer "what do I
-  // hold", never "what exists".
-  it('counts only what the calling account holds', async () => {
+  it('lists only what the calling account holds, and stops once released', async () => {
     const { alice, bob } = twoAccounts()
-    await alice.uploadItem(new Uint8Array(100))
-    await alice.uploadItem(new Uint8Array(200))
-    await bob.uploadItem(new Uint8Array(9999))
-
-    expect((await alice.accountSnapshot()).rawContentBytes).toBe(300)
-    expect((await bob.accountSnapshot()).rawContentBytes).toBe(9999)
-  })
-
-  it('stops counting an object once it is released', async () => {
-    const { alice } = twoAccounts()
     const first = await alice.uploadItem(new Uint8Array(100))
     await alice.uploadItem(new Uint8Array(200))
-    expect((await alice.accountSnapshot()).rawContentBytes).toBe(300)
+    await bob.uploadItem(new Uint8Array(9999))
+    expect(await alice.listPinnedObjects()).toHaveLength(2)
 
     await alice.deleteObject(first.id)
 
-    expect((await alice.accountSnapshot()).rawContentBytes).toBe(200)
     expect(await alice.listPinnedObjects()).toHaveLength(1)
+    expect(await bob.listPinnedObjects()).toHaveLength(1)
+  })
+
+  it('reports an untagged object as carrying no metadata', async () => {
+    const { alice } = twoAccounts()
+    await alice.uploadItem(new TextEncoder().encode('plain'))
+
+    const [info] = await alice.listPinnedObjects()
+    expect(info.metadata).toBe('')
   })
 
   it('describes each held object with the slabs its byte total is summed from', async () => {
@@ -182,87 +161,6 @@ describe('accounting', () => {
     const uploaded = await alice.uploadItem(new Uint8Array(10))
     expect(await bob.getObjectSlabs(uploaded.id)).toBeNull()
     expect(await alice.getObjectSlabs('nonexistent')).toBeNull()
-  })
-})
-
-// The read that needs no share URL, and the metadata that makes it findable. Both
-// exist for a device whose pointers have aged off the DHT while its objects sit in its
-// own Sia scope — so what matters is that the scope answers and that a failed read
-// stays a failure.
-describe('reading an object out of the scope', () => {
-  it('returns the bytes of an object this account holds', async () => {
-    const { alice } = twoAccounts()
-    const uploaded = await alice.uploadItem(ENCODER.encode('by id'))
-
-    expect(DECODER.decode(await alice.downloadObjectByID(uploaded.id))).toBe(
-      'by id',
-    )
-  })
-
-  // `sdk.object` resolves within the AppKey's own scope, so another account's id is
-  // not a thing to read however well-known it is. A throw rather than empty bytes: the
-  // caller must not be able to mistake this for the object being gone.
-  it("throws on an id outside this account's scope", async () => {
-    const { alice, bob } = twoAccounts()
-    const uploaded = await alice.uploadItem(ENCODER.encode('mine'))
-
-    await expect(bob.downloadObjectByID(uploaded.id)).rejects.toThrow()
-    await expect(alice.downloadObjectByID('nonexistent')).rejects.toThrow()
-  })
-
-  it('reports an untagged object as carrying no metadata', async () => {
-    const { alice } = twoAccounts()
-    await alice.uploadItem(ENCODER.encode('plain'))
-
-    const [info] = await alice.listPinnedObjects()
-    expect(info.metadata).toBe('')
-  })
-
-  // What the Curator's tagged upload leaves behind, which nothing reachable through
-  // this seam can produce.
-  it('carries the metadata of a tagged object out of the walk', async () => {
-    const { world, alice } = twoAccounts()
-    const id = world.putTagged(
-      'alice',
-      ENCODER.encode('snapshot bytes'),
-      '{"t":"pin.snapshot.v1"}',
-      new Date('2026-09-26T10:00:00Z'),
-    )
-
-    const held = await alice.listPinnedObjects()
-    expect(held.find((o) => o.id === id)?.metadata).toBe(
-      '{"t":"pin.snapshot.v1"}',
-    )
-    expect(DECODER.decode(await alice.downloadObjectByID(id))).toBe(
-      'snapshot bytes',
-    )
-  })
-
-  // The tag the fake plants has to be the one production writes, or every test below
-  // it passes against a shape nothing real produces. pin-derive pins the writer's half
-  // of this string; what is checked here is that the reader crossing the seam accepts
-  // what the fake hands it.
-  it('plants a tag the production reader accepts', () => {
-    expect(snapshotTag('bafyfingerprint')).toBe(
-      '{"t":"pin.snapshot.v1","fp":"bafyfingerprint"}',
-    )
-    expect(is_snapshot_tag(snapshotTag('x'))).toBe(true)
-    expect(is_snapshot_tag('')).toBe(false)
-  })
-
-  it('stamps a planted object with the time it was given', async () => {
-    const { world, alice } = twoAccounts()
-    const id = world.putTagged(
-      'alice',
-      new Uint8Array(1),
-      '{}',
-      new Date('2026-01-02T03:04:05Z'),
-    )
-
-    const held = await alice.listPinnedObjects()
-    expect(held.find((o) => o.id === id)?.createdAt).toBe(
-      '2026-01-02T03:04:05.000Z',
-    )
   })
 })
 

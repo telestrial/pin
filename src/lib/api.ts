@@ -218,6 +218,8 @@ export type Read =
   /** One channel this identity owns or reads. `fresh` when a person asked to refresh: read
    *  now rather than answered from what is held. */
   | { read: 'channel'; channelID: string; fresh?: boolean }
+  /** Where putting the doc back from its Sia snapshot stands. */
+  | { read: 'restore' }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
 export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
@@ -379,6 +381,18 @@ type ReadAnswers = {
   account: AccountSnapshot
   /** The manifest's JSON as its author wrote it, so its key order is the author's. */
   channel: string
+  restore: RestoreView
+}
+
+/** Where a restore stands. Mirrors `pin_curator::restore::Phase`. */
+export type RestorePhase = 'pending' | 'ready' | 'unknown' | 'outdated'
+
+/** What the `restore` read answers. Mirrors `pin_curator::restore::View`: core (the
+ *  snapshot's first object, which settings live in) and the index chunks after it. */
+export type RestoreView = {
+  core: RestorePhase
+  index: Exclude<RestorePhase, 'outdated'>
+  lastError?: string
 }
 
 /** One thing this identity keeps, as the `pins` read answers it: the pin record, with the

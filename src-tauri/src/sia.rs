@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-use pin_sia::{AccountSnapshot, PinnedObjectInfo, Session, Uploaded};
+use pin_sia::{PinnedObjectInfo, Session, Uploaded};
 
 /// Split a framed raw payload — [u32 count][u32 len][bytes]... little-endian — back
 /// into the individual buffers.
@@ -177,20 +177,6 @@ pub async fn sia_download_item(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// The same, for an object in this identity's own scope rather than one a pointer
-/// names. Errors when it cannot be fetched — a caller must never read a failure here as
-/// the object being gone.
-#[tauri::command]
-pub async fn sia_download_object_by_id(
-    state: tauri::State<'_, SiaState>,
-    id: String,
-) -> Result<tauri::ipc::Response, String> {
-    let bytes = state
-        .run(move |s| async move { s.download_object_by_id(&id).await })
-        .await?;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
 #[tauri::command]
 pub async fn sia_resolve_object_id(
     state: tauri::State<'_, SiaState>,
@@ -215,15 +201,6 @@ pub async fn sia_delete_object(
 pub async fn sia_prune_slabs(state: tauri::State<'_, SiaState>) -> Result<(), String> {
     state
         .run(move |s| async move { s.prune_slabs().await })
-        .await
-}
-
-#[tauri::command]
-pub async fn sia_account_snapshot(
-    state: tauri::State<'_, SiaState>,
-) -> Result<AccountSnapshot, String> {
-    state
-        .run(move |s| async move { s.account_snapshot().await })
         .await
 }
 

@@ -59,13 +59,10 @@ export type CuratorReport = {
   rpcSelftest: string | null
   // Inbound `hey` knocks parked in the inbox awaiting reconcile.
   heyQueued: number
-  // The doc's durable copy on Sia — the encrypted snapshot in lib/docsMirror.ts,
-  // plus the pkarr locator that makes it recoverable from the recovery phrase
-  // alone. Reported from the TS layer on BOTH platforms, because that's where the
-  // snapshot runs: it reads the doc through the same `docs.ts` seam that routes to
-  // the native replica on desktop, so there's one mirror, not one per platform.
-  // (The Curator's own repo-CAR mirror was retired at the iroh-docs cutover; this
-  // snapshot took over the job and added the locator it never had.)
+  // The doc's durable copy on Sia — the Curator's encrypted snapshot
+  // (`pin_curator::snapshot`), plus the pkarr locator that makes it recoverable from
+  // the recovery phrase alone. Projected out of its publish state by
+  // `useSnapshotPointer`, the same on both platforms.
   mirrorState: string
   mirrorUrl: string | null
   mirrorError: string | null

@@ -24,6 +24,7 @@ type SyncHarness = {
   startInstance: (hex: string) => Promise<string>
   instancePasses: () => string[]
   startIdentity: (hex: string) => Promise<string>
+  settleRestore: (hex: string) => Promise<void>
   identityPasses: () => string[]
   startChannelDocs: (hex: string) => Promise<string>
   channelDocPasses: () => string[]
@@ -124,6 +125,8 @@ test('the identity loop runs a pass in the browser and reports it', async ({
     .join('')
 
   await harness(page)
+  // No Sia account here, so no snapshot to restore; the loop waits on the restore.
+  await page.evaluate((hex) => window.__pinSync!.settleRestore(hex), appKeyHex)
   await page.evaluate((hex) => window.__pinSync!.startIdentity(hex), appKeyHex)
 
   await expect
@@ -205,6 +208,8 @@ test('the engagement loop runs a pass in the browser and reports it', async ({
     .join('')
 
   await harness(page)
+  // No Sia account here, so no snapshot to restore; the loop waits on the restore.
+  await page.evaluate((hex) => window.__pinSync!.settleRestore(hex), appKeyHex)
   await page.evaluate(
     (hex) => window.__pinSync!.startEngagement(hex),
     appKeyHex,

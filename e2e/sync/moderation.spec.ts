@@ -26,6 +26,7 @@ type SyncHarness = {
   ) => Promise<boolean>
   apiCall: (commandJson: string) => Promise<string>
   startPending: (hex: string) => Promise<void>
+  settleRestore: (hex: string) => Promise<void>
 }
 declare global {
   interface Window {
@@ -73,6 +74,8 @@ test('a block and two mutes are written, read back, and lifted', async ({
     mutedChannels: [],
   })
   expect((await command({ verb: 'mark-restored' })).error).toBeUndefined()
+  // No Sia account here, so no snapshot to restore; the pending loop waits on the restore.
+  await page.evaluate((h) => window.__pinSync!.settleRestore(h), hex)
   await page.evaluate((h) => window.__pinSync!.startPending(h), hex)
 
   expect((await command({ verb: 'block', did: alice })).error).toBeUndefined()

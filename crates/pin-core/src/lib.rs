@@ -80,6 +80,8 @@ struct Engine {
     repack_running: Cell<bool>,
     /// Same, for the pending-command loop.
     pending_running: Cell<bool>,
+    /// Same, for the restore from the snapshot.
+    restore_running: Cell<bool>,
     /// Same, for the instance-registration loop.
     instance_running: Cell<bool>,
     /// Same, for the identity-publishing loop.
@@ -257,6 +259,7 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         keep_alive_running: Cell::new(false),
         repack_running: Cell::new(false),
         pending_running: Cell::new(false),
+        restore_running: Cell::new(false),
         instance_running: Cell::new(false),
         identity_running: Cell::new(false),
         channel_doc_running: Cell::new(false),
@@ -287,6 +290,11 @@ pub async fn open(app_key_hex: String) -> Result<String, JsValue> {
         author_id,
         pin_curator::withdrawn::Withdrawn::open(staging().await, &author_id).await,
     );
+    // A new doc, so a new restore: whatever an earlier engine put back is not in this one.
+    pin_curator::restore::begin(author_id);
+    // Where the snapshot was last seen, so the next session reads it without the DHT.
+    #[cfg(target_arch = "wasm32")]
+    pin_curator::restore::install_pointer_cache(author_id, staging().await);
     ENGINE.with(|e| *e.borrow_mut() = Some(eng));
     Ok(namespace_id)
 }
@@ -1000,7 +1008,10 @@ pub async fn start_snapshot_loop(
         sia: sia(),
         app_key,
     };
+    let restored = pin_curator::restore::status(&eng.author_id);
     wasm_bindgen_futures::spawn_local(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.all_back().await;
         pin_curator::run_snapshot_loop(
             ctx,
             std::time::Duration::from_secs(cadence_secs as u64),
@@ -1131,7 +1142,10 @@ pub async fn start_pending_loop(app_key_hex: String) -> Result<(), JsValue> {
         staging: None,
         progress: PROGRESS.with(Arc::clone),
     };
+    let restored = pin_curator::restore::status(&eng.author_id);
     wasm_bindgen_futures::spawn_local(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_pending_loop(
             ctx,
             || (js_sys::Date::now() / 1000.0) as i64,
@@ -1144,6 +1158,50 @@ pub async fn start_pending_loop(app_key_hex: String) -> Result<(), JsValue> {
         )
         .await
     });
+    Ok(())
+}
+
+/// Put this tab's doc back from its Sia snapshot (`pin_curator::restore`): the loops that
+/// publish current state wait for it. Retries until the snapshot reads, and reports where
+/// it stands through the `restore` read.
+#[wasm_bindgen]
+pub async fn start_restore_loop(app_key_hex: String) -> Result<(), JsValue> {
+    let eng = engine()?;
+    if eng.restore_running.replace(true) {
+        return Ok(());
+    }
+    let app_key = decode_app_key(&app_key_hex)
+        .ok_or_else(|| JsValue::from_str("app key hex must be 32 bytes (64 hex chars)"))?;
+    let ctx = pin_curator::restore::RestoreContext {
+        doc: eng.doc.clone(),
+        blobs: (*eng.blobs).clone(),
+        author_id: eng.author_id,
+        app_key,
+        durable: pin_curator::restore::LiveDurable {
+            sia: sia(),
+            app_key,
+        },
+        // A tab's doc is in memory: a restored mark synced in from another instance says
+        // nothing about what this one holds.
+        persistent: false,
+    };
+    let status = pin_curator::restore::status(&eng.author_id);
+    wasm_bindgen_futures::spawn_local(async move {
+        pin_curator::restore::run_restore(ctx, status, || {
+            js_sys::Date::new_0().to_iso_string().into()
+        })
+        .await
+    });
+    Ok(())
+}
+
+/// Settle this doc's restore as an identity with no snapshot, without reading one
+/// (`pin_curator::restore::settle_with_nothing_to_restore`). For the sync harness, which has
+/// no Sia account to read a snapshot from; nothing in the app calls it.
+#[wasm_bindgen]
+pub fn restore_settle_with_nothing_to_restore() -> Result<(), JsValue> {
+    let eng = engine()?;
+    pin_curator::restore::settle_with_nothing_to_restore(&eng.author_id);
     Ok(())
 }
 
@@ -1303,7 +1361,10 @@ pub async fn start_engagement_loop(
         floor_lock: Default::default(),
         asks: eng.asks.clone(),
     };
+    let restored = pin_curator::restore::status(&eng.author_id);
     wasm_bindgen_futures::spawn_local(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_engagement_loop(
             ctx,
             own_did,
@@ -1626,7 +1687,10 @@ pub async fn start_identity_loop(
         namespace_id,
         asks: eng.asks.clone(),
     };
+    let restored = pin_curator::restore::status(&eng.author_id);
     wasm_bindgen_futures::spawn_local(async move {
+        // Publishes current state, so not before the doc is put back (`pin_curator::restore`).
+        restored.core_back().await;
         pin_curator::run_identity_loop(
             ctx,
             std::time::Duration::from_secs(cadence_secs as u64),
@@ -2612,12 +2676,6 @@ pub fn decrypt_for_channel(key: &[u8], blob_b64: &str) -> Result<String, JsValue
     String::from_utf8(bytes).map_err(|_| JsValue::from_str("decrypted blob is not valid UTF-8"))
 }
 
-/// Sia whole-doc snapshot encryption key.
-#[wasm_bindgen]
-pub fn derive_snapshot_key(app_key: &[u8]) -> Vec<u8> {
-    pin_derive::snapshot_key(app_key).to_vec()
-}
-
 /// The collection holding publish state.
 #[wasm_bindgen]
 pub fn published_collection() -> String {
@@ -3384,27 +3442,6 @@ pub fn pin_record_write(app_key_hex: String, record_json: String) -> Result<Stri
     .to_string())
 }
 
-/// The TXT prefix the settings locator's pointer is chunked under. Read from here
-/// rather than spelled again in TypeScript, because the frontend publishes this record
-/// and the Curator republishes it — and a mismatch writes the pointer somewhere no
-/// reader looks, which recovery cannot tell apart from having no settings at all.
-#[wasm_bindgen]
-pub fn settings_pointer_prefix() -> String {
-    pin_derive::SETTINGS_POINTER_PREFIX.to_string()
-}
-
-/// Whether an object's Sia metadata says it is one of this identity's settings
-/// snapshots.
-///
-/// The Curator writes the tag and the frontend's restore reads it, so this is the
-/// reader itself rather than the value it matches on — a field name is as load-bearing
-/// as its value, and a second spelling in TypeScript would not error, it would simply
-/// stop finding snapshots. See `pin_derive::is_snapshot_tag`.
-#[wasm_bindgen]
-pub fn is_snapshot_tag(metadata: &str) -> bool {
-    pin_derive::is_snapshot_tag(metadata)
-}
-
 /// Publish-state encryption key.
 #[wasm_bindgen]
 pub fn derive_published_key(app_key: &[u8]) -> Vec<u8> {
@@ -3434,12 +3471,6 @@ pub fn derive_channel_doc_seed(app_key: &[u8], channel_id: &str) -> Vec<u8> {
 #[wasm_bindgen]
 pub fn derive_channel_doc_ticket_seed(content_key: &[u8]) -> Vec<u8> {
     pin_derive::channel_doc_ticket_seed(content_key).to_vec()
-}
-
-/// The pkarr seed for your settings-snapshot pointer.
-#[wasm_bindgen]
-pub fn derive_settings_locator_seed(app_key: &[u8]) -> Vec<u8> {
-    pin_derive::settings_locator_seed(app_key).to_vec()
 }
 
 /// The pkarr seed for your instance-rendezvous directory.
@@ -3679,16 +3710,6 @@ pub async fn sia_download_item(url: String) -> Result<Vec<u8>, JsValue> {
         .map_err(|e| JsValue::from_str(&e))
 }
 
-/// One object's bytes by id, for an object this identity holds — the read that needs no
-/// published pointer. Errors rather than answering when it cannot be fetched.
-#[wasm_bindgen]
-pub async fn sia_download_object_by_id(id: String) -> Result<Vec<u8>, JsValue> {
-    sia()
-        .download_object_by_id(&id)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
 // -- custody -------------------------------------------------------------------
 
 #[wasm_bindgen]
@@ -3713,15 +3734,6 @@ pub async fn sia_prune_slabs() -> Result<(), JsValue> {
 }
 
 // -- accounting ----------------------------------------------------------------
-
-#[wasm_bindgen]
-pub async fn sia_account_snapshot() -> Result<String, JsValue> {
-    let snapshot = sia()
-        .account_snapshot()
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&snapshot).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
 
 #[wasm_bindgen]
 pub async fn sia_list_pinned_objects() -> Result<String, JsValue> {
