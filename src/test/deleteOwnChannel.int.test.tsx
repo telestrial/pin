@@ -1,12 +1,10 @@
 // Deleting your own channel, as the feed sees it.
 //
 // The delete (`delete-channel`) takes the channel out of the owned set and the watches at
-// once, and the Curator then marks it deleted and reclaims its bytes. Two hooks react to the owned set and the watches moving: the
-// channel reader, which rebuilds the whole feed from `readChannels()`, and the read set,
-// which recomputes `readChannels()` itself — asynchronously. A rebuild started from the
-// read set as it stood before the recompute still names the deleted channel, reads it
-// through a locator that still points at its manifest, and writes whatever that read
-// gave back over the feed after the channel was taken out of it.
+// once, and the Curator then marks it deleted and reclaims its bytes. The read set
+// recomputes `readChannels()` from the settings asynchronously and takes the channel out
+// of the feed; a refresh already in flight from before still names it and must not write
+// what it read back over the feed after the channel was taken out of it.
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +21,9 @@ vi.mock('../lib/pkarr', async () =>
 vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { HomeFeed } from '../components/HomeFeed'
 import { channelKeyFromBase64 } from '../core/crypto'
@@ -32,6 +33,7 @@ import { makeLocatorReader } from '../lib/channelLocator'
 import { useChannelReader } from '../lib/hooks/useChannelReader'
 import { useReading } from '../lib/hooks/useReading'
 import { useAuthStore } from '../stores/auth'
+import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
 import { deleteChannelInWorld, fakeDocStore as docStore } from './fakeModules'
 import {
@@ -97,6 +99,8 @@ describe('deleting your own channel', () => {
         addedAt: '2026-11-03T00:00:00.000Z',
       })),
     })
+    // The feed reads through the Curator once the doc is restored.
+    useCuratorStore.setState({ docRestore: 'ready' })
     render(<Home />)
     await waitFor(() =>
       expect(screen.getByText('a post that goes')).toBeInTheDocument(),
@@ -114,17 +118,12 @@ describe('deleting your own channel', () => {
     // And what the Curator's pending loop then does.
     deleteChannelInWorld(channelKeyFromBase64(doomed.channelKey))
 
-    // Every refresh the delete started has landed: the feed is idle and has been
-    // rebuilt since, and the kept channel is back in it.
-    const before = useFeedStore.getState().lastRefreshedAt
-    await waitFor(() => {
-      const s = useFeedStore.getState()
-      expect(s.loading).toBe(false)
-      expect(s.lastRefreshedAt).not.toBe(before)
-    })
+    // Its posts leave the feed, and nothing in flight puts them back.
     await waitFor(() =>
-      expect(screen.getByText('a post that stays')).toBeInTheDocument(),
+      expect(screen.queryByText('a post that goes')).toBeNull(),
     )
+    await waitFor(() => expect(useFeedStore.getState().loading).toBe(false))
+    expect(screen.getByText('a post that stays')).toBeInTheDocument()
 
     expect(useFeedStore.getState().errors).toEqual([])
     expect(screen.queryByText(/failed to\s+load/)).toBeNull()

@@ -20,15 +20,14 @@ import {
 } from '../core/feed'
 import { CHANNEL_MANIFEST_VERSION, type ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
-import { warmChannelConversations } from './channelConversations'
+import { read } from './api'
 import {
   commitOwnManifest,
   openBlob,
   resolveLocator,
   resolveProfile,
 } from './channelLocatorNative'
-import { warmChannelTallies } from './channelTallies'
-import { getRecord, openDocs, putRecord } from './docs'
+import { getRecord, openDocs } from './docs'
 import { deriveDidDht } from './pkarr'
 
 // Collection in the shared iroh-docs doc where resolved subscribed-channel
@@ -162,24 +161,6 @@ export async function resolveChannelViaLocator(
   return resolved ? resolved.manifest : null
 }
 
-/** Cache a resolved subscribed-channel manifest into the shared iroh-docs doc, so
- *  other instances/tabs (and later reads) land higher on the resolution ladder.
- *  Best-effort — the cache is an optimization, never load-bearing; a failed write
- *  just gets re-seeded by the next resolve. `openDocs` is memoized, so calling it
- *  per cache is cheap. */
-async function cacheSubscribedManifest(
-  appKeyHex: string,
-  channelID: string,
-  ciphertext: Uint8Array,
-): Promise<void> {
-  try {
-    await openDocs(appKeyHex)
-    await putRecord(SUB_COLLECTION, channelID, ciphertext)
-  } catch {
-    // Doc unavailable / write failed — a re-resolve re-caches next time.
-  }
-}
-
 /** An owned channel's manifest as the doc has it, or null when the doc doesn't hold
  *  one (a fresh device, or a channel published before this record existed). */
 export async function readOwnManifest(
@@ -223,11 +204,10 @@ export function makeLocatorReader(): FetchChannel {
  *  decrypting the cached ciphertext with K. Null when there's no cached record
  *  (or it won't decode — fall through to a fresh resolve).
  *
- *  Exported because the feed is not the only screen that reads somebody's channel: a
- *  profile page draws a hero card per advertised channel, and the ones you subscribe to
- *  are already here. The pull loop is this record's only writer — it sweeps `sub/` down
- *  to the subscription set every pass (`drop_unsubscribed`) — so a reader outside the
- *  feed reads it and does not write back. */
+ *  For a profile page, which draws a hero card per advertised channel, and the ones you
+ *  read are already here. The pull loop is this record's only writer — it sweeps `sub/`
+ *  down to the read set every pass (`drop_unsubscribed`) — so a reader reads it and does
+ *  not write back. */
 export async function readCachedManifest(
   appKeyHex: string,
   channelID: string,
@@ -248,62 +228,31 @@ export async function readCachedManifest(
   }
 }
 
-/** The feed-path reader (resolution-ladder, all three rungs). For a SUBSCRIBED
- *  (not-owned) channel it prefers the shared-doc cache (`sub/<channelID>`) — fast,
- *  no network — falling through to a fresh locator resolve (+ cache-back) on a
- *  miss. The eager pull loop (useSubscriptionPull) keeps that cache fresh, so the
- *  cached read isn't stuck-stale; a cold-open tab whose loop hasn't run yet just
- *  takes the fresh-resolve path (today's behavior) and seeds the cache.
+/** The feed's reader: a channel this identity owns or reads, read by the Curator
+ *  (`read: 'channel'`). The Curator answers from what it holds — an owned channel's own
+ *  record, the pull loop's cache — or, on `fresh` or when nothing is held, reads the
+ *  channel now and caches it, its counts and its conversations as a pull pass would. So
+ *  this side reads, and writes nothing.
  *
- *  OWNED channels skip the cache and always resolve fresh: their freshest state is
- *  local (reflected on publish), and buildHomeFeed uses a successful read verbatim,
- *  so serving a stale cache for an own channel would clobber a just-published post.
- *
- *  `fresh` (an explicit user Refresh) also skips the cache. Without that, Refresh —
- *  the only control a reader has — could never be newer than the last background
- *  pass, which is a worse deal than the always-resolve reads the cache replaced.
- *  It still caches the result, so the fast path stays warm.
- *
- *  Falls back to a plain resolve (via `makeLocatorReader`) when there's no
- *  appKeyHex to open the doc with. */
-export function makeCachingLocatorReader(
-  appKeyHex: string,
-  ownedChannelIDs: ReadonlySet<string>,
-): FetchChannel {
-  return async (author, channelID, channelKey, fresh) => {
-    if (!fresh) {
-      // Owned channels read their own record, subscribed ones read the cache. The
-      // owned read used to be excluded from caching entirely, because a stale cache
-      // could clobber a post you'd just published — but `channel/<id>` is written as
-      // part of the commit, so it cannot lag a local publish. What it CAN carry is a
-      // rewrite from elsewhere: the Curator's repack, or another of your devices.
-      const stored = ownedChannelIDs.has(channelID)
-        ? await readOwnManifest(appKeyHex, channelID, channelKey)
-        : await readCachedManifest(appKeyHex, channelID, channelKey, author)
-      if (stored) return stored
-    }
-    const resolved = await resolveChannelBytes(channelKey, author)
-    if (!resolved) {
-      throw new Error(`Channel ${channelID} not resolvable (no locator)`)
-    }
-    // A held read is what this identity read before, not what the pointer says now, so it
-    // is not cached as though it were.
-    if (!ownedChannelIDs.has(channelID) && !resolved.held) {
-      void cacheSubscribedManifest(appKeyHex, channelID, resolved.ciphertext)
-    }
-    // Counts and conversations travel with the channel they belong to: a read that had to
-    // go to the network for the posts is exactly the read whose engagement isn't cached
-    // either. Owned channels included — the engagement loop fills their cache, and a screen
-    // open before it has run would otherwise show a post with nothing beside it.
-    void warmChannelTallies(appKeyHex, channelID, channelKey, author)
-    void warmChannelConversations(
-      appKeyHex,
+ *  The subscription's author and key are not sent: the Curator holds both for any channel
+ *  it owns or reads. A failure throws typed as the feed needs it — deleted, gone, a key
+ *  not held — from the Curator's message. */
+export function makeCuratorChannelReader(): FetchChannel {
+  return async (_author, channelID, _channelKey, fresh) => {
+    const answer = await read({
+      read: 'channel',
       channelID,
-      channelKey,
-      author,
-      resolved.manifest,
-    )
-    return resolved.manifest
+      ...(fresh ? { fresh: true } : {}),
+    })
+    if (answer.error)
+      throw await typedReadError(new Error(answer.error.message))
+    const manifest = JSON.parse(answer.ok)
+    if (manifest?.version !== CHANNEL_MANIFEST_VERSION) {
+      throw new Error(
+        `Unsupported channel manifest version (got ${manifest?.version}, expected ${CHANNEL_MANIFEST_VERSION})`,
+      )
+    }
+    return manifest as ChannelManifest
   }
 }
 

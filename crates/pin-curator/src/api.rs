@@ -380,6 +380,27 @@ pub enum Read {
     /// cap — what the storage meter shows. Read from Sia when asked, so it costs a walk of
     /// the account's object history; a client reads it again after work that moves bytes.
     Account,
+    /// One channel this identity owns or reads: its manifest's JSON as its author wrote it,
+    /// as a string, so its key order is the author's. Answered from what is held — the
+    /// owned channel's own record, the pull loop's cache — unless `fresh` (a person asked to
+    /// refresh) or nothing is held; then read now, caching its counts and conversations as
+    /// the pull loop does. `not-found` for a channel this identity neither owns nor reads;
+    /// `failed` with why otherwise, the message telling a deleted channel
+    /// (`pin_channel::read_error_kind`) and a key not held for a members-only one.
+    #[serde(rename_all = "camelCase")]
+    Channel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        #[serde(default)]
+        fresh: bool,
+    },
+}
+
+/// What a read that reaches the network reads through: the Sia session, and the endpoints
+/// people's own instances are asked from.
+pub struct ReadNetwork {
+    pub sia: std::sync::Arc<pin_sia::Session>,
+    pub readers: Option<crate::peer::ReadEndpoints>,
 }
 
 /// What kind of failure an error is, for a client to act on.
@@ -2017,7 +2038,7 @@ pub fn read_over(
                 })
                 .collect(),
         )),
-        Ok(Read::Account) => Err(no_sia()),
+        Ok(Read::Account) | Ok(Read::Channel { .. }) => Err(no_sia()),
         Ok(Read::Pins) => {
             let key = pin_derive::pinned_key(app_key);
             Ok(crate::pins::view(
@@ -2098,14 +2119,16 @@ fn pending_view(mut pending: Vec<(String, crate::pending::Pending)>) -> serde_js
 
 /// Answer a read. `{"ok"}` or `{"error"}` as JSON.
 pub async fn read(ctx: &GestureContext, request: &str) -> String {
-    read_with(ctx, None, request).await
+    read_with(ctx, None, request, "").await
 }
 
-/// `read` on a device with a Sia session, which the `account` read asks.
+/// `read` on a device that can reach the network, which the `account` and `channel` reads
+/// need. `now` is the client's clock, for judging a channel that will not read.
 pub async fn read_with(
     ctx: &GestureContext,
-    sia: Option<&pin_sia::Session>,
+    net: Option<&ReadNetwork>,
     request: &str,
+    now: &str,
 ) -> String {
     let outcome = match serde_json::from_str::<Read>(request) {
         Err(e) => Err(ApiError::new(ErrorKind::Invalid, e.to_string())),
@@ -2121,8 +2144,9 @@ pub async fn read_with(
             .await
             .map(|held| crate::pins::view(held.pins.into_iter().map(|(_, p)| p).collect()))
             .map_err(|e| ApiError::new(ErrorKind::Failed, e)),
-        Ok(Read::Account) => match sia {
-            Some(sia) => sia
+        Ok(Read::Account) => match net {
+            Some(net) => net
+                .sia
                 .account_snapshot()
                 .await
                 .map_err(|e| ApiError::new(ErrorKind::Failed, e))
@@ -2130,6 +2154,33 @@ pub async fn read_with(
                     serde_json::to_value(a)
                         .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
                 }),
+            None => Err(no_sia()),
+        },
+        Ok(Read::Channel { channel_id, fresh }) => match net {
+            Some(net) => {
+                let pull = crate::PullContext {
+                    doc: ctx.doc.clone(),
+                    blobs: ctx.blobs.clone(),
+                    author_id: ctx.author_id,
+                    sia: net.sia.clone(),
+                    app_key: ctx.app_key,
+                    asks: ctx.asks.clone(),
+                    readers: net.readers.clone(),
+                };
+                crate::read_channel(&pull, &channel_id, fresh, now)
+                    .await
+                    .map(serde_json::Value::String)
+                    .map_err(|e| match e {
+                        crate::ChannelReadError::NotLoaded => not_loaded(),
+                        crate::ChannelReadError::NotFound => ApiError::new(
+                            ErrorKind::NotFound,
+                            format!("{channel_id} is not a channel this identity owns or reads"),
+                        ),
+                        crate::ChannelReadError::Failed(why) => {
+                            ApiError::new(ErrorKind::Failed, why)
+                        }
+                    })
+            }
             None => Err(no_sia()),
         },
     };
@@ -2152,6 +2203,11 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
         Read::Account => vec![],
+        // What it answers from: an owned channel's record, and the pull loop's cache.
+        Read::Channel { .. } => vec![
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            crate::SUB_COLLECTION,
+        ],
     }
 }
 

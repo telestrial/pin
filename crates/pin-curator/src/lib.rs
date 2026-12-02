@@ -56,7 +56,9 @@
 // pointer and fetches only when something has moved (see `may_skip_pull` and
 // `ObjectMark`) — so the steady-state cost of watching a channel is two DHT resolves, three
 // when it has conversations, and a Sia read happens when there is something new to read.
-
+//
+// A screen asking for one channel (`read_channel`) runs the same step for it, so what a
+// screen's read caches is what a pass would have.
 //
 // It does NOT touch the feed. A pass announces itself by writing a record, and the
 // doc's change feed carries that to whatever is rendering; the loop has no opinion
@@ -578,6 +580,139 @@ pub(crate) async fn open_cached_manifest_json(
         .await
         .ok()?;
     Some(json)
+}
+
+/// Why a screen's read of a channel answered nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ChannelReadError {
+    /// Settings are not loaded yet, so which channels are this identity's is not known.
+    NotLoaded,
+    /// Not a channel this identity owns or reads.
+    NotFound,
+    /// Read and not answered, with why: `pin_channel::READ_DELETED`, `READ_GONE`, a key not
+    /// held for a members-only channel, nothing published, or nobody answering.
+    Failed(String),
+}
+
+/// One channel this identity owns or reads, as a screen shows it: the manifest's JSON as its
+/// author wrote it, so its key order is the author's and a screen comparing two readings by
+/// their text compares them faithfully.
+///
+/// An owned channel answers from its own record (`channel/<id>`), which every commit writes;
+/// only a device that holds none yet reads the network for it. A channel this identity reads
+/// answers from the cache the pull loop keeps (`sub/<id>`), unless `fresh` — a person asked
+/// to refresh — or nothing is cached; then it is read now, by the pull loop's own step
+/// (`pull_channel`), which caches the manifest, its counts and its conversations as a pass
+/// would. A read that fails with a copy cached answers the copy, unless the author said the
+/// channel is deleted.
+pub(crate) async fn read_channel(
+    ctx: &PullContext,
+    channel_id: &str,
+    fresh: bool,
+    now_iso: &str,
+) -> Result<String, ChannelReadError> {
+    let settings = match settings::read(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key).await {
+        Ok(Some(settings)) => SettingsView::from(&settings),
+        Ok(None) => return Err(ChannelReadError::NotLoaded),
+        Err(e) => return Err(ChannelReadError::Failed(e)),
+    };
+
+    if let Some(owned) = settings
+        .my_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+    {
+        return read_owned_channel(ctx, channel_id, &owned.channel_key).await;
+    }
+
+    let reading = reading::read_now(&ctx.doc, &ctx.blobs, ctx.author_id, &settings).await;
+    let Some(&(channel_id, channel_key_b64, author)) = wanted_channels(&settings, &reading)
+        .iter()
+        .find(|(id, _, _)| *id == channel_id)
+    else {
+        return Err(ChannelReadError::NotFound);
+    };
+    let cached = || {
+        open_cached_manifest_json(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            channel_id,
+            channel_key_b64,
+            author,
+        )
+    };
+    if !fresh {
+        if let Some(json) = cached().await {
+            return Ok(json);
+        }
+    }
+
+    let step = PullStep {
+        channel_id,
+        channel_key_b64,
+        author,
+        force: true,
+    };
+    let net = pull_network(ctx);
+    let now = iso_secs(now_iso).unwrap_or(0);
+    let pulled = pull_channel(ctx, &net, &reading, &step, now, &mut PullOutcome::default()).await;
+    match (pulled, cached().await) {
+        (Err(why), _) if why.starts_with(pin_channel::READ_DELETED) => {
+            Err(ChannelReadError::Failed(why))
+        }
+        (_, Some(json)) => Ok(json),
+        (Err(why), None) => Err(ChannelReadError::Failed(why)),
+        (Ok(()), None) => Err(ChannelReadError::Failed(format!(
+            "channel {channel_id}: read, and nothing cached"
+        ))),
+    }
+}
+
+/// An owned channel's manifest: its own record, or the network on a device that holds none.
+async fn read_owned_channel(
+    ctx: &PullContext,
+    channel_id: &str,
+    channel_key_b64: &str,
+) -> Result<String, ChannelReadError> {
+    let k = pin_crypto::channel_key_from_base64(channel_key_b64).ok_or_else(|| {
+        ChannelReadError::Failed(format!("channel {channel_id}: its key does not decode"))
+    })?;
+    let recorded = read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        own_manifest::OWN_MANIFEST_COLLECTION,
+        channel_id,
+    )
+    .await
+    .map_err(ChannelReadError::Failed)?;
+    if let Some(sealed) = recorded {
+        let blob = String::from_utf8(sealed)
+            .map_err(|e| ChannelReadError::Failed(format!("{channel_id}: {e}")))?;
+        let (json, _) =
+            pin_channel::open_as_author(&ctx.app_key, &k, &blob, pin_channel::Kind::Manifest)
+                .map_err(|e| ChannelReadError::Failed(format!("{channel_id}: {e}")))?;
+        return String::from_utf8(json)
+            .map_err(|e| ChannelReadError::Failed(format!("{channel_id}: {e}")));
+    }
+    let own = own_did(&ctx.app_key);
+    match resolve_channel(
+        &ctx.sia,
+        &pull_holdings(ctx),
+        ctx.readers.as_ref(),
+        &k,
+        &own,
+    )
+    .await
+    {
+        Ok(Some(resolved)) => Ok(resolved.manifest_json),
+        Ok(None) => Err(ChannelReadError::Failed(format!(
+            "channel {channel_id}: nothing published at its locator"
+        ))),
+        Err(e) => Err(ChannelReadError::Failed(e)),
+    }
 }
 
 /// Drop a cached conversation, for a subject nobody comments on any more.
@@ -1968,13 +2103,13 @@ pub async fn pull_once(ctx: &PullContext, now_iso: &str) -> Result<PullOutcome, 
     Ok(outcome)
 }
 
-/// One channel a pull reads.
+/// One channel a pull reads: the pull loop's, every pass, and a screen's, when it asks.
 struct PullStep<'a> {
     channel_id: &'a str,
     channel_key_b64: &'a str,
     /// The channel's author, whom everything read from it must be signed by.
     author: &'a str,
-    /// Read even a channel judged gone and not yet due.
+    /// Read even a channel judged gone and not yet due: a screen asked.
     force: bool,
 }
 

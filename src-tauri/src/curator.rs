@@ -777,8 +777,18 @@ pub async fn curator_read(
     request: String,
 ) -> Result<String, String> {
     let ctx = engine_ctx(&state)?;
-    let sia = sia.session();
-    Ok(pin_curator::api::read_with(&ctx, Some(&sia), &request).await)
+    let readers = current_readers(&state);
+    let now = now_iso();
+    // On the Sia runtime, whose drivers the SDK's own background work needs: the account and
+    // channel reads reach Sia.
+    sia.run(move |session| async move {
+        let net = pin_curator::api::ReadNetwork {
+            sia: session,
+            readers,
+        };
+        Ok(pin_curator::api::read_with(&ctx, Some(&net), &request, &now).await)
+    })
+    .await
 }
 
 /// The collections a read depends on, so the client can read again when one changes.

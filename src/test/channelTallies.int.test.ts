@@ -22,10 +22,7 @@ vi.mock('../lib/gestures', async () =>
 )
 
 import { channelKeyFromBase64 } from '../core/crypto'
-import {
-  commitChannelManifest,
-  makeCachingLocatorReader,
-} from '../lib/channelLocator'
+import { commitChannelManifest } from '../lib/channelLocator'
 import { readTally, warmChannelTallies } from '../lib/channelTallies'
 import { createChannel, newChannelKey } from './createChannel'
 import { fakeDocStore as docStore, publishFakeTallies } from './fakeModules'
@@ -149,25 +146,5 @@ describe('integration: a channel’s published counts reach a reader', () => {
         publishedAt: PUBLISHED_AT,
       }),
     ).toBeNull()
-  })
-
-  it('warms the counts when the feed resolves the channel', async () => {
-    const channel = await aChannelWithCounts('did:plc:tally4', 7)
-
-    // The fall-through is wired to the channel read rather than called separately, so a
-    // reader that had to go to the network for the posts gets the counts with them.
-    const reader = makeCachingLocatorReader(FAKE_APP_KEY_HEX, new Set())
-    await reader(channel.author.didDht, channel.channelID, channel.channelKey)
-
-    await vi.waitFor(async () =>
-      expect(
-        (
-          await readTally(FAKE_APP_KEY_HEX, {
-            channelID: channel.channelID,
-            publishedAt: PUBLISHED_AT,
-          })
-        )?.kinds.like?.count,
-      ).toBe(7),
-    )
   })
 })

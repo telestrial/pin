@@ -479,8 +479,11 @@ pub async fn curator_read(request: String) -> Result<String, JsValue> {
     let ctx = engine_ctx()?;
     #[cfg(target_arch = "wasm32")]
     {
-        let sia = sia();
-        Ok(pin_curator::api::read_with(&ctx, Some(&sia), &request).await)
+        let net = pin_curator::api::ReadNetwork {
+            sia: sia(),
+            readers: Some(engine()?.readers.clone()),
+        };
+        Ok(pin_curator::api::read_with(&ctx, Some(&net), &request, &now_iso()).await)
     }
     #[cfg(not(target_arch = "wasm32"))]
     Ok(pin_curator::api::read(&ctx, &request).await)

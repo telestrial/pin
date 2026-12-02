@@ -1239,6 +1239,10 @@ export function fakeApiModule() {
       return answer.ok
     },
     read: async (request: unknown) => {
+      if ((request as { read?: string }).read === 'channel')
+        return fakeChannelRead(
+          request as { channelID: string; fresh?: boolean },
+        )
       // The pending and pins reads are answered over their own records, which the settings
       // assembly never sees.
       const held = await heldSettings(['pending', 'pin'])
@@ -1255,6 +1259,72 @@ export function fakeApiModule() {
       await ensureWasm()
       return curator_read_collections(JSON.stringify(request))
     },
+  }
+}
+
+/** The `channel` read (`pin_curator::read_channel`) over the fake doc and world: an owned
+ *  channel from its own record, one this identity reads from `sub/` unless `fresh`, and
+ *  otherwise read now — cached unless the answer came from a held URL, which the pull
+ *  loop's step never reads — with what is cached answering a read that failed, unless the
+ *  channel was deleted. Which channels are this identity's comes from the screen's own
+ *  settings and read set, which is where this tier seeds them. Counts and conversations,
+ *  which the Curator's read caches beside the manifest, are not faked here. */
+async function fakeChannelRead({
+  channelID,
+  fresh,
+}: {
+  channelID: string
+  fresh?: boolean
+}): Promise<{ ok?: string; error?: { kind: string; message: string } }> {
+  await ensureWasm()
+  const { useAuthStore } = await import('../stores/auth')
+  const { readChannels } = await import('../stores/reading')
+  const { channelKeyFromBase64 } = await import('../core/crypto')
+  const auth = useAuthStore.getState()
+  const owned = auth.myChannels.find((c) => c.channelID === channelID)
+  const reads = readChannels().find((c) => c.channelID === channelID)
+  const found = owned
+    ? { key: owned.channelKey, author: auth.myDidDht ?? '' }
+    : reads?.didDht
+      ? { key: reads.channelKey, author: reads.didDht }
+      : null
+  if (!found)
+    return {
+      error: {
+        kind: 'not-found',
+        message: `${channelID} is not a channel this identity owns or reads`,
+      },
+    }
+  const k = channelKeyFromBase64(found.key)
+  const open = (bytes: Uint8Array) =>
+    channel_open_blob(
+      k,
+      found.author,
+      new TextDecoder().decode(bytes),
+      auth.storedKeyHex ?? undefined,
+    )
+  const recorded = fakeDocStore.get(`${owned ? 'channel' : 'sub'}/${channelID}`)
+  if (recorded && (owned || !fresh)) return { ok: await open(recorded) }
+  const [readDeleted] = channel_read_errors()
+  try {
+    const resolved = await fakeChannelLocatorNativeModule().resolveLocator(
+      k,
+      found.author,
+    )
+    if (!resolved)
+      throw new Error(`channel ${channelID}: nothing published at its locator`)
+    if (resolved.held) throw new Error('nobody answered')
+    if (!owned)
+      fakeDocStore.set(
+        `sub/${channelID}`,
+        new TextEncoder().encode(resolved.blob),
+      )
+    return { ok: resolved.manifestJson }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (recorded && !message.startsWith(readDeleted))
+      return { ok: await open(recorded) }
+    return { error: { kind: 'failed', message } }
   }
 }
 

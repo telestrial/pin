@@ -215,6 +215,9 @@ export type Read =
   | { read: 'pending' }
   | { read: 'pins' }
   | { read: 'account' }
+  /** One channel this identity owns or reads. `fresh` when a person asked to refresh: read
+   *  now rather than answered from what is held. */
+  | { read: 'channel'; channelID: string; fresh?: boolean }
 
 /** Mirrors `pin_curator::api::ErrorKind`. */
 export type ErrorKind = 'invalid' | 'not-loaded' | 'not-found' | 'failed'
@@ -374,6 +377,8 @@ type ReadAnswers = {
   pending: PendingCommand[]
   pins: HeldPin[]
   account: AccountSnapshot
+  /** The manifest's JSON as its author wrote it, so its key order is the author's. */
+  channel: string
 }
 
 /** One thing this identity keeps, as the `pins` read answers it: the pin record, with the

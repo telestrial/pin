@@ -1,9 +1,7 @@
-// Resolution-ladder step 1: the feed reader (makeCachingLocatorReader) resolves a
-// subscribed channel via its locator AND caches the EXACT ciphertext into the
-// shared iroh-docs doc at sub/<channelID>, as a fire-and-forget side effect. Read
-// behavior is unchanged (still resolves, still fresh); this locks that the cache
-// gets seeded and that the cached blob decodes back to the same manifest — the
-// property step 3 (read-doc-first) will rely on.
+// What lands in the doc for a channel, and how the feed takes in a manifest that arrives
+// without a read. The feed's own reads are the Curator's (`read: 'channel'`, tested in
+// Rust and in channelRead.int.test.ts); this file covers the commit's record of an owned
+// manifest and the out-of-band path the pull loop's cache reaches the feed by.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,11 +23,7 @@ vi.mock('../lib/gestures', async () =>
 
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
-import {
-  commitChannelManifest,
-  decodeChannelManifest,
-  makeCachingLocatorReader,
-} from '../lib/channelLocator'
+import { commitChannelManifest } from '../lib/channelLocator'
 import { resolveLocator } from '../lib/channelLocatorNative'
 import {
   applyCachedChannel,
@@ -41,7 +35,7 @@ import { createChannel, newChannelKey } from './createChannel'
 import { fakeDocStore as docStore, sealAsAuthor } from './fakeModules'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
 
-describe('integration: caching locator reader seeds sub/<id>', () => {
+describe('integration: an owned manifest in the doc', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
@@ -72,205 +66,6 @@ describe('integration: caching locator reader seeds sub/<id>', () => {
     const recorded = docStore.get(`channel/${created.channelID}`)
     expect(onSia).not.toBeNull()
     expect(new TextDecoder().decode(recorded)).toBe(onSia?.blob)
-  })
-
-  it('returns the manifest AND caches the exact ciphertext under sub/<channelID>', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice',
-      handle: 'alice.test',
-    })
-    const client = alice.client
-
-    const created = await createChannel(client, {
-      channelKey: await newChannelKey(),
-      name: "Alice's voice",
-      description: '',
-    })
-    // Publish the locator so it resolves (createChannel builds the manifest;
-    // commit is what puts the pointer + Sia object in place).
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-
-    const reader = makeCachingLocatorReader('deadbeef', new Set())
-    const manifest = await reader(
-      alice.didDht,
-      created.channelID,
-      created.channelKey,
-    )
-    expect(manifest.name).toBe("Alice's voice")
-
-    // The cache-back is fire-and-forget; wait for it to land.
-    await vi.waitFor(() =>
-      expect(docStore.has(`sub/${created.channelID}`)).toBe(true),
-    )
-
-    // The cached blob is the EXACT ciphertext — decoding it with K yields the same
-    // manifest the reader returned (the byte-identical decode step 3 needs).
-    const cached = docStore.get(`sub/${created.channelID}`)!
-    const kBytes = channelKeyFromBase64(created.channelKey)
-    expect(await decodeChannelManifest(kBytes, alice.didDht, cached)).toEqual(
-      manifest,
-    )
-  })
-
-  it('does not throw the read even when the doc write fails', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice2',
-      handle: 'alice2.test',
-    })
-    const client = alice.client
-    const created = await createChannel(client, {
-      channelKey: await newChannelKey(),
-      name: 'Resilient',
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-
-    // A doc write that throws must not break the read (cache is best-effort).
-    const reader = makeCachingLocatorReader('', new Set())
-    const manifest = await reader(
-      alice.didDht,
-      created.channelID,
-      created.channelKey,
-    )
-    expect(manifest.name).toBe('Resilient')
-  })
-
-  // Step 3: the reader prefers the shared-doc cache for a SUBSCRIBED channel, and
-  // resolves fresh (ignoring the cache) for an OWNED one.
-  it('reads a subscribed channel from the shared-doc cache without resolving', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice5',
-      handle: 'alice5.test',
-    })
-    const client = alice.client
-    const created = await createChannel(client, {
-      channelKey: await newChannelKey(),
-      name: 'Fresh',
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-    // Seed the cache with a DIFFERENT manifest so we can tell cache-read from
-    // fresh-resolve.
-    const kBytes = channelKeyFromBase64(created.channelKey)
-    const cachedCiphertext = sealAsAuthor(
-      alice.appKeyHex,
-      kBytes,
-      JSON.stringify({ ...created.manifest, name: 'Cached' }),
-    )
-    docStore.set(
-      `sub/${created.channelID}`,
-      new TextEncoder().encode(cachedCiphertext),
-    )
-
-    // Not owned → serves the cached manifest.
-    const reader = makeCachingLocatorReader('deadbeef', new Set())
-    const m = await reader(alice.didDht, created.channelID, created.channelKey)
-    expect(m.name).toBe('Cached')
-  })
-
-  // An explicit user Refresh must beat the cache, or it's the one control a reader
-  // has and it can never show anything the background pass hasn't already cached.
-  it('bypasses the cache for a subscribed channel when asked for a fresh read', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice8',
-      handle: 'alice8.test',
-    })
-    const client = alice.client
-    const created = await createChannel(client, {
-      channelKey: await newChannelKey(),
-      name: 'Current',
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-    // A stale cache entry that a normal read would happily serve.
-    const kBytes = channelKeyFromBase64(created.channelKey)
-    docStore.set(
-      `sub/${created.channelID}`,
-      new TextEncoder().encode(
-        sealAsAuthor(
-          alice.appKeyHex,
-          kBytes,
-          JSON.stringify({ ...created.manifest, name: 'Stale' }),
-        ),
-      ),
-    )
-
-    const reader = makeCachingLocatorReader('deadbeef', new Set())
-    // Normal read: cache wins (fast path).
-    expect(
-      (await reader(alice.didDht, created.channelID, created.channelKey)).name,
-    ).toBe('Stale')
-    // Fresh read: goes to the network instead.
-    expect(
-      (await reader(alice.didDht, created.channelID, created.channelKey, true))
-        .name,
-    ).toBe('Current')
-
-    // ...and the fresh read re-seeds the cache, so the fast path is correct after.
-    await vi.waitFor(async () => {
-      const cached = docStore.get(`sub/${created.channelID}`)!
-      expect(
-        (await decodeChannelManifest(kBytes, alice.didDht, cached)).name,
-      ).toBe('Current')
-    })
-  })
-
-  it('resolves an OWNED channel fresh, ignoring the shared-doc cache', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice6',
-      handle: 'alice6.test',
-    })
-    const client = alice.client
-    const created = await createChannel(client, {
-      channelKey: await newChannelKey(),
-      name: 'Fresh',
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-    const kBytes = channelKeyFromBase64(created.channelKey)
-    docStore.set(
-      `sub/${created.channelID}`,
-      new TextEncoder().encode(
-        sealAsAuthor(
-          alice.appKeyHex,
-          kBytes,
-          JSON.stringify({ ...created.manifest, name: 'Cached' }),
-        ),
-      ),
-    )
-
-    // Owned → ignores the cache, resolves the fresh locator manifest.
-    const reader = makeCachingLocatorReader(
-      'deadbeef',
-      new Set([created.channelID]),
-    )
-    const m = await reader(alice.didDht, created.channelID, created.channelKey)
-    expect(m.name).toBe('Fresh')
   })
 })
 
@@ -532,58 +327,5 @@ describe('integration: revalidate fills the feed in out of band', () => {
     // an error — the reader falls through to a fresh resolve in that case.
     const sub = subFor('nevercached', 'AAAA')
     expect(await applyCachedChannel(sub)).toBe(false)
-  })
-
-  it('serves an owned channel from the doc, so a rewrite elsewhere reaches it', async () => {
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice',
-      handle: 'alice.test',
-    })
-    const created = await createChannel(alice.client, {
-      channelKey: await newChannelKey(),
-      name: 'Mine',
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-
-    // Stand in for the Curator's repack, or another of your devices: the record moves
-    // without this tab doing anything. Reading fresh from the locator would miss it,
-    // which is the whole reason owned channels stopped being excluded from the doc.
-    const rewritten = { ...created.manifest, name: 'Repacked' }
-    docStore.set(
-      `channel/${created.channelID}`,
-      new TextEncoder().encode(
-        sealAsAuthor(
-          alice.appKeyHex,
-          channelKeyFromBase64(created.channelKey),
-          JSON.stringify(rewritten),
-        ),
-      ),
-    )
-
-    const reader = makeCachingLocatorReader(
-      alice.appKeyHex,
-      new Set([created.channelID]),
-    )
-    const seen = await reader(
-      alice.didDht,
-      created.channelID,
-      created.channelKey,
-    )
-    expect(seen.name).toBe('Repacked')
-
-    // And an explicit Refresh still bypasses it for the network's answer.
-    const forced = await reader(
-      alice.didDht,
-      created.channelID,
-      created.channelKey,
-      true,
-    )
-    expect(forced.name).toBe('Mine')
   })
 })

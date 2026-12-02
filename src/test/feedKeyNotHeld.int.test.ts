@@ -18,10 +18,13 @@ vi.mock('../lib/pkarr', async () =>
 vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { SubscriptionRef } from '../core/types'
-import { makeCachingLocatorReader } from '../lib/channelLocator'
+import { makeCuratorChannelReader } from '../lib/channelLocator'
 import { useFeedStore } from '../stores/feed'
 import {
   didOfSync,
@@ -51,7 +54,6 @@ describe('integration: a members-only channel whose key is not held yet', () => 
       did: 'did:plc:me',
       handle: 'me.test',
     })
-    mountAs(me)
     publishInWorld(
       THEIR_APP_KEY,
       channelKeyFromBase64(KEY),
@@ -73,8 +75,9 @@ describe('integration: a members-only channel whose key is not held yet', () => 
       channelKey: KEY,
       addedAt: '2026-09-01T00:00:00.000Z',
     }
+    mountAs(me, { subscriptions: [sub] })
     const feed = useFeedStore.getState()
-    feed.setChannelReader(makeCachingLocatorReader(me.appKeyHex, new Set()))
+    feed.setChannelReader(makeCuratorChannelReader())
     await feed.refresh([sub])
     expect(useFeedStore.getState().errors).toEqual([])
   })

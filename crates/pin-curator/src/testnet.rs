@@ -6632,3 +6632,202 @@ mod content_keys {
         );
     }
 }
+
+/// A screen's read of one channel (`crate::read_channel`), on the branches that answer from
+/// what is held. The network branch reads through the pull loop's own step, which needs a
+/// connected Sia session, and is reached by no Rust test.
+#[cfg(test)]
+mod channel_reads {
+    use super::*;
+
+    const NOW: &str = "2026-12-01T00:00:00.000Z";
+
+    fn pull_ctx(me: &Identity) -> crate::PullContext {
+        crate::PullContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            sia: std::sync::Arc::new(pin_sia::Session::new()),
+            app_key: me.app_key,
+            asks: Default::default(),
+            readers: None,
+        }
+    }
+
+    /// The manifest JSON a channel's author wrote, with its fields deliberately out of the
+    /// order a serializer would put them in.
+    const AUTHORED: &str = r#"{"version":1,"publishedAt":"2026-11-30T00:00:00.000Z","name":"Theirs","items":[],"description":"z first, a after"}"#;
+
+    /// A CHANNEL THIS IDENTITY READS ANSWERS FROM THE PULL LOOP'S CACHE, as its author wrote
+    /// it, without reading the network.
+    #[tokio::test]
+    async fn a_read_channel_answers_from_the_cache_as_its_author_wrote_it() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let theirs = [5u8; 32];
+        let their_app_key = [9u8; 32];
+        let channel_id = pin_crypto::channel_id(&theirs);
+        me.set_settings(serde_json::json!({
+            "subscriptions": [{
+                "channelID": channel_id,
+                "channelKey": pin_crypto::channel_key_to_base64(&theirs),
+                "didDht": crate::own_did(&their_app_key),
+            }],
+        }))
+        .await;
+        let blob = pin_channel::seal(
+            &pin_channel::author_sealing(&their_app_key, &theirs),
+            pin_channel::Kind::Manifest,
+            AUTHORED.as_bytes(),
+        )
+        .expect("seal");
+        crate::write_record(
+            &me.doc,
+            me.author_id,
+            crate::SUB_COLLECTION,
+            &channel_id,
+            blob.into_bytes(),
+        )
+        .await
+        .expect("cache");
+
+        assert_eq!(
+            crate::read_channel(&pull_ctx(&me), &channel_id, false, NOW).await,
+            Ok(AUTHORED.to_string())
+        );
+        // Answered without reading: a read leaves the pull loop's mark behind, whatever it
+        // finds, and a read that failed would answer this same copy.
+        assert_eq!(
+            crate::read_record(
+                &me.doc,
+                &me.blobs,
+                me.author_id,
+                pin_derive::PULL_COLLECTION,
+                &channel_id,
+            )
+            .await
+            .expect("read"),
+            None
+        );
+    }
+
+    /// AN OWNED CHANNEL ANSWERS FROM ITS OWN RECORD, which every commit writes.
+    #[tokio::test]
+    async fn an_owned_channel_answers_from_its_own_record() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let k = me.channel_key();
+        let channel_id = pin_crypto::channel_id(&k);
+        me.set_settings(serde_json::json!({
+            "myChannels": [{
+                "channelID": channel_id,
+                "channelKey": pin_crypto::channel_key_to_base64(&k),
+                "name": "Mine",
+                "visibility": "public",
+            }],
+        }))
+        .await;
+        let blob = pin_channel::seal(
+            &pin_channel::author_sealing(&me.app_key, &k),
+            pin_channel::Kind::Manifest,
+            AUTHORED.as_bytes(),
+        )
+        .expect("seal");
+        crate::write_record(
+            &me.doc,
+            me.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &channel_id,
+            blob.into_bytes(),
+        )
+        .await
+        .expect("record");
+
+        // Fresh as well: an owned channel's record is never behind its own publish.
+        for fresh in [false, true] {
+            assert_eq!(
+                crate::read_channel(&pull_ctx(&me), &channel_id, fresh, NOW).await,
+                Ok(AUTHORED.to_string())
+            );
+        }
+    }
+
+    /// A CHANNEL THIS IDENTITY NEITHER OWNS NOR READS IS NOT FOUND, and before the doc is
+    /// restored nothing is known about which channels are its own.
+    #[tokio::test]
+    async fn a_channel_not_owned_or_read_is_not_found_and_unrestored_is_not_loaded() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        assert_eq!(
+            crate::read_channel(&pull_ctx(&me), "abc", false, NOW).await,
+            Err(crate::ChannelReadError::NotLoaded)
+        );
+        me.set_settings(serde_json::json!({})).await;
+        assert_eq!(
+            crate::read_channel(&pull_ctx(&me), "abc", false, NOW).await,
+            Err(crate::ChannelReadError::NotFound)
+        );
+    }
+
+    /// THE API ANSWERS THE MANIFEST AS A STRING, and names the channel by `channelID`.
+    #[tokio::test]
+    async fn the_channel_read_answers_the_manifest_as_a_string() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let k = me.channel_key();
+        let channel_id = pin_crypto::channel_id(&k);
+        me.set_settings(serde_json::json!({
+            "myChannels": [{
+                "channelID": channel_id,
+                "channelKey": pin_crypto::channel_key_to_base64(&k),
+                "name": "Mine",
+                "visibility": "public",
+            }],
+        }))
+        .await;
+        let blob = pin_channel::seal(
+            &pin_channel::author_sealing(&me.app_key, &k),
+            pin_channel::Kind::Manifest,
+            AUTHORED.as_bytes(),
+        )
+        .expect("seal");
+        crate::write_record(
+            &me.doc,
+            me.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &channel_id,
+            blob.into_bytes(),
+        )
+        .await
+        .expect("record");
+        let gestures = crate::GestureContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            app_key: me.app_key,
+            asks: Default::default(),
+        };
+        let net = crate::api::ReadNetwork {
+            sia: std::sync::Arc::new(pin_sia::Session::new()),
+            readers: None,
+        };
+        let request = serde_json::json!({ "read": "channel", "channelID": channel_id });
+        let answer: serde_json::Value = serde_json::from_str(
+            &crate::api::read_with(&gestures, Some(&net), &request.to_string(), NOW).await,
+        )
+        .unwrap();
+        assert_eq!(answer, serde_json::json!({ "ok": AUTHORED }));
+
+        let elsewhere: serde_json::Value = serde_json::from_str(
+            &crate::api::read_with(
+                &gestures,
+                Some(&net),
+                r#"{"read":"channel","channelID":"abc","fresh":true}"#,
+                NOW,
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(elsewhere["error"]["kind"], "not-found");
+    }
+}
