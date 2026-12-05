@@ -1489,7 +1489,7 @@ async fn free<P: Publisher>(
 
 /// The object id a Sia share URL names: its path segment after `objects/`. `None` for a URL
 /// not of that shape, which names nothing this can delete.
-fn share_url_object_id(url: &str) -> Option<String> {
+pub(crate) fn share_url_object_id(url: &str) -> Option<String> {
     let id = url.split("/objects/").nth(1)?.split('/').next()?;
     (!id.is_empty()).then(|| id.to_string())
 }

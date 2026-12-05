@@ -1,10 +1,8 @@
 import { RotateCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { resolveChannelImageIDs } from '../core/channelImages'
-import type { SiaClient } from '../core/siaClient'
+import { read } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import { useAuthStore } from '../stores/auth'
-import { useFeedStore } from '../stores/feed'
 import { usePinStore } from '../stores/pin'
 
 // SDK default: 10 data shards × ~4 MiB each = ~40 MiB usable per slab, which `pin_sia`
@@ -37,52 +35,6 @@ function shortID(id: string): string {
   return `${id.slice(0, 6)}…${id.slice(-4)}`
 }
 
-// Build a best-effort label for an object from whatever local state knows
-// about it — own-channel items, pins, settings, channel cover/avatar. Objects
-// the local state doesn't recognize (e.g. profile-record assets, or anything
-// when the local state is empty) fall back to their metadata `kind`, then to a
-// generic marker. This is enrichment only; the authoritative object set comes
-// from the objectEvents walk below, so an unlabeled object still shows up.
-async function buildLabelMap(client: SiaClient): Promise<Map<string, string>> {
-  const labelByID = new Map<string, string>()
-  const auth = useAuthStore.getState()
-  const feed = useFeedStore.getState()
-  const pin = usePinStore.getState()
-
-  const myChannelIDSet = new Set(auth.myChannels.map((c) => c.channelID))
-  const titleOf = (item: { title?: string; summary?: string; type: string }) =>
-    item.title || (item.summary ?? '').slice(0, 40) || `(${item.type})`
-
-  for (const e of feed.entries) {
-    if (!myChannelIDSet.has(e.channel.channelID)) continue
-    labelByID.set(e.item.id, `${e.channel.name} · ${titleOf(e.item)}`)
-  }
-  for (const p of pin.pinned) {
-    if (!p.objectID) continue
-    labelByID.set(p.objectID, `${p.channel.name} · ${titleOf(p.item)}`)
-  }
-
-  try {
-    const images = await resolveChannelImageIDs(
-      client,
-      auth.myChannels,
-      feed.manifests,
-    )
-    const channelNameByID = new Map(
-      auth.myChannels.map((c) => [c.channelID, c.name]),
-    )
-    for (const img of images.resolved) {
-      labelByID.set(
-        img.objectID,
-        `${channelNameByID.get(img.channelID) ?? img.channelID} · ${img.kind}`,
-      )
-    }
-  } catch {
-    // image resolution is best-effort enrichment; ignore failures
-  }
-  return labelByID
-}
-
 export function SlabInspector() {
   const client = useAuthStore((s) => s.client)
   const account = usePinStore((s) => s.account)
@@ -100,21 +52,16 @@ export function SlabInspector() {
     setError(null)
     ;(async () => {
       try {
-        const labelByID = await buildLabelMap(client)
-
-        // Walk EVERY pinned object in scope (account-wide) via the client —
-        // the same enumeration the storage meter's rawContentBytes uses. This
-        // is what makes the inspector complete: it no longer depends on local
-        // channel/pin state, so profile assets and anything the app has
-        // forgotten still show up. (Objects the local label map doesn't know
-        // fall back to a generic marker — the client's descriptor carries no
-        // metadata to derive a `kind` from.)
-        const pinnedObjects = await client.listPinnedObjects()
+        // Every object the scope holds, from the Curator, labelled with what it knows
+        // each one is. An object it does not know still shows, unlabeled.
+        const answer = await read({ read: 'slabs' })
+        if (answer.error) throw new Error(answer.error.message)
+        const pinnedObjects = answer.ok
 
         const groups = new Map<string, SlabGroup>()
         for (const info of pinnedObjects) {
           const id: string = info.id
-          const label = labelByID.get(id) ?? '(unlabeled object)'
+          const label = info.label ?? '(unlabeled object)'
           const objSlabs = info.slabs
           for (const s of objSlabs) {
             let g = groups.get(s.encryptionKey)

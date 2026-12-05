@@ -6831,6 +6831,96 @@ mod channel_reads {
         assert_eq!(elsewhere["error"]["kind"], "not-found");
     }
 
+    /// THE SLAB INSPECTOR KNOWS AN OBJECT BY WHAT THIS IDENTITY MADE OF IT: an owned post,
+    /// its file, its channel's picture, what it pins.
+    #[tokio::test]
+    async fn the_slabs_read_labels_owned_posts_files_images_and_pins() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let k = me.channel_key();
+        let channel_id = pin_crypto::channel_id(&k);
+        me.set_settings(serde_json::json!({
+            "myChannels": [{
+                "channelID": channel_id,
+                "channelKey": pin_crypto::channel_key_to_base64(&k),
+                "name": "Mine",
+                "visibility": "public",
+            }],
+        }))
+        .await;
+        let manifest = serde_json::json!({
+            "version": 1,
+            "publishedAt": "2026-12-01T00:00:00.000Z",
+            "name": "Mine",
+            "description": "",
+            "authorPubkey": "",
+            "avatar": { "itemURL": "https://idx/objects/av1/shared", "mimeType": "image/png" },
+            "items": [
+                {
+                    "id": "post1", "itemURL": "sia://post1", "type": "text", "title": "Hello",
+                    "publishedAt": "2026-12-01T00:00:00.000Z", "mimeType": "text/markdown",
+                    "byteSize": 5,
+                    "attachments": [{
+                        "url": "sia://photo", "mimeType": "image/png", "byteSize": 64,
+                        "filename": "a.png", "objectID": "photo",
+                    }],
+                },
+                {
+                    "id": "post2", "itemURL": "sia://post2", "type": "text", "title": "",
+                    "summary": "words go here", "publishedAt": "2026-12-01T00:00:01.000Z",
+                    "mimeType": "text/markdown", "byteSize": 13,
+                },
+            ],
+        });
+        let blob = pin_channel::seal(
+            &pin_channel::author_sealing(&me.app_key, &k),
+            pin_channel::Kind::Manifest,
+            manifest.to_string().as_bytes(),
+        )
+        .expect("seal");
+        crate::write_record(
+            &me.doc,
+            me.author_id,
+            crate::own_manifest::OWN_MANIFEST_COLLECTION,
+            &channel_id,
+            blob.into_bytes(),
+        )
+        .await
+        .expect("record");
+        let pin = crate::pins::PinnedRecord {
+            item: serde_json::from_value(serde_json::json!({
+                "id": "lib1", "itemURL": "sia://lib1", "type": "file", "title": "Notes",
+                "publishedAt": "2026-12-01T00:00:00.000Z", "mimeType": "text/plain",
+                "byteSize": 3,
+            }))
+            .expect("item"),
+            channel: crate::pins::PinnedChannel {
+                author_handle: String::new(),
+                channel_id: crate::pins::LIBRARY_CHANNEL_ID.into(),
+                name: crate::pins::LIBRARY_CHANNEL_NAME.into(),
+            },
+            object_id: "lib1".into(),
+            attachment_object_ids: Vec::new(),
+            origin: None,
+            pinned_at: "2026-12-01T00:00:00.000Z".into(),
+        };
+        crate::pins::write_pin(&me.doc, me.author_id, &me.app_key, &pin)
+            .await
+            .expect("pin");
+
+        let labels = crate::slabs::labels(&me.doc, &me.blobs, me.author_id, &me.app_key)
+            .await
+            .expect("labels");
+        assert_eq!(labels["post1"], "Mine · Hello");
+        assert_eq!(labels["photo"], "Mine · Hello · a.png");
+        assert_eq!(labels["post2"], "Mine · words go here");
+        assert_eq!(labels["av1"], "Mine · avatar");
+        assert_eq!(
+            labels["lib1"],
+            format!("{} · Notes", crate::pins::LIBRARY_CHANNEL_NAME)
+        );
+    }
+
     /// A VISIT IS A READ: somebody named by their did and a channel by its key go to the
     /// visits through the same envelope as every other read.
     #[tokio::test]

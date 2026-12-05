@@ -394,6 +394,11 @@ pub enum Read {
         #[serde(default)]
         fresh: bool,
     },
+    /// Every object this identity's Sia scope holds, with its slabs and, when this identity
+    /// knows, what it is: `[{id, createdAt, metadata, slabs, label?}]`
+    /// (`crate::slabs::LabelledObject`). Read from Sia when asked, a walk of the account's
+    /// object history; what the slab inspector lays out.
+    Slabs,
     /// Somebody, read now along the ladder — their own instances first, then the DHT and
     /// Sia — and recorded in the crawl's index: `{"kind":"read","record":…,"freshness":…}`,
     /// `absent` or `unreachable` (`crate::Visit`). `view` when a page landed on them, which
@@ -2092,6 +2097,7 @@ pub fn read_over(
         )),
         Ok(Read::Account)
         | Ok(Read::Channel { .. })
+        | Ok(Read::Slabs)
         | Ok(Read::Person { .. })
         | Ok(Read::ChannelByKey { .. }) => Err(no_sia()),
         // A restore runs in a Curator, and records handed in have none.
@@ -2244,6 +2250,18 @@ pub async fn read_with(
             }
             None => Err(no_sia()),
         },
+        Ok(Read::Slabs) => match net {
+            Some(net) => {
+                crate::slabs::labelled(&ctx.doc, &ctx.blobs, ctx.author_id, &ctx.app_key, &net.sia)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+                    .and_then(|objects| {
+                        serde_json::to_value(objects)
+                            .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+                    })
+            }
+            None => Err(no_sia()),
+        },
         Ok(Read::Person { did, view }) => match net {
             Some(net) => {
                 let discover = net.discover(ctx);
@@ -2299,7 +2317,7 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         Read::Pending => vec![pin_derive::PENDING_COLLECTION],
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
-        Read::Account => vec![],
+        Read::Account | Read::Slabs => vec![],
         // Held in memory; the mark is what moves in the doc when core is back.
         Read::Restore => vec![pin_derive::RESTORED_COLLECTION],
         // What it answers from: an owned channel's record, and the pull loop's cache.

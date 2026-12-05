@@ -22,6 +22,7 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 
 import type { AccountSnapshot } from '../core/pin'
+import type { PinnedObjectInfo } from '../core/siaClient'
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinnedItemRef } from '../stores/pin'
@@ -219,6 +220,8 @@ export type Read =
   /** One channel this identity owns or reads. `fresh` when a person asked to refresh: read
    *  now rather than answered from what is held. */
   | { read: 'channel'; channelID: string; fresh?: boolean }
+  /** Every object this identity's Sia scope holds, with its slabs and what it is. */
+  | { read: 'slabs' }
   /** Somebody, read now and recorded; `view` when a page landed on them. Answers a
    *  `Visit` (`lib/visit`). */
   | { read: 'person'; did: string; view?: boolean }
@@ -393,10 +396,15 @@ type ReadAnswers = {
   account: AccountSnapshot
   /** The manifest's JSON as its author wrote it, so its key order is the author's. */
   channel: string
+  slabs: SlabObject[]
   person: Visit
   'channel-by-key': ChannelVisit
   restore: RestoreView
 }
+
+/** One object the scope holds, and what this identity knows it as. Mirrors
+ *  `pin_curator::slabs::LabelledObject`. */
+export type SlabObject = PinnedObjectInfo & { label?: string }
 
 /** Where a restore stands. Mirrors `pin_curator::restore::Phase`. */
 export type RestorePhase = 'pending' | 'ready' | 'unknown' | 'outdated'

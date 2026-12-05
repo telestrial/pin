@@ -113,6 +113,7 @@ pub mod seen;
 mod serve;
 pub mod settings;
 pub mod sightings;
+pub mod slabs;
 mod snapshot;
 pub mod staging;
 mod testnet;
