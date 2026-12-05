@@ -2,7 +2,6 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { FeedSortOrder } from '../core/feedView'
 import { PROFILE_LEXICON, type ProfileRecord } from '../core/profile'
-import type { SiaClient } from '../core/siaClient'
 import type {
   ChannelVisibility,
   FollowEdge,
@@ -29,7 +28,6 @@ export type AuthStep =
 export type { FeedSortOrder, ThemeMode }
 
 type AuthState = {
-  client: SiaClient | null
   storedKeyHex: string | null
   indexerURL: string
   // Which relays this instance reaches the network through. Device-local like the
@@ -78,9 +76,9 @@ type AuthState = {
   // instant. Runtime-only (not persisted): a real reload runs normal boot, so
   // you can never be stuck locked across a refresh.
   locked: boolean
-  // The platform-appropriate Sia client is built by connectSiaClient (web = WASM,
-  // desktop = native Tauri backend); the store just holds it and flips connected.
-  setClient: (client: SiaClient) => void
+  // This identity's Sia session is up (`lib/sia`'s `connectSia` returned): the step
+  // every connected surface and every Curator loop waits for.
+  setConnected: () => void
   setStep: (step: AuthStep) => void
   setError: (error: string | null) => void
   setStoredKeyHex: (hex: string) => void
@@ -137,7 +135,6 @@ function fromSettings(s: Settings) {
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({
-      client: null,
       storedKeyHex: null,
       indexerURL: '',
       relayPreset: 'local',
@@ -157,7 +154,7 @@ export const useAuthStore = create<AuthState>()(
       theme: 'rounded',
       settingsLoaded: false,
       locked: false,
-      setClient: (client) => set({ client, step: 'connected', error: null }),
+      setConnected: () => set({ step: 'connected', error: null }),
       setStep: (step) => set({ step, error: null }),
       setError: (error) => set({ error }),
       setStoredKeyHex: (hex) => set({ storedKeyHex: hex }),
@@ -178,7 +175,6 @@ export const useAuthStore = create<AuthState>()(
         useFeedStore.getState().reset()
         usePinStore.getState().reset()
         set({
-          client: null,
           storedKeyHex: null,
           step: 'loading',
           error: null,

@@ -7,7 +7,7 @@
 //
 // Runs in wasm on both platforms. The flow is plain HTTP to the indexer — not the
 // byte path that needed moving out of the webview — and what it yields is an AppKey
-// hex, which `connectSiaClient` then routes to whichever client the platform uses.
+// hex, which `connectSia` (lib/sia) then hands to whichever session the platform runs.
 //
 // A step out of order returns an error rather than silently doing nothing, so the
 // screens can surface it instead of appearing to hang.
@@ -62,7 +62,7 @@ export async function phraseMatchesExistingAccount(
 }
 
 /** Finish registration with the recovery phrase; returns the AppKey hex to persist
- *  and hand to `connectSiaClient`. */
+ *  and hand to `connectSia`. */
 export async function registerSiaAccount(mnemonic: string): Promise<string> {
   await ensureWasm()
   return sia_register(mnemonic)

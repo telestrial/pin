@@ -12,7 +12,7 @@ const DEFAULT_FADE_MS = 1500
 // caller can restore opacity. On unpin failure the URL is also pulled
 // out of the set, giving the user a chance to retry.
 export function useFadeCancelUnpin(opts?: { fadeMs?: number }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const addToast = useToastStore((s) => s.addToast)
 
   const fadeMs = opts?.fadeMs ?? DEFAULT_FADE_MS
@@ -30,7 +30,7 @@ export function useFadeCancelUnpin(opts?: { fadeMs?: number }) {
     })
     const id = setTimeout(async () => {
       removeTimers.current.delete(url)
-      if (!client) return
+      if (!connected) return
       try {
         const held = usePinStore
           .getState()

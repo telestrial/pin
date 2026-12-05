@@ -12,10 +12,8 @@
 // to reach into a heavier module. setupFakeApp.ts pulls in production stores
 // and is loaded lazily inside test bodies — never at mock-resolution time.
 //
-// Sia is NOT mocked here. It used to be, back when the client was a thin wrapper
-// over a JS SDK that a factory could swap out. The implementation is Rust now, so
-// there is no module to intercept — tests inject a `FakeSiaClient` at the
-// `SiaClient` seam instead, which is where the app's dependency always was.
+// `lib/sia` — the screen's own reach into Sia: connecting, and reading an item's bytes —
+// is mocked by `fakeSiaModule`, reading from the current world.
 
 import {
   api_plan_over,
@@ -101,7 +99,7 @@ function fakePublicKey(seed: Uint8Array): string {
 // ---------------------------------------------------------------------------
 
 // The channel round-trip is sequenced in Rust now (pin_channel), and BOTH of its halves
-// went with it: it uses the Rust Sia session rather than the `SiaClient` tests inject,
+// went with it: it uses the Rust Sia session rather than anything a test can inject,
 // and it reaches pkarr itself. So neither of the old interception points can see it, and
 // the fake has to stand in for the whole round-trip.
 //
@@ -514,6 +512,20 @@ function keyOf(didDht: string): string {
   return didDht.startsWith('did:dht:')
     ? didDht.slice('did:dht:'.length)
     : didDht
+}
+
+/** `lib/sia` over the current world: connecting succeeds, and an item's bytes are read
+ *  by share URL, as any account can read any share URL. */
+export function fakeSiaModule() {
+  return {
+    connectSia: async () => {},
+    downloadItem: async (url: string): Promise<Uint8Array> => {
+      const id = fakeObjectID(url)
+      const bytes = id ? getCurrentWorld().bytesOf(id) : undefined
+      if (!bytes) throw new Error(`Object not found: ${url}`)
+      return bytes
+    },
+  }
 }
 
 export function fakePkarrModule() {

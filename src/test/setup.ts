@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import 'fake-indexeddb/auto'
-import { afterEach, beforeAll } from 'vitest'
+import { afterEach, beforeAll, vi } from 'vitest'
 import { ensureWasm } from '../core/wasm'
 
 // Instantiate pin-core's wasm from disk before any test runs.
@@ -21,6 +21,12 @@ beforeAll(async () => {
     readFileSync(resolve('crates/pin-core/pkg/pin_core_bg.wasm')),
   )
 })
+
+// The screen's own reach into Sia — connecting, and reading an item's bytes — reads the
+// current fake world in every test, as the real one reads whatever Sia holds.
+vi.mock('../lib/sia', async () =>
+  (await import('./fakeModules')).fakeSiaModule(),
+)
 
 // RTL's auto-cleanup is wired to global hooks (jest/vitest globals). With
 // `globals: false` in vitest.config.ts we have to register it ourselves so

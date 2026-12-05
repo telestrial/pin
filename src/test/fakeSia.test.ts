@@ -1,12 +1,11 @@
-// The `SiaClient` contract, exercised against the fake.
+// The fake Sia's custody rules, exercised directly.
 //
 // Worth testing rather than assuming, because every integration test now depends on
 // this fake being faithful: it is what stands in for Sia across the whole tier, so a
 // wrong custody rule here would quietly validate broken behaviour everywhere else.
 //
-// The assertions are written against the SiaClient surface rather than the fake's
-// internals, so they read as the contract any implementation owes — the fake today,
-// and a real client if one is ever exercised here.
+// The assertions are written against the fake's upload, pin and delete surface rather
+// than its internals, so they read as the rules real Sia keeps.
 
 import { describe, expect, it } from 'vitest'
 import { createFakeWorld, FakeSiaClient } from './fakeSia'

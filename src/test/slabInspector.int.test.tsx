@@ -39,16 +39,12 @@ vi.mock('../lib/api', () => ({
 
 import { SlabInspector } from '../components/SlabInspector'
 import { useAuthStore } from '../stores/auth'
-import { createFakeWorld, FakeSiaClient } from './fakeSia'
 
 describe('integration: the slab inspector', () => {
   afterEach(cleanup)
 
   it('shows each object by the label the Curator gave it', async () => {
-    // The inspector only asks whether a session is connected.
-    useAuthStore.setState({
-      client: new FakeSiaClient('alice', createFakeWorld()),
-    })
+    useAuthStore.setState({ step: 'connected' })
     render(<SlabInspector />)
 
     expect(await screen.findByText('Mine · Hello')).toBeTruthy()

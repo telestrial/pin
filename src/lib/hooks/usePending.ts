@@ -59,13 +59,13 @@ export function keepPendingCurrent(appKeyHex: string): () => void {
  *  empty list that is only empty because the restore has not landed. */
 export function usePending() {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
 
   useEffect(() => {
-    if (!client || !storedKeyHex || !docRestored) return
+    if (!connected || !storedKeyHex || !docRestored) return
     return keepPendingCurrent(storedKeyHex)
-  }, [client, storedKeyHex, docRestored])
+  }, [connected, storedKeyHex, docRestored])
 }
 
 /** What each pending repost or unrepost will make true, keyed by channel and then by

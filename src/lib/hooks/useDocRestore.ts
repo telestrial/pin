@@ -21,11 +21,11 @@ import { openDocs, startRestoreLoop } from '../docs'
 const POLL_MS = 1_000
 
 export function useDocRestore() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (!client || !storedKeyHex) return
+    if (!connected || !storedKeyHex) return
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -68,5 +68,5 @@ export function useDocRestore() {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [client, storedKeyHex])
+  }, [connected, storedKeyHex])
 }

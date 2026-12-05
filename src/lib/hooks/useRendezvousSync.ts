@@ -34,11 +34,11 @@ function describe(collection: string, rkey: string, kind: string): string {
 }
 
 export function useRendezvousSync() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (!client || !appKeyHex) return
+    if (!connected || !appKeyHex) return
     let cancelled = false
 
     const sync = useSyncStore.getState()
@@ -75,7 +75,7 @@ export function useRendezvousSync() {
       unsubscribe?.()
       useSyncStore.getState().reset()
     }
-  }, [client, appKeyHex])
+  }, [connected, appKeyHex])
 }
 
 /** Map one pass's report onto the two independent things the page shows: whether this

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { downloadItemBytes } from '../../core/channels'
 import type { FeedEntry } from '../../core/feed'
 import type { ItemRef } from '../../core/types'
 import type { ThreadEntry } from '../../lib/channelConversations'
 import { formatBytes } from '../../lib/format'
+import { downloadItem } from '../../lib/sia'
 import { useAuthStore } from '../../stores/auth'
 import type { PinInput } from '../../stores/pin'
 import { CommentThread } from '../engagement/CommentThread'
@@ -36,7 +36,7 @@ export function ReadFile({
   /** Opening one comment's own page, where its replies are. */
   onOpenComment?: (comment: ThreadEntry) => void
 }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const blobURLRef = useRef<string | null>(null)
@@ -50,11 +50,11 @@ export function ReadFile({
   }, [])
 
   async function handleDownload() {
-    if (!client || downloading) return
+    if (!connected || downloading) return
     setError(null)
     setDownloading(true)
     try {
-      const bytes = await downloadItemBytes(client, item.itemURL)
+      const bytes = await downloadItem(item.itemURL)
       const blob = new Blob([bytes as BlobPart], {
         type: item.mimeType || 'application/octet-stream',
       })

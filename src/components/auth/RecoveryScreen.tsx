@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { connectSiaClient } from '../../lib/connectSiaClient'
+import { connectSia } from '../../lib/sia'
 import {
   generateRecoveryPhrase,
   phraseMatchesExistingAccount,
@@ -15,7 +15,7 @@ import { CopyButton } from '../ui/CopyButton'
 // account's makes a new, empty identity without complaint, so it is checked first and
 // only goes ahead when the person says so.
 export function RecoveryScreen() {
-  const { setClient, setStoredKeyHex, setError } = useAuthStore()
+  const { setConnected, setStoredKeyHex, setError } = useAuthStore()
   const [mode, setMode] = useState<'choose' | 'generate' | 'import'>('choose')
   const [phrase, setPhrase] = useState('')
   const [generatedPhrase, setGeneratedPhrase] = useState('')
@@ -104,11 +104,12 @@ export function RecoveryScreen() {
       const appKeyHex = await registerSiaAccount(mnemonic)
       setStoredKeyHex(appKeyHex)
       // Generate = a brand-new account (nothing to recover); import = restoring an
-      // existing one (recover settings from the DHT locator). Set BEFORE setClient
+      // existing one (recover settings from the DHT locator). Set BEFORE setConnected
       // (which transitions to connected + runs the settings load) so the load knows
       // whether to attempt recovery.
       const { indexerURL } = useAuthStore.getState()
-      setClient(await connectSiaClient(appKeyHex, indexerURL))
+      await connectSia(appKeyHex, indexerURL)
+      setConnected()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Registration failed')
     } finally {

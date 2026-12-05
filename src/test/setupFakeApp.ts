@@ -362,7 +362,6 @@ export function mountAs(
   } = {},
 ): void {
   useAuthStore.setState({
-    client: account.client,
     storedKeyHex: account.appKeyHex,
     myDidDht: account.didDht,
     indexerURL: 'https://indexer.fake',

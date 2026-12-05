@@ -56,11 +56,11 @@ export function keepSettingsCurrent(appKeyHex: string): () => void {
 /** `keepSettingsCurrent`, from the moment the doc is restored until the session ends. */
 export function useSettings() {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const docRestored = useCuratorStore((s) => s.docRestore === 'ready')
 
   useEffect(() => {
-    if (!client || !storedKeyHex || !docRestored) return
+    if (!connected || !storedKeyHex || !docRestored) return
     return keepSettingsCurrent(storedKeyHex)
-  }, [client, storedKeyHex, docRestored])
+  }, [connected, storedKeyHex, docRestored])
 }

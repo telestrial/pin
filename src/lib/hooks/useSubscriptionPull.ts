@@ -26,11 +26,11 @@ const SUB_COLLECTION = 'sub'
 const PULL_COLLECTION = 'pull'
 
 export function useSubscriptionPull() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (!client || !appKeyHex) return
+    if (!connected || !appKeyHex) return
     const key = appKeyHex
     let cancelled = false
 
@@ -112,5 +112,5 @@ export function useSubscriptionPull() {
       cancelled = true
       unsubChanges?.()
     }
-  }, [client, appKeyHex])
+  }, [connected, appKeyHex])
 }

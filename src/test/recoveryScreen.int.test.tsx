@@ -40,10 +40,6 @@ vi.mock('../lib/siaAuth', () => ({
   validateRecoveryPhrase: async () => {},
 }))
 
-vi.mock('../lib/connectSiaClient', () => ({
-  connectSiaClient: async () => ({}),
-}))
-
 import { RecoveryScreen } from '../components/auth/RecoveryScreen'
 import { useAuthStore } from '../stores/auth'
 
@@ -61,7 +57,7 @@ describe('integration: the recovery screen with a returning Sia account', () => 
     sia.matches = true
     sia.registered = []
     sia.checked = []
-    useAuthStore.setState({ setClient: () => {} } as never)
+    useAuthStore.setState({ setConnected: () => {} })
   })
 
   afterEach(() => {

@@ -1,8 +1,7 @@
 // Integration test: author publishes a post → subscriber sees it in the feed.
 //
 // First integration test in the suite — sets the harness pattern for the rest.
-// Drives production components (HomeFeed) against a FakeSiaClient injected at the
-// SiaClient seam, which is where the app's Sia dependency actually lives.
+// Drives production components (HomeFeed) against the fake Sia world.
 //
 // Alice (author) publishes a text post through the real core/channels code path.
 // Bob (subscriber) renders HomeFeed with alice's subscription seeded into his auth

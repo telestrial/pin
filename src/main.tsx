@@ -25,7 +25,7 @@ if (import.meta.env.DEV || inTauri()) {
   const session = async () => {
     const { useAuthStore } = await import('./stores/auth')
     const s = useAuthStore.getState()
-    return { client: s.client, hex: s.storedKeyHex }
+    return { hex: s.storedKeyHex }
   }
   const g = window as unknown as {
     __pinMirrorWrite?: (text: string) => Promise<string>

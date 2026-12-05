@@ -10,13 +10,13 @@ import { inTauri } from '../openExternal'
 // (StrictMode double-mount, reconnect) returns the current status without rebinding.
 // No-op on web, where there's no native process to run.
 export function useCuratorAutostart() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (!inTauri() || !client || !storedKeyHex) return
+    if (!inTauri() || !connected || !storedKeyHex) return
     startCurator(storedKeyHex).catch((e) =>
       console.warn('Curator autostart failed:', e),
     )
-  }, [client, storedKeyHex])
+  }, [connected, storedKeyHex])
 }

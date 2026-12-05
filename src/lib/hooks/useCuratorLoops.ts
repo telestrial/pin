@@ -71,11 +71,11 @@ async function startAll(named: [string, Promise<unknown>][]): Promise<void> {
 }
 
 export function useCuratorLoops() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const appKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (!client || !appKeyHex) return
+    if (!connected || !appKeyHex) return
     let cancelled = false
 
     void (async () => {
@@ -99,5 +99,5 @@ export function useCuratorLoops() {
     return () => {
       cancelled = true
     }
-  }, [client, appKeyHex])
+  }, [connected, appKeyHex])
 }

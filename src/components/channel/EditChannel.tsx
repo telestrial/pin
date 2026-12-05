@@ -24,7 +24,7 @@ export function EditChannel({
   sidebar?: React.ReactNode
   rightSidebar?: React.ReactNode
 }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const setChannelShowOnProfile = (channelID: string, on: boolean) =>
     void command({ verb: 'set-show-on-profile', channelID, on }).catch((e) =>
       console.warn('could not change whether it shows on your profile:', e),
@@ -56,7 +56,7 @@ export function EditChannel({
 
   useEffect(() => {
     let cancelled = false
-    if (!client) {
+    if (!connected) {
       setLoadError('Not connected to Sia.')
       setLoading(false)
       return
@@ -84,7 +84,7 @@ export function EditChannel({
     return () => {
       cancelled = true
     }
-  }, [client, channelID, channelKey])
+  }, [connected, channelID, channelKey])
 
   useEffect(() => {
     if (!newAvatarFile) {

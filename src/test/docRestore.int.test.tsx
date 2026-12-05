@@ -35,7 +35,7 @@ vi.mock('../lib/api', () => ({
 import { useDocRestore } from '../lib/hooks/useDocRestore'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
-import { createFakeApp, resetAllStores } from './setupFakeApp'
+import { resetAllStores } from './setupFakeApp'
 
 const KEY = 'a1'.repeat(32)
 
@@ -65,11 +65,7 @@ describe('integration: the doc restore as the screens see it', () => {
     started.length = 0
     answers.length = 0
     reads.count = 0
-    const account = createFakeApp().createAccount({
-      did: 'did:plc:alice',
-      handle: 'alice.test',
-    })
-    useAuthStore.setState({ client: account.client, storedKeyHex: KEY })
+    useAuthStore.setState({ step: 'connected', storedKeyHex: KEY })
   })
 
   afterEach(() => {
@@ -130,7 +126,7 @@ describe('integration: the doc restore as the screens see it', () => {
   })
 
   it('waits for a Sia session before starting', async () => {
-    useAuthStore.setState({ client: null })
+    useAuthStore.setState({ step: 'loading' })
     answers.push(view('ready', 'ready'))
     renderHook(() => useDocRestore())
 

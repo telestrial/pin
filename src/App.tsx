@@ -31,7 +31,7 @@ const FADE_MS = 300
 
 export default function App() {
   const step = useAuthStore((s) => s.step)
-  const client = useAuthStore((s) => s.client)
+  const connected = step === 'connected'
   const locked = useAuthStore((s) => s.locked)
   const settingsLoaded = useAuthStore((s) => s.settingsLoaded)
   const hasUsername = useAuthStore((s) => !!s.profile?.username)
@@ -119,7 +119,7 @@ export default function App() {
   }, [armedItem])
 
   useEffect(() => {
-    if (!client) return
+    if (!connected) return
     usePinStore.getState().refreshAccount()
     // Every command the Curator finishes may move bytes — an upload, a pin, a delete — so
     // the meter is read again whenever one leaves the pending list.
@@ -128,7 +128,7 @@ export default function App() {
       if (prev.commands.some((c) => !now.has(c.id)))
         usePinStore.getState().refreshAccount()
     })
-  }, [client])
+  }, [connected])
 
   // Derive this identity's own did:dht from the AppKey once connected — the
   // self-sovereign "who am I" used for isSelf + profile navigation. Deterministic
@@ -136,7 +136,7 @@ export default function App() {
   // even if the persisted value is from an older key.
   useEffect(() => {
     const storedKeyHex = useAuthStore.getState().storedKeyHex
-    if (!client || !storedKeyHex) return
+    if (!connected || !storedKeyHex) return
     let cancelled = false
     deriveDidDht(Uint8Array.fromHex(storedKeyHex))
       .then(({ did }) => {
@@ -146,14 +146,13 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [client])
+  }, [connected])
 
   // Where in the app the user is. Here rather than inside `Home` because the navbar is a
   // sibling of it and carries the search box, and a search result has to be able to open
   // the thing it found.
   const [view, setView] = useState<View>({ kind: 'idle' })
 
-  const connected = step === 'connected'
   // Genesis naming gate: a connected identity with no chosen @name yet lands on
   // the naming beat before Home. settingsLoaded first so we don't flash it while
   // the profile is still hydrating from the Sia snapshot.

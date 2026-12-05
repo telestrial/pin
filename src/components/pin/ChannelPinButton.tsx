@@ -29,21 +29,21 @@ export function ChannelPinButton({
   channelID: string
   channelName: string
 }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   // A press waits only for the Curator to accept it, which is the moment it shows.
   const [busy, setBusy] = useState(false)
   const addToast = useToastStore((s) => s.addToast)
   const state = useChannelPinState(manifest, channelID)
   const [confirming, setConfirming] = useState(false)
 
-  if (!client || !manifest) return null
+  if (!connected || !manifest) return null
 
   const size = channelPinByteSize(manifest)
 
   // The Curator reads the channel and pins each post not already kept as it reads, so
   // pinning and catching up are one press (`pin_curator::pending`).
   async function handleClick() {
-    if (!client || !manifest || busy) return
+    if (!connected || !manifest || busy) return
     if (state === 'pinned') {
       setConfirming(true)
       return
@@ -65,7 +65,7 @@ export function ChannelPinButton({
 
   async function confirmUnpin() {
     setConfirming(false)
-    if (!client) return
+    if (!connected) return
     setBusy(true)
     try {
       await unpinChannel(channelID)

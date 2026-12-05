@@ -3,7 +3,7 @@
 //
 // There is one Curator; a desktop instance and a browser tab are co-equal
 // instances of it, not a real tier and a lesser one. So this module is a platform
-// seam in the same family as docs.ts / pkarrTransport / connectSiaClient: desktop
+// seam in the same family as docs.ts / lib/sia: desktop
 // asks the native process over Tauri IPC, web assembles the identical
 // `CuratorReport` from the in-page wasm engine plus the hooks doing the work
 // (stores/curator.ts). The Curate page then renders one interface over either.

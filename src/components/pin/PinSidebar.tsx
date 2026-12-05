@@ -285,7 +285,7 @@ export function PinSidebar({
   onItemClick?: (ref: PinnedItemRef) => void
   onStorageClick?: () => void
 }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const myChannels = useAuthStore((s) => s.myChannels)
   const account = usePinStore((s) => s.account)
   // An unpin shows at once.
@@ -652,7 +652,7 @@ export function PinSidebar({
                       <button
                         type="button"
                         onClick={(e) => handlePinIconClick(e, url)}
-                        disabled={busy || !client}
+                        disabled={busy || !connected}
                         title={removing ? 'Click to undo · Pin back' : 'Unpin'}
                         aria-label={
                           removing

@@ -11,7 +11,7 @@ import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
 
 export function PinButton({ input }: { input: PinInput }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const myChannels = useAuthStore((s) => s.myChannels)
   const addToast = useToastStore((s) => s.addToast)
   const pinState = usePinState(input)
@@ -27,7 +27,7 @@ export function PinButton({ input }: { input: PinInput }) {
 
   const handleClick = async (e: React.MouseEvent) => {
     e.stopPropagation()
-    if (!client || busy) return
+    if (!connected || busy) return
 
     if (isOwned && ownedChannel) {
       const confirmation = window.prompt(
@@ -114,7 +114,7 @@ export function PinButton({ input }: { input: PinInput }) {
     <button
       type="button"
       onClick={handleClick}
-      disabled={busy || !client}
+      disabled={busy || !connected}
       title={title}
       aria-pressed={pinState === 'pinned'}
       className={`p-1 cursor-pointer transition-all duration-300 disabled:cursor-default disabled:opacity-50 ${colorClass}`}

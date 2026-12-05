@@ -1,10 +1,5 @@
-// In-memory fake of the `SiaClient` seam, scoped per account.
-//
-// This fakes the surface the APP talks to, not the SDK underneath it. That is now
-// the only injection point that can work: the real implementation is Rust reached
-// through wasm, so there is no JS module left to intercept — but `SiaClient` was
-// always the seam the app depends on, and the store already holds one, so tests
-// inject there instead of mocking a module out from under production code.
+// In-memory Sia, scoped per account: what the fixtures upload into, and what the app's
+// byte reads (`lib/sia`, mocked by `fakeSiaModule`) read back out of.
 //
 // Shared state lives on a FakeWorld. Pass the same world to two clients to model two
 // accounts, and cross-account flows work the way real Sia does: a share URL is
@@ -13,7 +8,7 @@
 
 import { content_hash } from '../../crates/pin-core/pkg/pin_core.js'
 import type { UploadedItem } from '../core/sia'
-import type { PinnedObjectInfo, SiaClient } from '../core/siaClient'
+import type { PinnedObjectInfo } from '../core/siaClient'
 import { fakeObjectID, fakeShareURL } from './shareURL'
 
 type FakeObjectRecord = {
@@ -71,7 +66,7 @@ function objectIDFromShareURL(url: string): string {
   return id
 }
 
-export class FakeSiaClient implements SiaClient {
+export class FakeSiaClient {
   readonly accountID: string
   private readonly world: FakeWorld
 

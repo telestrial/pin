@@ -8,20 +8,20 @@ import { makeCuratorChannelReader } from '../channelLocator'
 // The feed's channel reader, injected from App rather than built by the feed store, which
 // keeps the feed store off the auth store (auth imports feed, so the reverse would be
 // circular). Every read is the Curator's (`read: 'channel'`); until it can answer — no
-// Sia client yet, the doc not restored, or signed out — reads reject as not ready.
+// Sia session yet, the doc not restored, or signed out — reads reject as not ready.
 //
 // notReady is shared with the feed store (same identity) so refresh can detect a
 // racing boot-time load and skip it rather than flash a not-initialized error.
 
 export function useChannelReader() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   // The Curator answers channel reads only once the doc is restored: before that it does
   // not know which channels are this identity's, and on desktop it may not be running yet.
   const restored = useCuratorStore((s) => s.docRestore === 'ready')
 
   useEffect(() => {
     const feed = useFeedStore.getState()
-    if (!client || !restored) {
+    if (!connected || !restored) {
       feed.setChannelReader(notReady)
       return
     }
@@ -37,5 +37,5 @@ export function useChannelReader() {
     const subs = readChannels()
     if (subs.length > 0) feed.refresh(subs)
     return () => useFeedStore.getState().setChannelReader(notReady)
-  }, [client, restored])
+  }, [connected, restored])
 }

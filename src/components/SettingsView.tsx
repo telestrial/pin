@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { readAppKeyPublicKey } from '../core/siaClient'
 import { command } from '../lib/api'
 import { confirmFullReset } from '../lib/fullReset'
 import { type ThemeMode, useAuthStore } from '../stores/auth'
@@ -7,7 +8,7 @@ import { CopyButton } from './ui/CopyButton'
 // Settings page (rendered inside a FormCard by Home). The author public key
 // and the danger-zone full reset.
 export function SettingsView() {
-  const client = useAuthStore((s) => s.client)
+  const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const theme = useAuthStore((s) => s.theme)
   const setTheme = (theme: ThemeMode) =>
     void command({ verb: 'set-theme', theme }).catch((e) =>
@@ -15,13 +16,19 @@ export function SettingsView() {
     )
   const [resetting, setResetting] = useState(false)
 
-  const publicKey = useMemo(() => {
-    try {
-      return client?.appKeyPublicKey() ?? null
-    } catch {
-      return null
+  const [publicKey, setPublicKey] = useState<string | null>(null)
+  useEffect(() => {
+    if (!storedKeyHex) return
+    let cancelled = false
+    readAppKeyPublicKey(storedKeyHex)
+      .then((key) => {
+        if (!cancelled) setPublicKey(key)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
     }
-  }, [client])
+  }, [storedKeyHex])
 
   const handleFullReset = async () => {
     setResetting(true)

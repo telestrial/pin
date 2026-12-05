@@ -36,7 +36,7 @@ function shortID(id: string): string {
 }
 
 export function SlabInspector() {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const account = usePinStore((s) => s.account)
 
   const [slabs, setSlabs] = useState<SlabGroup[] | null>(null)
@@ -46,7 +46,7 @@ export function SlabInspector() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshTick is a manual-refresh trigger — bumping it re-runs the fetch
   useEffect(() => {
-    if (!client) return
+    if (!connected) return
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -100,9 +100,9 @@ export function SlabInspector() {
     return () => {
       cancelled = true
     }
-  }, [client, refreshTick])
+  }, [connected, refreshTick])
 
-  if (!client) return null
+  if (!connected) return null
 
   const totalUsed = slabs?.reduce((acc, s) => acc + s.bytesUsed, 0) ?? 0
   const totalCapacity = slabs?.reduce((acc, s) => acc + s.capacityBytes, 0) ?? 0

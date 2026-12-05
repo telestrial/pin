@@ -10,7 +10,6 @@ import {
   deriveChannelID,
   generateChannelKey,
 } from '../core/crypto'
-import type { SiaClient } from '../core/siaClient'
 import type {
   ChannelImage,
   ChannelManifest,
@@ -30,7 +29,7 @@ export async function newChannelKey(): Promise<string> {
 }
 
 export async function createChannel(
-  client: SiaClient,
+  client: { appKeyPublicKey(): string },
   args: {
     name: string
     description: string

@@ -49,7 +49,7 @@ export function useSnapshotPointer() {
           mirrorUrl: published.url,
           mirrorError: null,
         })
-        if (useAuthStore.getState().client)
+        if (useAuthStore.getState().step === 'connected')
           usePinStore.getState().refreshAccount()
       } catch {
         // The engine may not be open yet, or the record not downloaded — the next

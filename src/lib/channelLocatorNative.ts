@@ -54,7 +54,7 @@ function transport(): Promise<ChannelLocatorTransport> {
 async function buildTransport(): Promise<ChannelLocatorTransport> {
   if (inTauri()) {
     // Dynamically imported so its `@tauri-apps/api` import never enters the web bundle
-    // (same pattern as connectSiaClient / pkarrTransport / docs).
+    // (same pattern as lib/sia / docs).
     const { makeTauriChannelLocator } = await import('./tauriChannelLocator')
     return makeTauriChannelLocator()
   }

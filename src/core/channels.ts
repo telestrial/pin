@@ -5,7 +5,6 @@ import {
   manifest_edit_item,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { channelKeyFromBase64, deriveChannelID } from './crypto'
-import type { SiaClient } from './siaClient'
 import type {
   AttachmentRef,
   ChannelManifest,
@@ -151,13 +150,6 @@ export async function appendItemToChannel(
       stamp(),
     ),
   )
-}
-
-export async function downloadItemBytes(
-  client: SiaClient,
-  itemURL: string,
-): Promise<Uint8Array> {
-  return client.downloadItem(itemURL)
 }
 
 // Phase D: the shared capability link carries the author's stable did:dht

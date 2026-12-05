@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { connectSiaClient } from '../../lib/connectSiaClient'
+import { connectSia } from '../../lib/sia'
 import { useAuthStore } from '../../stores/auth'
 import { ApproveScreen } from './ApproveScreen'
 import { AuthShell } from './AuthShell'
@@ -16,7 +16,7 @@ export function AuthFlow() {
     let cancelled = false
 
     async function init() {
-      const { storedKeyHex, indexerURL, setClient, setStep } =
+      const { storedKeyHex, indexerURL, setConnected, setStep } =
         useAuthStore.getState()
 
       // Restore from the persisted AppKey, if there is one. Anything that goes
@@ -25,9 +25,9 @@ export function AuthFlow() {
       // storedKeyHex itself to tell a returning user from a new one.
       if (storedKeyHex && indexerURL) {
         try {
-          const client = await connectSiaClient(storedKeyHex, indexerURL)
+          await connectSia(storedKeyHex, indexerURL)
           if (cancelled) return
-          setClient(client)
+          setConnected()
           return
         } catch {
           if (cancelled) return

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { downloadItemBytes } from '../../core/channels'
 import { useAuthStore } from '../../stores/auth'
 import { getCached, putCached } from '../itemCache'
+import { downloadItem } from '../sia'
 
 // Cache key for an item: prefer the plaintext content hash when present
 // (stable across repack URL swaps and across encryption regimes), fall
@@ -13,7 +13,7 @@ function cacheKey(itemURL: string, contentHash: string | undefined): string {
 const memCache = new Map<string, Uint8Array>()
 
 export function useItemBytes(itemURL: string, contentHash?: string) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const key = cacheKey(itemURL, contentHash)
   const [bytes, setBytes] = useState<Uint8Array | null>(
     () => memCache.get(key) ?? null,
@@ -21,7 +21,7 @@ export function useItemBytes(itemURL: string, contentHash?: string) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!client) return
+    if (!connected) return
 
     const mem = memCache.get(key)
     if (mem) {
@@ -46,7 +46,7 @@ export function useItemBytes(itemURL: string, contentHash?: string) {
           setBytes(arr)
           return
         }
-        const fetched = await downloadItemBytes(client, itemURL)
+        const fetched = await downloadItem(itemURL)
         if (cancelled) return
         memCache.set(key, fetched)
         setBytes(fetched)
@@ -60,7 +60,7 @@ export function useItemBytes(itemURL: string, contentHash?: string) {
     return () => {
       cancelled = true
     }
-  }, [client, key, itemURL])
+  }, [connected, key, itemURL])
 
   return { bytes, error }
 }

@@ -32,7 +32,7 @@ export function FilePinButton({
   // library pin needs it to say which post's attachment it is keeping alive.
   publishedAt: string
 }) {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const ownedChannel = useAuthStore((s) =>
     s.myChannels.find((c) => c.channelID === channelID),
   )
@@ -83,7 +83,7 @@ export function FilePinButton({
   }
 
   const toggleLibraryPin = async () => {
-    if (!client || !target) return
+    if (!connected || !target) return
     setPressing(true)
     try {
       if (isPinned) {
@@ -102,7 +102,7 @@ export function FilePinButton({
 
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation()
-    if (!client || busy) return
+    if (!connected || busy) return
     if (isOwned) {
       void retractFile()
     } else {
@@ -146,7 +146,7 @@ export function FilePinButton({
     <button
       type="button"
       onClick={handleClick}
-      disabled={busy || !client}
+      disabled={busy || !connected}
       title={title}
       aria-label={title}
       aria-pressed={!isOwned && isPinned}

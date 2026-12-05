@@ -102,7 +102,7 @@ export function identityProfile(
  *  Your own identity never resolves over the network: the profile in settings is the truth,
  *  and the published doc lags local edits and may not have propagated at all. */
 export function useIdentityProfile(didDht: string): IdentityProfile | null {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const myDidDht = useAuthStore((s) => s.myDidDht)
   const mine = useAuthStore((s) => s.profile)
@@ -112,7 +112,7 @@ export function useIdentityProfile(didDht: string): IdentityProfile | null {
   )
 
   useEffect(() => {
-    if (!didDht || !client || !storedKeyHex || isSelf) return
+    if (!didDht || !connected || !storedKeyHex || isSelf) return
     const cached = cache.get(didDht)
     if (cached !== undefined) {
       setProfile(cached)
@@ -125,7 +125,7 @@ export function useIdentityProfile(didDht: string): IdentityProfile | null {
     return () => {
       cancelled = true
     }
-  }, [didDht, client, storedKeyHex, isSelf])
+  }, [didDht, connected, storedKeyHex, isSelf])
 
   if (isSelf) {
     return {
@@ -141,7 +141,7 @@ export function useIdentityProfile(didDht: string): IdentityProfile | null {
 // short truncation of the did:dht (never a bare, unreadable key). Lazy + cached,
 // so feeds render instantly and upgrade as identity-docs resolve.
 export function useIdentityName(didDht: string): string {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   // Your own identity resolves locally: profile is the source of truth (and the
   // published doc may lag local edits / not have propagated yet on the DHT), so
@@ -154,7 +154,7 @@ export function useIdentityName(didDht: string): string {
   )
 
   useEffect(() => {
-    if (!didDht || !client || !storedKeyHex || isSelf) return
+    if (!didDht || !connected || !storedKeyHex || isSelf) return
     const cached = cache.get(didDht)
     if (cached !== undefined) {
       setUsername(cached?.username ?? null)
@@ -167,7 +167,7 @@ export function useIdentityName(didDht: string): string {
     return () => {
       cancelled = true
     }
-  }, [didDht, client, storedKeyHex, isSelf])
+  }, [didDht, connected, storedKeyHex, isSelf])
 
   // Fallback: `did:dht:iyyp…db4o` (last chars are the most distinguishing).
   const key = didDht.replace(/^did:dht:/, '')

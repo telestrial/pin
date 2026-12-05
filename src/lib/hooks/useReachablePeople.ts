@@ -15,14 +15,14 @@ export function useReachablePeople(): {
   loading: boolean
   error: string | null
 } {
-  const client = useAuthStore((s) => s.client)
+  const connected = useAuthStore((s) => s.step === 'connected')
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const [reach, setReach] = useState<NetworkReach | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!client || !storedKeyHex) return
+    if (!connected || !storedKeyHex) return
     let cancelled = false
     void (async () => {
       const { did: me } = await deriveDidDht(Uint8Array.fromHex(storedKeyHex))
@@ -57,7 +57,7 @@ export function useReachablePeople(): {
     return () => {
       cancelled = true
     }
-  }, [client, storedKeyHex])
+  }, [connected, storedKeyHex])
 
   return { reach, loading, error }
 }

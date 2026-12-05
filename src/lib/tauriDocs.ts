@@ -3,7 +3,7 @@
 // src/lib/docs.ts record surface. Slice B routes docs.ts through here on desktop
 // (picked by inTauri()); Slice A exposes it for a dev self-test that proves the IPC
 // round-trip. The Tauri IPC module is dynamically imported so it never enters the web
-// bundle — the tauriSiaClient.ts / tauriPkarr.ts pattern.
+// bundle — the lib/sia pattern.
 //
 // Record identity + value semantics match pin-core (the wasm engine): key is
 // `collection/rkey`, value is opaque bytes (the app's encrypted blob). Byte values
