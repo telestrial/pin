@@ -21,11 +21,7 @@ import {
 import { CHANNEL_MANIFEST_VERSION, type ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { read } from './api'
-import {
-  commitOwnManifest,
-  openBlob,
-  resolveLocator,
-} from './channelLocatorNative'
+import { openBlob } from './channelLocatorNative'
 import { getRecord, openDocs } from './docs'
 import { deriveDidDht } from './pkarr'
 
@@ -61,46 +57,11 @@ export async function decodeChannelManifest(
   return manifest as ChannelManifest
 }
 
-/** Resolve a channel from its K, returning BOTH the parsed manifest and the raw
- *  ciphertext bytes (so a caller can cache the exact blob), and whether it was read from
- *  a held URL rather than from what the pointer says now. Null when the locator isn't
- *  published / resolvable and nothing is held for it. */
-export async function resolveChannelBytes(
-  channelKeyB64: string,
-  author: string,
-): Promise<{
-  manifest: ChannelManifest
-  ciphertext: Uint8Array
-  held: boolean
-} | null> {
-  let resolved: Awaited<ReturnType<typeof resolveLocator>>
-  try {
-    resolved = await resolveLocator(channelKeyFromBase64(channelKeyB64), author)
-  } catch (e) {
-    throw await typedReadError(e)
-  }
-  if (!resolved) return null
-
-  const manifest = JSON.parse(resolved.manifestJson)
-  if (manifest?.version !== CHANNEL_MANIFEST_VERSION) {
-    throw new Error(
-      `Unsupported channel manifest version (got ${manifest?.version}, expected ${CHANNEL_MANIFEST_VERSION})`,
-    )
-  }
-  return {
-    manifest: manifest as ChannelManifest,
-    // The blob as the doc cache stores it — byte-identical to what came off Sia, since
-    // it is ASCII base64.
-    ciphertext: new TextEncoder().encode(resolved.blob),
-    held: resolved.held,
-  }
-}
-
 /** A channel read's error as `ChannelDeletedError` or `ChannelGoneError` when the Curator
  *  says it is one (`pin_channel::read_error_kind`), `ChannelKeyNotHeldError` when it is a
  *  members-only channel this identity holds no key for (`isKeyNotHeld`), unchanged
  *  otherwise. */
-async function typedReadError(e: unknown): Promise<unknown> {
+export async function typedReadError(e: unknown): Promise<unknown> {
   const message = e instanceof Error ? e.message : String(e)
   if (isKeyNotHeld(message)) return new ChannelKeyNotHeldError(message)
   await ensureWasm()
@@ -138,17 +99,6 @@ export function isKeyNotHeld(err: unknown): boolean {
   )
 }
 
-/** Reader side: resolve a channel from its K and its author's did. Derive the locator →
- *  resolve the Sia pointer off the DHT → download + decrypt with K, refusing a manifest
- *  the author did not sign. Returns null when the locator isn't published / resolvable. */
-export async function resolveChannelViaLocator(
-  channelKeyB64: string,
-  author: string,
-): Promise<ChannelManifest | null> {
-  const resolved = await resolveChannelBytes(channelKeyB64, author)
-  return resolved ? resolved.manifest : null
-}
-
 /** An owned channel's manifest as the doc has it, or null when the doc doesn't hold
  *  one (a fresh device, or a channel published before this record existed). */
 export async function readOwnManifest(
@@ -169,22 +119,6 @@ export async function readOwnManifest(
     )
   } catch {
     return null
-  }
-}
-
-/** A `FetchChannel` that reads a channel purely from its pkarr locator (no
- *  atproto). Channels are locator-native now, so a miss/error is a genuine
- *  read failure — it throws, and `buildHomeFeed` records it as a channel error
- *  (rather than silently masking a DHT/Sia problem behind an atproto read that
- *  no longer has anything to serve). The author identifier is the did every
- *  manifest is checked against. */
-export function makeLocatorReader(): FetchChannel {
-  return async (author, channelID, channelKey) => {
-    const manifest = await resolveChannelViaLocator(channelKey, author)
-    if (!manifest) {
-      throw new Error(`Channel ${channelID} not resolvable (no locator)`)
-    }
-    return manifest
   }
 }
 
@@ -242,25 +176,4 @@ export function makeCuratorChannelReader(): FetchChannel {
     }
     return manifest as ChannelManifest
   }
-}
-
-/** Commit a channel's manifest as its canonical published state, through the Curator:
- *  the Sia object under K, the K-derived pkarr locator, the publish state the keep-alive
- *  re-signs the pointer from, and the sealed blob in the doc under `channel/<id>` — which
- *  the screen reads, since a manifest can be rewritten by something other than this tab
- *  (repack swaps item URLs) and the doc is how that reaches it. Awaited: when it resolves,
- *  the object and the pointer are both live and the doc says so.
- *
- *  Keep-two: the generation this supersedes stays alive for a reader still handed the
- *  previous pointer, and the one before it is reclaimed. */
-export async function commitChannelManifest(
-  appKeyHex: string,
-  channelKeyB64: string,
-  manifest: ChannelManifest,
-): Promise<void> {
-  await commitOwnManifest(
-    appKeyHex,
-    channelKeyFromBase64(channelKeyB64),
-    JSON.stringify(manifest),
-  )
 }

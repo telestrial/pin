@@ -34,12 +34,12 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { EngagementRow } from '../components/engagement/EngagementRow'
 import type { FeedEntry } from '../core/feed'
-import { resolveChannelViaLocator } from '../lib/channelLocator'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { usePendingStore } from '../stores/pending'
 import { fakeDocStore as docStore } from './fakeModules'
+import { resolveChannelViaLocator } from './locatorReads'
 import {
   authorCreateChannel,
   createFakeApp,

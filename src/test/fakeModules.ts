@@ -179,87 +179,86 @@ const talliesKeyFor = (channelKey: Uint8Array) =>
 const conversationsKeyFor = (channelKey: Uint8Array) =>
   `cnv-${fakePublicKey(channelKey)}`
 
+/** An owned channel's commit as the Curator makes it (`pin_curator::commit_own_manifest`),
+ *  for tests that stand a published channel up: the network half over the fake world, and
+ *  its doc half by the Rust rule (`publish_state_after`) applied to the fake doc — the
+ *  publish state, the blob under `channel/<id>`, and the generation two back reclaimed. */
+export async function fakeCommitOwnManifest(
+  appKeyHex: string,
+  channelKey: Uint8Array,
+  manifestJson: string,
+) {
+  const world = getCurrentWorld()
+  // The commit sets `conversations` from whether the channel's conversations are
+  // published, which in this world is whether their pointer is.
+  const published = publishInWorld(
+    appKeyHex,
+    channelKey,
+    manifest_stamp_conversations(
+      manifestJson,
+      world.pkarr.has(`cnv-${fakePublicKey(channelKey)}`),
+    ),
+  )
+  const { objectId: id, itemURL, blob } = published
+
+  const docs = fakeDocsModule()
+  const channelID = channel_id(channelKey)
+  const coll = published_collection()
+  const rkey = published_channel_rkey(channelID)
+  const key = derive_published_key(Uint8Array.fromHex(appKeyHex))
+  // A record that will not open reads as absent, as `read_published` reads it.
+  const held = fakeDocStore.get(`${coll}/${rkey}`)
+  let prev: string | undefined
+  try {
+    prev = held
+      ? decrypt_for_channel(key, new TextDecoder().decode(held))
+      : undefined
+  } catch {
+    prev = undefined
+  }
+  const { state, reclaim } = JSON.parse(
+    publish_state_after(prev, id, itemURL),
+  ) as { state: unknown; reclaim: string | null }
+  await docs.putRecord(
+    coll,
+    rkey,
+    new TextEncoder().encode(encrypt_for_channel(key, JSON.stringify(state))),
+  )
+  await docs.putRecord('channel', channelID, new TextEncoder().encode(blob))
+  if (reclaim) world.objects.delete(reclaim)
+  return published
+}
+
+/** A channel read from its locator over the fake world, as `pin_curator::resolve_channel`
+ *  reads it: null when nothing is published, `held` when the pointer named nothing. */
+export async function fakeResolveLocator(
+  channelKey: Uint8Array,
+  author: string,
+) {
+  await ensureWasm()
+  const world = getCurrentWorld()
+  const picked = pickManifestURL(channelKey)
+  // As `pin_curator::resolve_channel` reports them, in its own words.
+  const [readDeleted, readGone] = channel_read_errors()
+  if (picked.kind === 'absent') return null
+  if (picked.kind === 'unknown') throw new Error('nobody answered')
+  if (picked.kind === 'deleted') throw new Error(readDeleted)
+  const itemURL = picked.url
+  const id = fakeObjectID(itemURL) ?? ''
+  const bytes = world.objects.get(id)?.bytes
+  // The pointer outliving its object: deleted with its bytes reclaimed, or a pointer
+  // two generations old.
+  if (!bytes) throw new Error(`${readGone}: ${itemURL}`)
+  const blob = new TextDecoder().decode(bytes)
+  return {
+    manifestJson: await channel_open_blob(channelKey, author, blob, undefined),
+    blob,
+    held: picked.freshness === 'held',
+  }
+}
+
 export function fakeChannelLocatorNativeModule() {
   return {
-    // The commit's network half over the fake world, and its doc half by the Rust rule
-    // (`publish_state_after`) applied to the fake doc: the publish state, the blob under
-    // `channel/<id>`, and the generation two back reclaimed.
-    commitOwnManifest: async (
-      appKeyHex: string,
-      channelKey: Uint8Array,
-      manifestJson: string,
-    ) => {
-      const world = getCurrentWorld()
-      // The commit sets `conversations` from whether the channel's conversations are
-      // published, which in this world is whether their pointer is.
-      const published = publishInWorld(
-        appKeyHex,
-        channelKey,
-        manifest_stamp_conversations(
-          manifestJson,
-          world.pkarr.has(`cnv-${fakePublicKey(channelKey)}`),
-        ),
-      )
-      const { objectId: id, itemURL, blob } = published
-
-      const docs = fakeDocsModule()
-      const channelID = channel_id(channelKey)
-      const coll = published_collection()
-      const rkey = published_channel_rkey(channelID)
-      const key = derive_published_key(Uint8Array.fromHex(appKeyHex))
-      // A record that will not open reads as absent, as `read_published` reads it.
-      const held = fakeDocStore.get(`${coll}/${rkey}`)
-      let prev: string | undefined
-      try {
-        prev = held
-          ? decrypt_for_channel(key, new TextDecoder().decode(held))
-          : undefined
-      } catch {
-        prev = undefined
-      }
-      const { state, reclaim } = JSON.parse(
-        publish_state_after(prev, id, itemURL),
-      ) as { state: unknown; reclaim: string | null }
-      await docs.putRecord(
-        coll,
-        rkey,
-        new TextEncoder().encode(
-          encrypt_for_channel(key, JSON.stringify(state)),
-        ),
-      )
-      await docs.putRecord('channel', channelID, new TextEncoder().encode(blob))
-      if (reclaim) world.objects.delete(reclaim)
-      return published
-    },
-
-    resolveLocator: async (channelKey: Uint8Array, author: string) => {
-      await ensureWasm()
-      const world = getCurrentWorld()
-      const picked = pickManifestURL(channelKey)
-      // As `pin_curator::resolve_channel` reports them, in its own words.
-      const [readDeleted, readGone] = channel_read_errors()
-      if (picked.kind === 'absent') return null
-      if (picked.kind === 'unknown') throw new Error('nobody answered')
-      if (picked.kind === 'deleted') throw new Error(readDeleted)
-      const itemURL = picked.url
-      const id = fakeObjectID(itemURL) ?? ''
-      const bytes = world.objects.get(id)?.bytes
-      // The pointer outliving its object: deleted with its bytes reclaimed, or a pointer
-      // two generations old.
-      if (!bytes) throw new Error(`${readGone}: ${itemURL}`)
-      const blob = new TextDecoder().decode(bytes)
-      return {
-        manifestJson: await channel_open_blob(
-          channelKey,
-          author,
-          blob,
-          undefined,
-        ),
-        blob,
-        held: picked.freshness === 'held',
-      }
-    },
-
     openBlob: async (channelKey: Uint8Array, author: string, blob: string) =>
       channel_open_blob(channelKey, author, blob, undefined),
 
@@ -1314,10 +1313,7 @@ async function fakeChannelRead({
   if (recorded && (owned || !fresh)) return { ok: await open(recorded) }
   const [readDeleted] = channel_read_errors()
   try {
-    const resolved = await fakeChannelLocatorNativeModule().resolveLocator(
-      k,
-      found.author,
-    )
+    const resolved = await fakeResolveLocator(k, found.author)
     if (!resolved)
       throw new Error(`channel ${channelID}: nothing published at its locator`)
     if (resolved.held) throw new Error('nobody answered')

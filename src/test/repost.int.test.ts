@@ -40,10 +40,6 @@ import { channelKeyFromBase64 } from '../core/crypto'
 import { portalKey } from '../core/feed'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'
 import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
-import {
-  commitChannelManifest,
-  resolveChannelViaLocator,
-} from '../lib/channelLocator'
 import { readTally } from '../lib/channelTallies'
 import { openDocs } from '../lib/docs'
 import {
@@ -62,6 +58,7 @@ import {
   unpublishFakeDirectory,
   unpublishFakeLocator,
 } from './fakeModules'
+import { commitChannelManifest, resolveChannelViaLocator } from './locatorReads'
 import {
   authorCreateChannel,
   createFakeApp,

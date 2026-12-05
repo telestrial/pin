@@ -180,8 +180,6 @@ pub fn run() {
             sia::sia_resolve_object_id,
             sia::sia_delete_object,
             sia::sia_prune_slabs,
-            channel::channel_commit,
-            channel::channel_resolve,
             channel::channel_audit_followers,
             curator::curator_activity_page,
             curator::curator_mention_candidates,

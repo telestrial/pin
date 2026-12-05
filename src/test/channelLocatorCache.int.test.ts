@@ -1,7 +1,6 @@
-// What lands in the doc for a channel, and how the feed takes in a manifest that arrives
-// without a read. The feed's own reads are the Curator's (`read: 'channel'`, tested in
-// Rust and in channelRead.int.test.ts); this file covers the commit's record of an owned
-// manifest and the out-of-band path the pull loop's cache reaches the feed by.
+// How the feed takes in a manifest that arrives without a read. The feed's own reads are
+// the Curator's (`read: 'channel'`, tested in Rust and in channelRead.int.test.ts); this
+// file covers the out-of-band path the pull loop's cache reaches the feed by.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,8 +22,6 @@ vi.mock('../lib/gestures', async () =>
 
 import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
-import { commitChannelManifest } from '../lib/channelLocator'
-import { resolveLocator } from '../lib/channelLocatorNative'
 import {
   applyCachedChannel,
   applyGoneVerdict,
@@ -33,41 +30,8 @@ import {
 import { useFeedStore } from '../stores/feed'
 import { createChannel, newChannelKey } from './createChannel'
 import { fakeDocStore as docStore, sealAsAuthor } from './fakeModules'
+import { commitChannelManifest } from './locatorReads'
 import { createFakeApp, resetAllStores } from './setupFakeApp'
-
-describe('integration: an owned manifest in the doc', () => {
-  beforeEach(() => {
-    resetAllStores()
-    docStore.clear()
-  })
-
-  it('records the owned manifest as the very object it published', async () => {
-    // One seal, two copies. A second seal under a fresh nonce would be a different blob
-    // for the same manifest, and the channel doc copies this record verbatim to every
-    // subscriber, so the two would disagree byte-for-byte about what was published.
-    const app = createFakeApp()
-    const alice = app.createAccount({
-      did: 'did:plc:alice',
-      handle: 'alice.test',
-    })
-    const created = await createChannel(alice.client, {
-      channelKey: await newChannelKey(),
-      name: "Alice's voice",
-      description: '',
-    })
-    await commitChannelManifest(
-      alice.appKeyHex,
-      created.channelKey,
-      created.manifest,
-    )
-
-    const kBytes = channelKeyFromBase64(created.channelKey)
-    const onSia = await resolveLocator(kBytes, alice.didDht)
-    const recorded = docStore.get(`channel/${created.channelID}`)
-    expect(onSia).not.toBeNull()
-    expect(new TextDecoder().decode(recorded)).toBe(onSia?.blob)
-  })
-})
 
 // The out-of-band update path. Reads serve the cache (step 3), so a read can't
 // notice the author published — the background check has to fill the feed in.

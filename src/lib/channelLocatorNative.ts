@@ -1,29 +1,14 @@
-// The channel round-trip, as reached from the browser.
-//
-// Thin wrappers over pin-core, whose sequencing lives in `pin_channel` so the Curator
-// can resolve subscribed channels natively for its pull loop without that sequence being
-// written twice. Sealing under K, uploading the bytes, deriving the locator from K and
-// signing the pointer is an ORDER whose steps are individually meaningless — publish the
-// pointer before the bytes land and a reader resolves to nothing — which is why it moved
-// as a unit rather than as pieces.
+// Opening a channel object, as reached from the screen: a sealed manifest blob the doc
+// holds, and a private channel's published follower set.
 //
 // This module exists as a module, rather than callers reaching pin-core directly, so the
-// integration tier has something to intercept. Both halves of the round-trip are internal
-// to Rust now: it uses the Rust Sia session, not the `SiaClient` the tests inject, and it
-// talks to pkarr itself. So neither of the old interception points reaches it, and a fake
-// has to stand in at this boundary — the whole round-trip — or not at all.
+// integration tier has something to intercept.
 //
-// It also FORKS BY PLATFORM, and must: the connected Sia session lives wherever the app
-// put it, and on desktop that is the native backend, not the WebView. `connectSiaClient`
-// hands the AppKey to Tauri there and never connects the wasm session, so reaching the
-// wasm round-trip on desktop fails instantly with "Sia is not connected" — which is
-// exactly how it broke when this first shipped. Running it natively also gives both halves
-// the better transport: native QUIC for the Sia object, and the Mainline DHT directly for
-// the pointer instead of relays whose read-after-write lag runs to minutes.
-//
-// `openBlob` forks too. Opening a channel only its members may read takes a content key
-// held in the doc — climbed to as a member, or derived as its author — and on desktop that
-// doc is the native Curator's, which the WebView's wasm never opens.
+// It FORKS BY PLATFORM, and must. Opening a channel only its members may read takes a
+// content key held in the doc — climbed to as a member, or derived as its author — and on
+// desktop that doc is the native Curator's, which the WebView's wasm never opens. The
+// follower audit reads the network, and on desktop the connected Sia session is the native
+// one.
 //
 // Every read passes the session's AppKey, so a channel this identity wrote opens as its
 // author and one it is a member of opens with the key it climbed to. Taken here rather
@@ -31,44 +16,13 @@
 
 import {
   channel_audit_followers,
-  channel_commit,
   channel_open_blob,
-  channel_resolve,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
 
-/** Where a committed manifest ended up. `blob` is the sealed object exactly as uploaded,
- *  which the Curator records in the doc. */
-export type PublishedLocator = {
-  locatorKey: string
-  objectId: string
-  itemURL: string
-  blob: string
-}
-
-/** A resolved channel: the manifest's JSON, plus the exact blob it was sealed in so a
- *  caller can cache that blob verbatim. `held` when it was read from a URL this identity
- *  held because the pointer named nothing or nobody answered (`pin_curator::ladder`):
- *  shown, never cached as current. Mirrors `pin_channel::Resolved`. */
-export type ResolvedLocator = {
-  manifestJson: string
-  blob: string
-  held: boolean
-}
-
-/** The session-bound half of the round-trip, per platform. */
+/** What opens a channel object, per platform. */
 interface ChannelLocatorTransport {
-  commitOwnManifest(
-    appKeyHex: string,
-    channelKey: Uint8Array,
-    manifestJson: string,
-  ): Promise<PublishedLocator>
-  resolveLocator(
-    channelKey: Uint8Array,
-    author: string,
-    appKeyHex: string | undefined,
-  ): Promise<ResolvedLocator | null>
   openBlob(
     channelKey: Uint8Array,
     author: string,
@@ -105,17 +59,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
     return makeTauriChannelLocator()
   }
   return {
-    commitOwnManifest: async (appKeyHex, channelKey, manifestJson) => {
-      await ensureWasm()
-      return JSON.parse(
-        await channel_commit(appKeyHex, channelKey, manifestJson),
-      ) as PublishedLocator
-    },
-    resolveLocator: async (channelKey, author, appKeyHex) => {
-      await ensureWasm()
-      const json = await channel_resolve(channelKey, author, appKeyHex)
-      return json === undefined ? null : (JSON.parse(json) as ResolvedLocator)
-    },
     openBlob: async (channelKey, author, blob, appKeyHex) => {
       await ensureWasm()
       return channel_open_blob(channelKey, author, blob, appKeyHex)
@@ -132,38 +75,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
       )
     },
   }
-}
-
-/** Commit an owned channel's manifest through the Curator (`pin_curator::
- *  commit_own_manifest`): seal it as its author, upload it, sign the pointer, record the
- *  publish state and the blob in the doc, reclaim the generation two back, and ask
- *  delivery. */
-export async function commitOwnManifest(
-  appKeyHex: string,
-  channelKey: Uint8Array,
-  manifestJson: string,
-): Promise<PublishedLocator> {
-  return (await transport()).commitOwnManifest(
-    appKeyHex,
-    channelKey,
-    manifestJson,
-  )
-}
-
-/** Read a channel from K, refusing a manifest its author did not sign. `author` is the
- *  channel's did:dht — K locates and decrypts, but anyone holding it can publish under its
- *  locator, so what K finds is believed only when the author's key signed it. Null when
- *  the locator resolves to nothing: the channel may never have been published, or its
- *  record may have aged off the DHT. */
-export async function resolveLocator(
-  channelKey: Uint8Array,
-  author: string,
-): Promise<ResolvedLocator | null> {
-  return (await transport()).resolveLocator(
-    channelKey,
-    author,
-    await appKeyHex(),
-  )
 }
 
 /** Who follows a private channel, read from its published tallies and checked by

@@ -29,13 +29,13 @@ import { HomeFeed } from '../components/HomeFeed'
 import { channelKeyFromBase64 } from '../core/crypto'
 import { buildHomeFeed } from '../core/feed'
 import type { ChannelManifest, SubscriptionRef } from '../core/types'
-import { makeLocatorReader } from '../lib/channelLocator'
 import { useChannelReader } from '../lib/hooks/useChannelReader'
 import { useReading } from '../lib/hooks/useReading'
 import { useAuthStore } from '../stores/auth'
 import { useCuratorStore } from '../stores/curator'
 import { useFeedStore } from '../stores/feed'
 import { deleteChannelInWorld, fakeDocStore as docStore } from './fakeModules'
+import { makeLocatorReader } from './locatorReads'
 import {
   authorCreateChannel,
   createFakeApp,

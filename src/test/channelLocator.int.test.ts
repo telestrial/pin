@@ -25,12 +25,9 @@ vi.mock('../lib/gestures', async () =>
 )
 
 import type { ChannelManifest, ItemRef } from '../core/types'
-import {
-  commitChannelManifest,
-  resolveChannelViaLocator,
-} from '../lib/channelLocator'
 import { createChannel, newChannelKey } from './createChannel'
 import { didOf } from './fakeModules'
+import { commitChannelManifest, resolveChannelViaLocator } from './locatorReads'
 import { createFakeApp, FAKE_APP_KEY_HEX, resetAllStores } from './setupFakeApp'
 
 function withItem(manifest: ChannelManifest, n: number): ChannelManifest {

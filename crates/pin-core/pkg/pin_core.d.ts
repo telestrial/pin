@@ -110,13 +110,6 @@ export function channel_audit_followers(channel_key: Uint8Array, author: string,
 export function channel_check_followers(channel_id: string, head: number | null | undefined, tallies_json: string, viewer?: string | null): string;
 
 /**
- * Commit an owned channel's manifest through the Curator: seal it as its author, upload
- * it, point the locator at it, record the publish state and the blob, reclaim the
- * generation two back, and ask delivery. Returns `Published` as JSON.
- */
-export function channel_commit(app_key_hex: string, channel_key: Uint8Array, manifest_json: string): Promise<string>;
-
-/**
  * What a deleted channel's manifest locator names, for the int tier's fake locator.
  */
 export function channel_deleted_pointer(): string;
@@ -171,16 +164,6 @@ export function channel_read_error_kind(message: string): string | undefined;
  * is not held, for the int tier's fake locator to fail the same way.
  */
 export function channel_read_errors(): string[];
-
-/**
- * Read a channel from K alone. `undefined` when the locator resolves to nothing, which
- * is ordinary — unpublished, or aged off the DHT.
- *
- * `author` is the channel's did:dht; the manifest must be signed by it. `app_key_hex`
- * opens a manifest with no read key in its head: as its author when this identity wrote
- * it, or with a key climbed to as a member, which the open doc holds.
- */
-export function channel_resolve(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
 
 /**
  * Seal a payload as a channel's author would, with nothing uploaded. The integration
@@ -1186,7 +1169,6 @@ export interface InitOutput {
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly channel_check_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-    readonly channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_deleted_pointer: () => [number, number];
     readonly channel_doc_namespaces: () => [number, number, number];
     readonly channel_id: (a: number, b: number) => [number, number, number, number];
@@ -1196,7 +1178,6 @@ export interface InitOutput {
     readonly channel_open_profile: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly channel_read_error_kind: (a: number, b: number) => [number, number];
     readonly channel_read_errors: () => [number, number];
-    readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number, x: number) => [number, number, number, number];

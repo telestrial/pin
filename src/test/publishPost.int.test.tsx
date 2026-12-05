@@ -34,7 +34,6 @@ import { Home, type View } from '../components/Home'
 import { HomeFeed } from '../components/HomeFeed'
 import { PinSidebar } from '../components/pin/PinSidebar'
 import { appendItemToChannel, buildItemRef, editItem } from '../core/channels'
-import { commitChannelManifest } from '../lib/channelLocator'
 import { followOwnManifests } from '../lib/hooks/useOwnManifests'
 import { keepPendingCurrent } from '../lib/hooks/usePending'
 import { useAuthStore } from '../stores/auth'
@@ -47,6 +46,7 @@ import {
   fakeProgress,
   fakeStaged,
 } from './fakeModules'
+import { commitChannelManifest } from './locatorReads'
 import {
   authorCreateChannel,
   createFakeApp,

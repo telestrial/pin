@@ -25,7 +25,7 @@ import { getRecord, openDocs } from './docs'
 
 /** One publisher's current Sia object, plus the generation it just superseded.
  *  `olderId` is kept ALIVE deliberately where a grace window is wanted (see
- *  `commitChannelManifest`) and is the reclaim target one publish later. */
+ *  `pin_curator::commit_own_manifest`) and is the reclaim target one publish later. */
 export type PublishedObject = {
   id: string
   url?: string

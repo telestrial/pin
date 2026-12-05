@@ -20,11 +20,6 @@ import type {
   SubscriptionRef,
 } from '../core/types'
 import type { Settings } from '../lib/api'
-import {
-  commitChannelManifest,
-  makeLocatorReader,
-  resolveChannelViaLocator,
-} from '../lib/channelLocator'
 import { useAuthStore } from '../stores/auth'
 import { useComposeStore } from '../stores/compose'
 import { useFeedStore } from '../stores/feed'
@@ -46,6 +41,11 @@ import {
   setCurrentWorld,
 } from './fakeModules'
 import { createFakeWorld, FakeSiaClient, type FakeWorld } from './fakeSia'
+import {
+  commitChannelManifest,
+  makeLocatorReader,
+  resolveChannelViaLocator,
+} from './locatorReads'
 
 // A real-shaped AppKey hex (64 chars), because it's an HKDF input rather than an opaque
 // label. For a test with no account in it. An ACCOUNT has its own — see `createAccount` —

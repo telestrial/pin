@@ -19,62 +19,6 @@ fn key32(channel_key: &[u8]) -> Result<[u8; 32], String> {
         .map_err(|_| format!("channel key must be 32 bytes; got {}", channel_key.len()))
 }
 
-/// Commit an owned channel's manifest through the Curator: seal it as its author, upload
-/// it, point the locator at it, record the publish state and the blob, reclaim the
-/// generation two back, and ask delivery.
-#[tauri::command]
-pub async fn channel_commit(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    app_key_hex: String,
-    channel_key: Vec<u8>,
-    manifest_json: String,
-) -> Result<pin_channel::Published, String> {
-    let app_key = pin_derive::decode_app_key(&app_key_hex).ok_or("app key must be 64 hex chars")?;
-    let key = key32(&channel_key)?;
-    let engine = crate::curator::current_engine(&curator)?;
-    state
-        .run(move |s| async move {
-            let ctx = pin_curator::OwnManifestContext {
-                doc: engine.doc.clone(),
-                blobs: (*engine.blobs).clone(),
-                author_id: engine.author_id,
-                app_key,
-                sia: s,
-                asks: engine.asks.clone(),
-            };
-            pin_curator::commit_own_manifest(&ctx, &key, &manifest_json)
-                .await
-                .inspect_err(|e| log::warn!("curator manifest: commit: {e}"))
-        })
-        .await
-}
-
-/// Read a channel from K alone. `None` when the locator resolves to nothing.
-///
-/// `app_key_hex` opens a manifest with no read key in its head: as its author when this
-/// identity wrote it, or with a key the Curator climbed to as a member.
-#[tauri::command]
-pub async fn channel_resolve(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<pin_channel::Resolved>, String> {
-    let key = key32(&channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
-    let engine = crate::curator::current_engine(&curator).ok();
-    let readers = crate::curator::current_readers(&curator);
-    state
-        .run(move |s| async move {
-            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-            let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
-            pin_curator::resolve_channel(&s, &holdings, readers.as_ref(), &key, &author).await
-        })
-        .await
-}
-
 /// Open a sealed manifest blob — the path a cached copy takes — with what the Curator
 /// holds for one whose head carries no read key.
 ///

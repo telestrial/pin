@@ -2013,46 +2013,16 @@ pub fn content_hash(bytes: &[u8]) -> String {
     pin_crypto::content_hash(bytes)
 }
 
-// --- the channel locator ------------------------------------------------------
+// --- channel objects ----------------------------------------------------------
 //
-// A channel's durable round-trip, sequenced in `pin_channel` rather than here so the
-// Curator can resolve subscribed channels natively for its pull loop without the
-// sequence being written a second time.
+// Committing and reading a channel are the Curator's, through its commands and reads;
+// what is left here opens objects already in hand, and the rules the integration tier's
+// fakes apply.
 //
 // The manifest crosses as an opaque JSON string. Nothing in Rust reads a field of it,
 // so modelling the type would mean a second definition of a rich nested shape with
 // nothing to use it — and JSON is the plaintext inside every manifest already sealed on
 // Sia regardless, so it is what has to be produced either way.
-
-/// Commit an owned channel's manifest through the Curator: seal it as its author, upload
-/// it, point the locator at it, record the publish state and the blob, reclaim the
-/// generation two back, and ask delivery. Returns `Published` as JSON.
-#[wasm_bindgen]
-pub async fn channel_commit(
-    app_key_hex: String,
-    channel_key: &[u8],
-    manifest_json: String,
-) -> Result<String, JsValue> {
-    let app_key = decode_app_key(&app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 64 hex chars"))?;
-    let key = key32(channel_key)?;
-    let eng = engine()?;
-    let ctx = pin_curator::OwnManifestContext {
-        doc: eng.doc.clone(),
-        blobs: (*eng.blobs).clone(),
-        author_id: eng.author_id,
-        app_key,
-        sia: sia(),
-        asks: eng.asks.clone(),
-    };
-    let published = pin_curator::commit_own_manifest(&ctx, &key, &manifest_json)
-        .await
-        .map_err(|e| {
-            log::warn!("curator manifest: commit: {e}");
-            je(e)
-        })?;
-    serde_json::to_string(&published).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
 
 /// What publishing object `id` at `url` makes of the publish state `prev_json`, and the
 /// generation it frees: `{"state": …, "reclaim": id | null}`. The commit's own rule apart
@@ -2144,36 +2114,6 @@ pub fn channel_open_follower_count(
 /// largest one representable rather than wrapping to a small one.
 fn saturate(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-/// Read a channel from K alone. `undefined` when the locator resolves to nothing, which
-/// is ordinary — unpublished, or aged off the DHT.
-///
-/// `author` is the channel's did:dht; the manifest must be signed by it. `app_key_hex`
-/// opens a manifest with no read key in its head: as its author when this identity wrote
-/// it, or with a key climbed to as a member, which the open doc holds.
-#[wasm_bindgen]
-pub async fn channel_resolve(
-    channel_key: &[u8],
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<String>, JsValue> {
-    let key = key32(channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    let readers = eng.as_ref().map(|e| &e.readers);
-    match pin_curator::resolve_channel(&sia(), &holdings, readers, &key, &author)
-        .await
-        .map_err(je)?
-    {
-        None => Ok(None),
-        Some(resolved) => Ok(Some(
-            serde_json::to_string(&resolved)
-                .map_err(|e| JsValue::from_str(&format!("encode: {e}")))?,
-        )),
-    }
 }
 
 /// The profile a sealed manifest blob shows to somebody holding only K, or `undefined` when

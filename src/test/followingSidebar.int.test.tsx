@@ -44,7 +44,6 @@ import { Sidebar } from '../components/Sidebar'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { command } from '../lib/api'
-import { makeLocatorReader } from '../lib/channelLocator'
 import { putRecord } from '../lib/docs'
 import { useReading } from '../lib/hooks/useReading'
 import { useAuthStore } from '../stores/auth'
@@ -55,6 +54,7 @@ import {
   markChannelDeletedInWorld,
   publishInWorld,
 } from './fakeModules'
+import { makeLocatorReader } from './locatorReads'
 import {
   createFakeApp,
   type FakeAccount,
