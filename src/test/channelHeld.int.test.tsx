@@ -36,10 +36,6 @@ vi.mock('../lib/visit', async () =>
 import { ChannelView } from '../components/channel/ChannelView'
 import { channelKeyFromBase64, deriveChannelID } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
-import {
-  resolveChannelProfile,
-  resolveChannelViaLocator,
-} from '../lib/channelLocator'
 import { visitChannel } from '../lib/visit'
 import {
   didOfSync,
@@ -203,17 +199,6 @@ describe('integration: a channel whose author has gone offline', () => {
     expect(
       await screen.findByText('Couldn’t reach this channel right now.'),
     ).toBeInTheDocument()
-  })
-
-  it('reads a channel read before from the URL it was read from, for every reader of K', async () => {
-    await openOnce()
-    expireChannelPointer(channelKeyFromBase64(KEY))
-
-    // Profile cards, portals and invitations read through these.
-    expect((await resolveChannelViaLocator(KEY, THEM))?.name).toBe(
-      'Their channel',
-    )
-    expect((await resolveChannelProfile(KEY, THEM))?.name).toBe('Their channel')
   })
 
   it('shows the counts read last when the tallies pointer has expired', async () => {

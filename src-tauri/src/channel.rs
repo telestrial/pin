@@ -75,28 +75,6 @@ pub async fn channel_resolve(
         .await
 }
 
-/// What a channel's page shows to somebody holding only K: its profile JSON, or `None` when
-/// nothing is published or the channel shows no page to non-members.
-#[tauri::command]
-pub async fn channel_resolve_profile(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-) -> Result<Option<String>, String> {
-    let key = key32(&channel_key)?;
-    let engine = crate::curator::current_engine(&curator).ok();
-    let readers = crate::curator::current_readers(&curator);
-    state
-        .run(move |s| async move {
-            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-            let holdings = holdings(engine.as_deref(), blobs.as_ref(), None);
-            pin_curator::resolve_channel_profile(&s, &holdings, readers.as_ref(), &key, &author)
-                .await
-        })
-        .await
-}
-
 /// Open a sealed manifest blob — the path a cached copy takes — with what the Curator
 /// holds for one whose head carries no read key.
 ///
@@ -133,45 +111,6 @@ fn holdings<'a>(
     }
 }
 
-/// Re-sign a channel's current pointer to refresh its TTL, minting no new object.
-///
-/// Needs no session — only pkarr — but it runs on the same runtime as the rest so the
-/// DHT publish has the reactor it expects.
-#[tauri::command]
-pub async fn channel_republish_pointer(
-    state: tauri::State<'_, SiaState>,
-    channel_key: Vec<u8>,
-    item_url: String,
-) -> Result<(), String> {
-    let key = key32(&channel_key)?;
-    state
-        .run(move |_| async move { pin_channel::republish_pointer(&key, &item_url).await })
-        .await
-}
-
-/// Where a channel's tallies are (`pin_curator::locate_tallies`), or `None` when nothing is
-/// published and nothing is held.
-#[tauri::command]
-pub async fn channel_resolve_tallies_url(
-    state: tauri::State<'_, SiaState>,
-    curator: tauri::State<'_, crate::curator::CuratorState>,
-    channel_key: Vec<u8>,
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<pin_curator::ObjectAt>, String> {
-    let key = key32(&channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(pin_derive::decode_app_key);
-    let engine = crate::curator::current_engine(&curator).ok();
-    let readers = crate::curator::current_readers(&curator);
-    state
-        .run(move |_| async move {
-            let blobs = engine.as_ref().map(|e| (*e.blobs).clone());
-            let holdings = holdings(engine.as_deref(), blobs.as_ref(), app_key.as_ref());
-            pin_curator::locate_tallies(&holdings, readers.as_ref(), &key, &author).await
-        })
-        .await
-}
-
 /// Who follows a private channel, read from its published tallies and checked, as JSON —
 /// or `None` when no tallies are published. Opened with what the Curator holds, since a
 /// member's climbed keys live in its doc.
@@ -204,29 +143,6 @@ pub async fn channel_audit_followers(
             audit
                 .map(|a| serde_json::to_string(&a).map_err(|e| format!("encode: {e}")))
                 .transpose()
-        })
-        .await
-}
-
-/// A channel's follower count from the head of its tallies at a URL already resolved for
-/// it, or `None` when they carry none — every channel's but a private one's.
-#[tauri::command]
-pub async fn channel_fetch_follower_count(
-    state: tauri::State<'_, SiaState>,
-    channel_key: Vec<u8>,
-    author: String,
-    item_url: String,
-) -> Result<Option<u64>, String> {
-    let key = key32(&channel_key)?;
-    state
-        .run(move |s| async move {
-            pin_channel::fetch_follower_count(
-                &s,
-                &key,
-                &item_url,
-                pin_channel::Signer::Author(&author),
-            )
-            .await
         })
         .await
 }

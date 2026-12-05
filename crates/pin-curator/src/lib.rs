@@ -1385,41 +1385,6 @@ async fn open_served_or_fetch(
     .await
 }
 
-/// What a channel's page shows to somebody holding only K: its profile, as JSON, read from
-/// the head of its current manifest and checked against `author`.
-///
-/// `None` when nothing is published at the locator and nothing is held for it, when the
-/// channel is deleted, or when the channel's tier keeps its profile under the content key —
-/// a secret channel, whose page shows nothing to anyone who is not a member. All read as
-/// "no page here", which is what a caller shows. Walks [`ladder`] as [`resolve_channel`]
-/// does.
-pub async fn resolve_channel_profile(
-    sia: &pin_sia::Session,
-    holdings: &Holdings<'_>,
-    readers: Option<&peer::ReadEndpoints>,
-    channel_key: &[u8; 32],
-    author: &str,
-) -> Result<Option<String>, String> {
-    let (item_url, served) =
-        match manifest_pointer(holdings, readers, channel_key, author, "profile").await {
-            ladder::Pointer::Url { url, served, .. } => (url, served),
-            ladder::Pointer::Deleted | ladder::Pointer::Nothing(ladder::Missed::Absent) => {
-                return Ok(None)
-            }
-            ladder::Pointer::Nothing(ladder::Missed::Unknown(reason)) => return Err(reason),
-        };
-    if let Some(blob) = served.and_then(|b| String::from_utf8(b).ok()) {
-        if let Ok(profile) =
-            pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
-        {
-            return Ok(profile);
-        }
-    }
-    let bytes = sia.download_item(&item_url).await?;
-    let blob = String::from_utf8(bytes).map_err(|_| "manifest is not text".to_string())?;
-    pin_channel::open_profile(channel_key, &blob, pin_channel::Signer::Author(author))
-}
-
 /// Where a page's read of a channel was answered from. A page is opened by somebody, so this
 /// is one line per visit; the pull loop counts instead, since it reads every channel on a
 /// cadence.

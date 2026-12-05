@@ -22,6 +22,9 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 // Wrapped so a case can count the directory and channel reads a resolver makes.
 vi.mock('../lib/visit', async () => {
   const fake = (await import('./fakeModules')).fakeVisitModule()
@@ -36,7 +39,7 @@ import { deletePublishedItem } from '../core/channels'
 import { channelKeyFromBase64 } from '../core/crypto'
 import { portalKey } from '../core/feed'
 import { DIRECTORY_DOC_VERSION } from '../core/identityDoc'
-import type { ChannelManifest, ItemRef } from '../core/types'
+import type { ChannelManifest, ItemRef, SubscriptionRef } from '../core/types'
 import {
   commitChannelManifest,
   resolveChannelViaLocator,
@@ -50,6 +53,7 @@ import {
   targetOf,
 } from '../lib/repost'
 import { lookUpPerson, readChannelNow } from '../lib/visit'
+import { useReadingStore } from '../stores/reading'
 import {
   fakeDocStore as docStore,
   publishFakeDirectory,
@@ -385,8 +389,18 @@ describe('integration: resolving a portal into a channel the reader already hold
     reader = app.createAccount({ did: 'did:reader', handle: 'reader' })
   })
 
-  /** The reader's own K for that channel, which is what a subscription is. */
+  /** The reader's own K for that channel, which is what a subscription is: in the read
+   *  set the Curator answers a held channel from, and handed to the resolver. */
   function subscribedTo(channel: Channel): HeldChannels {
+    useReadingStore.setState({
+      channels: [
+        {
+          channelID: channel.channelID,
+          channelKey: channel.channelKey,
+          didDht: SOURCE_DID,
+        } as SubscriptionRef,
+      ],
+    })
     return ({ channelID }) =>
       channelID === channel.channelID
         ? { channelKey: channel.channelKey }
@@ -542,6 +556,16 @@ describe('integration: a portal brings the source’s counts with it', () => {
     // A subscription's counts arrive through the pull loop and an owned channel's through
     // the engagement loop, so a held channel is not read here.
     const { channel, item } = await aChannelWorthReposting(author)
+
+    useReadingStore.setState({
+      channels: [
+        {
+          channelID: channel.channelID,
+          channelKey: channel.channelKey,
+          didDht: SOURCE_DID,
+        } as SubscriptionRef,
+      ],
+    })
 
     vi.mocked(readChannelNow).mockClear()
     const outcome = await makePortalResolver(reader.appKeyHex, () => ({

@@ -4,11 +4,12 @@ import { content_key_collection } from '../../crates/pin-core/pkg/pin_core.js'
 import type { ChannelManifest } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import { command } from '../lib/api'
-import { resolveChannelViaLocator } from '../lib/channelLocator'
 import { subscribeDocChanges } from '../lib/docs'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { type Invitation, useInvitations } from '../lib/hooks/useInvitations'
+import { readChannelNow } from '../lib/visit'
 import { startWatching } from '../lib/watch'
+import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { ChannelAvatar } from './channel/ChannelAvatar'
 
@@ -49,18 +50,20 @@ function useInvitedChannel(i: Invitation): ChannelManifest | null {
   const { channelID } = i
   const { channelKey, author } = i.membership
   const [manifest, setManifest] = useState(() => opened.get(channelID) ?? null)
+  const appKeyHex = useAuthStore((s) => s.storedKeyHex)
 
   useEffect(() => {
-    if (opened.has(channelID)) return
+    if (opened.has(channelID) || !appKeyHex) return
     let cancelled = false
     let unsub: (() => void) | undefined
+    // Read by the Curator, counting no view. Anything but a read — still opening, nobody
+    // answering — is a key not climbed to yet as far as this row is concerned: try again.
     const attempt = () =>
-      resolveChannelViaLocator(channelKey, author)
-        .then((m) => {
-          // Nothing resolvable yet reads like a key not climbed to: try again later.
-          if (!m) return
-          opened.set(channelID, m)
-          if (!cancelled) setManifest(m)
+      readChannelNow(appKeyHex, channelKey, author)
+        .then((read) => {
+          if (read.kind !== 'read') return
+          opened.set(channelID, read.manifest)
+          if (!cancelled) setManifest(read.manifest)
           unsub?.()
         })
         .catch(() => {})
@@ -78,7 +81,7 @@ function useInvitedChannel(i: Invitation): ChannelManifest | null {
       cancelled = true
       unsub?.()
     }
-  }, [channelID, channelKey, author])
+  }, [channelID, channelKey, author, appKeyHex])
 
   return manifest
 }

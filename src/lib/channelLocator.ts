@@ -25,7 +25,6 @@ import {
   commitOwnManifest,
   openBlob,
   resolveLocator,
-  resolveProfile,
 } from './channelLocatorNative'
 import { getRecord, openDocs } from './docs'
 import { deriveDidDht } from './pkarr'
@@ -120,17 +119,6 @@ export type ChannelProfile = Pick<
   ChannelManifest,
   'name' | 'description' | 'avatar' | 'cover' | 'visibility'
 >
-
-/** A channel's profile, read with K alone: what its page shows to somebody who is not a
- *  member. Null when nothing is published or the channel shows no page — a secret one.
- *  Throws when the read fails, which is not the same as there being nothing to show. */
-export async function resolveChannelProfile(
-  channelKeyB64: string,
-  author: string,
-): Promise<ChannelProfile | null> {
-  const json = await resolveProfile(channelKeyFromBase64(channelKeyB64), author)
-  return json === null ? null : (JSON.parse(json) as ChannelProfile)
-}
 
 /** Whether a resolve failed because this identity holds no key for a members-only
  *  channel, as opposed to failing to reach it.

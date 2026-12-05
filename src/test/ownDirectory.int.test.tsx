@@ -30,8 +30,10 @@ vi.mock('../lib/channelLocatorNative', async () =>
 
 // The Curator's read of somebody a page lands on, which records them too (that half is
 // pinned in Rust, `a_visit_reads_and_records_and_tells_absent_from_unreachable`).
+// The cards' read of each channel is the Curator's too, faked over the same world.
 const visitPerson = vi.fn()
-vi.mock('../lib/visit', () => ({
+vi.mock('../lib/visit', async () => ({
+  ...(await import('./fakeModules')).fakeVisitModule(),
   visitPerson: (...args: unknown[]) => visitPerson(...args),
 }))
 
@@ -758,6 +760,36 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     await waitFor(() =>
       expect(screen.getByText('Resolved channel')).toBeInTheDocument(),
     )
+  })
+
+  it('draws a private channel this identity is not in from its profile', async () => {
+    // Its posts are sealed for members and its head is not: the card is the page a
+    // non-member is shown, with nothing behind it for the feed.
+    signedInWith([owned()])
+    const { publishInWorld } = await import('./fakeModules')
+    publishInWorld(
+      THEIR_APP_KEY,
+      channelKeyFromBase64(KEY),
+      JSON.stringify({
+        ...manifest('The back room'),
+        visibility: 'private',
+        items: [post('members only', '2026-08-27T12:00:00.000Z')],
+      }),
+    )
+    visitPerson.mockResolvedValue(
+      read({
+        profile: { username: 'them', displayName: 'Them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'The back room' }],
+        follows: [],
+      }),
+    )
+
+    render(directory(THEM))
+
+    await waitFor(() =>
+      expect(screen.getByText('The back room')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('members only')).toBeNull()
   })
 
   it('draws a card from the index before the directory resolves', async () => {

@@ -15,7 +15,6 @@ export const channel_check_followers: (a: number, b: number, c: number, d: numbe
 export const channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const channel_deleted_pointer: () => [number, number];
 export const channel_doc_namespaces: () => [number, number, number];
-export const channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const channel_id: (a: number, b: number) => [number, number, number, number];
 export const channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -23,10 +22,7 @@ export const channel_open_follower_count: (a: number, b: number, c: number, d: n
 export const channel_open_profile: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const channel_read_error_kind: (a: number, b: number) => [number, number];
 export const channel_read_errors: () => [number, number];
-export const channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
 export const channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-export const channel_resolve_profile: (a: number, b: number, c: number, d: number) => any;
-export const channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number, x: number) => [number, number, number, number];

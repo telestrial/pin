@@ -59,7 +59,7 @@ import type {
 } from '../core/types'
 import { holdVisited } from '../stores/visited'
 import type { PublishedComment } from './channelConversations'
-import { resolveChannelViaLocator } from './channelLocator'
+import { makeCuratorChannelReader } from './channelLocator'
 import type { DirectoryChannel } from './directories'
 import type { KnownChannel } from './sightings'
 import { lookUpPerson, readChannelNow } from './visit'
@@ -210,14 +210,14 @@ export function makePortalResolver(
     return p
   }
 
-  // Keyed by author and K together: what a manifest is checked against is part of what
-  // was read.
-  const manifest = (channelKey: string, author: string) => {
-    const at = `${author} ${channelKey}`
-    let p = manifests.get(at)
+  // Rung 1's read: a channel this identity owns or reads, which the Curator answers from
+  // what it holds or reads now (`read: 'channel'`). Keyed by channel.
+  const readHeld = makeCuratorChannelReader()
+  const manifest = (channelID: string, channelKey: string, author: string) => {
+    let p = manifests.get(channelID)
     if (!p) {
-      p = resolveChannelViaLocator(channelKey, author).catch(() => null)
-      manifests.set(at, p)
+      p = readHeld(author, channelID, channelKey).catch(() => null)
+      manifests.set(channelID, p)
     }
     return p
   }
@@ -252,7 +252,8 @@ export function makePortalResolver(
       const mine = held(target)
       if (mine) {
         const source =
-          mine.manifest ?? (await manifest(mine.channelKey, target.didDht))
+          mine.manifest ??
+          (await manifest(target.channelID, mine.channelKey, target.didDht))
         if (!source) return { state: 'unreachable' }
         return narrow(
           found(target, source, mine.channelKey),

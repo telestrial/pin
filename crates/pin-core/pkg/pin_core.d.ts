@@ -128,12 +128,6 @@ export function channel_deleted_pointer(): string;
 export function channel_doc_namespaces(): any;
 
 /**
- * A channel's follower count from the head of its tallies at a URL already resolved for
- * it, or `undefined` when they carry none — every channel's but a private one's.
- */
-export function channel_fetch_follower_count(channel_key: Uint8Array, author: string, item_url: string): Promise<number | undefined>;
-
-/**
  * A channel's public identifier, derived from its key. Pin's own format (a truncated
  * SHA-256 in a specific base32 alphabet), so it is derived in one place rather than
  * independently on each side — two sides disagreeing would name the same channel
@@ -179,11 +173,6 @@ export function channel_read_error_kind(message: string): string | undefined;
 export function channel_read_errors(): string[];
 
 /**
- * Re-sign a channel's current pointer to refresh its TTL, without minting a new object.
- */
-export function channel_republish_pointer(channel_key: Uint8Array, item_url: string): Promise<void>;
-
-/**
  * Read a channel from K alone. `undefined` when the locator resolves to nothing, which
  * is ordinary — unpublished, or aged off the DHT.
  *
@@ -192,18 +181,6 @@ export function channel_republish_pointer(channel_key: Uint8Array, item_url: str
  * it, or with a key climbed to as a member, which the open doc holds.
  */
 export function channel_resolve(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
-
-/**
- * What a channel's page shows to somebody holding only K: its profile JSON, or `undefined`
- * when nothing is published or the channel shows no page to non-members.
- */
-export function channel_resolve_profile(channel_key: Uint8Array, author: string): Promise<string | undefined>;
-
-/**
- * Where a channel's tallies are (`pin_curator::locate_tallies`), as JSON `{"url":…,
- * "held":…}`, or `undefined` when nothing is published and nothing is held.
- */
-export function channel_resolve_tallies_url(channel_key: Uint8Array, author: string, app_key_hex?: string | null): Promise<string | undefined>;
 
 /**
  * Seal a payload as a channel's author would, with nothing uploaded. The integration
@@ -1236,7 +1213,6 @@ export interface InitOutput {
     readonly channel_commit: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_deleted_pointer: () => [number, number];
     readonly channel_doc_namespaces: () => [number, number, number];
-    readonly channel_fetch_follower_count: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_id: (a: number, b: number) => [number, number, number, number];
     readonly channel_open: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_open_blob: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -1244,10 +1220,7 @@ export interface InitOutput {
     readonly channel_open_profile: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly channel_read_error_kind: (a: number, b: number) => [number, number];
     readonly channel_read_errors: () => [number, number];
-    readonly channel_republish_pointer: (a: number, b: number, c: number, d: number) => any;
     readonly channel_resolve: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-    readonly channel_resolve_profile: (a: number, b: number, c: number, d: number) => any;
-    readonly channel_resolve_tallies_url: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly channel_seal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly channel_seal_tallies: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly channel_sighting_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number, x: number) => [number, number, number, number];

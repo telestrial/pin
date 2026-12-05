@@ -19,11 +19,8 @@ import {
 } from '../core/types'
 import {
   type ChannelProfile,
-  isKeyNotHeld,
   readCachedManifest,
   readOwnManifest,
-  resolveChannelProfile,
-  resolveChannelViaLocator,
 } from '../lib/channelLocator'
 import { readDirectory } from '../lib/directories'
 import { formatBytes } from '../lib/format'
@@ -35,7 +32,7 @@ import { useItemBlobURL } from '../lib/hooks/useItemBytes'
 import { useModeration } from '../lib/hooks/useModeration'
 import { useDeletingPosts, usePublishing } from '../lib/hooks/usePending'
 import { useShownManifests } from '../lib/hooks/useShownManifests'
-import { type Visit, visitPerson } from '../lib/visit'
+import { readChannelNow, type Visit, visitPerson } from '../lib/visit'
 import { useAuthStore } from '../stores/auth'
 import { renderable, useFeedStore } from '../stores/feed'
 import { ChannelAvatar } from './channel/ChannelAvatar'
@@ -148,7 +145,8 @@ async function cachedChannels(
   return held.filter((c): c is ChannelEntry => c !== null)
 }
 
-/** Each advertised channel's manifest, read from the key their directory publishes.
+/** Each advertised channel's manifest, read by the Curator from the key their directory
+ *  publishes (`readChannelNow`: no view counted, what it names recorded).
  *
  *  Runs even for a channel a card already rendered from the cache — the same thing landing
  *  means for the profile above. `sub/` is only as fresh as the pull loop that fills it, and
@@ -157,8 +155,10 @@ async function cachedChannels(
  *  `held` is what is already on screen, and a channel whose re-read fails keeps its card:
  *  the network saying nothing is not the author saying the channel is gone. A channel in
  *  neither is dropped rather than failing the page — one missing hero card is a better
- *  answer than a profile that would not open. */
+ *  answer than a profile that would not open. A private channel this identity is not a
+ *  member of still has a page to show, from its profile. */
 async function resolveChannels(
+  appKeyHex: string,
   author: string,
   channels: { channelID: string; key: string; showOnProfile?: boolean }[],
   held: ChannelEntry[],
@@ -166,28 +166,19 @@ async function resolveChannels(
   const onScreen = new Map(held.map((c) => [c.channelID, c]))
   const resolved = await Promise.all(
     channels.map(async (c): Promise<ChannelEntry | null> => {
-      try {
-        const manifest = await resolveChannelViaLocator(c.key, author)
-        if (manifest)
-          return entry(c.channelID, c.key, manifest, c.showOnProfile)
-      } catch (err) {
-        // A private channel this identity is not a member of still has a page to show.
-        // Anything else falls through: an unreadable locator is a read failure, never an
-        // absence.
-        if (isKeyNotHeld(err)) {
-          const profile = await resolveChannelProfile(c.key, author).catch(
-            () => null,
-          )
-          if (profile)
-            return profileEntry(
-              c.channelID,
-              c.key,
-              author,
-              profile,
-              c.showOnProfile,
-            )
-        }
-      }
+      const read = await readChannelNow(appKeyHex, c.key, author).catch(
+        () => null,
+      )
+      if (read?.kind === 'read')
+        return entry(c.channelID, c.key, read.manifest, c.showOnProfile)
+      if (read?.kind === 'membersOnly')
+        return profileEntry(
+          c.channelID,
+          c.key,
+          author,
+          read.profile,
+          c.showOnProfile,
+        )
       return onScreen.get(c.channelID) ?? null
     }),
   )
@@ -423,7 +414,12 @@ export function HandleDirectory({
         })
       }
 
-      const ownChannels = await resolveChannels(handle, doc.channels, cached)
+      const ownChannels = await resolveChannels(
+        storedKeyHex,
+        handle,
+        doc.channels,
+        cached,
+      )
       if (!cancelled) {
         setState({
           kind: 'loaded',

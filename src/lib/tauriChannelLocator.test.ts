@@ -17,21 +17,6 @@ describe('the channel commands over Tauri', () => {
     invoke.mockClear()
   })
 
-  it('names an item URL as Tauri spells item_url', async () => {
-    const { makeTauriChannelLocator } = await import('./tauriChannelLocator')
-    const locator = await makeTauriChannelLocator()
-    const key = new Uint8Array([1, 2])
-
-    await locator.fetchFollowerCount(key, 'did:dht:a', 'sia://t')
-
-    expect(invoke.mock.calls).toEqual([
-      [
-        'channel_fetch_follower_count',
-        { channelKey: [1, 2], author: 'did:dht:a', itemUrl: 'sia://t' },
-      ],
-    ])
-  })
-
   it('names the follower audit as Tauri spells it', async () => {
     const { makeTauriChannelLocator } = await import('./tauriChannelLocator')
     const locator = await makeTauriChannelLocator()
@@ -54,11 +39,11 @@ describe('the channel commands over Tauri', () => {
     ])
   })
 
-  it('reads no count as null', async () => {
+  it('reads no audit as null', async () => {
     const { makeTauriChannelLocator } = await import('./tauriChannelLocator')
     const locator = await makeTauriChannelLocator()
     await expect(
-      locator.fetchFollowerCount(new Uint8Array(), 'did:dht:a', 'sia://t'),
+      locator.auditFollowers(new Uint8Array(), 'did:dht:a', 'ab', undefined),
     ).resolves.toBeNull()
   })
 })

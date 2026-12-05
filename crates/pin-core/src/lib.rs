@@ -2271,23 +2271,6 @@ pub async fn channel_resolve(
     }
 }
 
-/// What a channel's page shows to somebody holding only K: its profile JSON, or `undefined`
-/// when nothing is published or the channel shows no page to non-members.
-#[wasm_bindgen]
-pub async fn channel_resolve_profile(
-    channel_key: &[u8],
-    author: String,
-) -> Result<Option<String>, JsValue> {
-    let key = key32(channel_key)?;
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(eng.as_deref(), blobs.as_ref(), None);
-    let readers = eng.as_ref().map(|e| &e.readers);
-    pin_curator::resolve_channel_profile(&sia(), &holdings, readers, &key, &author)
-        .await
-        .map_err(je)
-}
-
 /// The profile a sealed manifest blob shows to somebody holding only K, or `undefined` when
 /// its tier keeps the profile under the content key. Pure: for a blob already in hand.
 #[wasm_bindgen]
@@ -2311,18 +2294,6 @@ fn holdings<'a>(
         doc: eng.zip(blobs).map(|(e, b)| (&e.doc, b, e.author_id)),
         app_key,
     }
-}
-
-/// Re-sign a channel's current pointer to refresh its TTL, without minting a new object.
-#[wasm_bindgen]
-pub async fn channel_republish_pointer(
-    channel_key: &[u8],
-    item_url: String,
-) -> Result<(), JsValue> {
-    let key = key32(channel_key)?;
-    pin_channel::republish_pointer(&key, &item_url)
-        .await
-        .map_err(je)
 }
 
 /// What a deleted channel's manifest locator names, for the int tier's fake locator.
@@ -2411,49 +2382,6 @@ pub fn channel_open(
     )
     .map_err(je)?;
     String::from_utf8(opened.payload).map_err(|_| JsValue::from_str("payload is not UTF-8"))
-}
-
-/// Where a channel's tallies are (`pin_curator::locate_tallies`), as JSON `{"url":…,
-/// "held":…}`, or `undefined` when nothing is published and nothing is held.
-#[wasm_bindgen]
-pub async fn channel_resolve_tallies_url(
-    channel_key: &[u8],
-    author: String,
-    app_key_hex: Option<String>,
-) -> Result<Option<String>, JsValue> {
-    let key = key32(channel_key)?;
-    let app_key = app_key_hex.as_deref().and_then(decode_app_key);
-    let eng = engine().ok();
-    let blobs = eng.as_ref().map(|e| (*e.blobs).clone());
-    let holdings = holdings(eng.as_deref(), blobs.as_ref(), app_key.as_ref());
-    let readers = eng.as_ref().map(|e| &e.readers);
-    pin_curator::locate_tallies(&holdings, readers, &key, &author)
-        .await
-        .map_err(je)?
-        .map(|at| {
-            serde_json::to_string(&at).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-        })
-        .transpose()
-}
-
-/// A channel's follower count from the head of its tallies at a URL already resolved for
-/// it, or `undefined` when they carry none — every channel's but a private one's.
-#[wasm_bindgen]
-pub async fn channel_fetch_follower_count(
-    channel_key: &[u8],
-    author: String,
-    item_url: String,
-) -> Result<Option<u32>, JsValue> {
-    let key = key32(channel_key)?;
-    pin_channel::fetch_follower_count(
-        &sia(),
-        &key,
-        &item_url,
-        pin_channel::Signer::Author(&author),
-    )
-    .await
-    .map(|n| n.map(saturate))
-    .map_err(je)
 }
 
 /// Who follows a private channel, read from its published tallies and checked: the

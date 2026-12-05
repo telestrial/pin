@@ -37,14 +37,18 @@ vi.mock('../lib/pkarr', async () =>
   (await import('./fakeModules')).fakePkarrModule(),
 )
 
-const resolveChannelViaLocator = vi.fn(
-  async (_key: string, _author: string): Promise<unknown> => null,
+// What the Curator's channel read answers: still opening until a case says otherwise.
+const readChannelNow = vi.fn(
+  async (_app: string, _key: string, _author: string): Promise<unknown> => ({
+    kind: 'opening',
+  }),
 )
-vi.mock('../lib/channelLocator', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/channelLocator')>()),
-  resolveChannelViaLocator: (key: string, author: string) =>
-    resolveChannelViaLocator(key, author),
+vi.mock('../lib/visit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/visit')>()),
+  readChannelNow: (app: string, key: string, author: string) =>
+    readChannelNow(app, key, author),
 }))
+const opens = { kind: 'read', freshness: 'fresh' } as const
 
 import {
   content_key_collection,
@@ -135,16 +139,18 @@ const invitations = () =>
 
 describe('integration: invitations in the sidebar', () => {
   let stop: () => void = () => {}
+  let myKey = ''
   beforeEach(async () => {
     resetAllStores()
     docStore.clear()
-    resolveChannelViaLocator.mockReset()
-    resolveChannelViaLocator.mockResolvedValue(null)
+    readChannelNow.mockReset()
+    readChannelNow.mockResolvedValue({ kind: 'opening' })
     const me = createFakeApp().createAccount({
       did: 'did:plc:me',
       handle: 'me.test',
     })
     mountAs(me)
+    myKey = me.appKeyHex
     stop = await settingsFromCurator(me)
     holdAlice()
   })
@@ -155,13 +161,13 @@ describe('integration: invitations in the sidebar', () => {
 
   it('accepts by watching the channel with the invitation’s key', async () => {
     invited()
-    resolveChannelViaLocator.mockResolvedValue(MANIFEST)
+    readChannelNow.mockResolvedValue({ ...opens, manifest: MANIFEST })
     sidebar()
 
     await waitFor(() =>
       expect(invitations().getByText('The back room')).toBeInTheDocument(),
     )
-    expect(resolveChannelViaLocator).toHaveBeenCalledWith(KEY, ALICE)
+    expect(readChannelNow).toHaveBeenCalledWith(myKey, KEY, ALICE)
     await waitFor(() =>
       expect(invitations().getByText('from @alice')).toBeInTheDocument(),
     )
@@ -197,7 +203,7 @@ describe('integration: invitations in the sidebar', () => {
 
     // The Curator climbs to the channel's key and writes it; that is what makes it
     // readable, and what the row is waiting on.
-    resolveChannelViaLocator.mockResolvedValue(MANIFEST)
+    readChannelNow.mockResolvedValue({ ...opens, manifest: MANIFEST })
     await putRecord(
       content_key_collection(),
       `${channel}:0;`,

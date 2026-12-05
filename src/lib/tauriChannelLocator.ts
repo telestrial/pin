@@ -5,11 +5,7 @@
 // serde derives the wasm path returns, so both hops deliver one shape and there is no
 // per-platform mapping to keep in step.
 
-import type {
-  ObjectAt,
-  PublishedLocator,
-  ResolvedLocator,
-} from './channelLocatorNative'
+import type { PublishedLocator, ResolvedLocator } from './channelLocatorNative'
 
 export async function makeTauriChannelLocator() {
   const { invoke } = await import('@tauri-apps/api/core')
@@ -38,12 +34,6 @@ export async function makeTauriChannelLocator() {
         appKeyHex,
       })) ?? null,
 
-    resolveProfile: async (channelKey: Uint8Array, author: string) =>
-      (await invoke<string | null>('channel_resolve_profile', {
-        channelKey: Array.from(channelKey),
-        author,
-      })) ?? null,
-
     openBlob: (
       channelKey: Uint8Array,
       author: string,
@@ -57,23 +47,6 @@ export async function makeTauriChannelLocator() {
         appKeyHex,
       }),
 
-    republishPointer: (channelKey: Uint8Array, itemURL: string) =>
-      invoke<void>('channel_republish_pointer', {
-        channelKey: Array.from(channelKey),
-        itemUrl: itemURL,
-      }),
-
-    resolveTalliesUrl: async (
-      channelKey: Uint8Array,
-      author: string,
-      appKeyHex: string | undefined,
-    ) =>
-      (await invoke<ObjectAt | null>('channel_resolve_tallies_url', {
-        channelKey: Array.from(channelKey),
-        author,
-        appKeyHex,
-      })) ?? null,
-
     auditFollowers: async (
       channelKey: Uint8Array,
       author: string,
@@ -85,17 +58,6 @@ export async function makeTauriChannelLocator() {
         author,
         appKeyHex,
         viewer,
-      })) ?? null,
-
-    fetchFollowerCount: async (
-      channelKey: Uint8Array,
-      author: string,
-      itemURL: string,
-    ) =>
-      (await invoke<number | null>('channel_fetch_follower_count', {
-        channelKey: Array.from(channelKey),
-        author,
-        itemUrl: itemURL,
       })) ?? null,
   }
 }

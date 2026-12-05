@@ -1,7 +1,7 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 import type { ChannelImage, ChannelManifest } from '../../core/types'
 import { type ChannelImageChange, command, stage } from '../../lib/api'
-import { makeLocatorReader } from '../../lib/channelLocator'
+import { makeCuratorChannelReader } from '../../lib/channelLocator'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
 import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
@@ -61,11 +61,12 @@ export function EditChannel({
       setLoading(false)
       return
     }
-    // Prefer the local cache; else read the channel via its locator.
+    // Prefer the feed's copy; else the Curator's, which holds every channel this identity
+    // owns.
     const cached = useFeedStore.getState().manifests[channelID]
     const load = cached
       ? Promise.resolve(cached)
-      : makeLocatorReader()('', channelID, channelKey)
+      : makeCuratorChannelReader()('', channelID, channelKey)
     load
       .then((manifest) => {
         if (cancelled) return

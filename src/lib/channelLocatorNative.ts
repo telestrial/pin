@@ -32,12 +32,8 @@
 import {
   channel_audit_followers,
   channel_commit,
-  channel_fetch_follower_count,
   channel_open_blob,
-  channel_republish_pointer,
   channel_resolve,
-  channel_resolve_profile,
-  channel_resolve_tallies_url,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
 import { inTauri } from './openExternal'
@@ -61,14 +57,6 @@ export type ResolvedLocator = {
   held: boolean
 }
 
-/** Where one of a channel's objects (its tallies, its conversations) is. `held` when read
- *  from a URL this identity held because the pointer named nothing or nobody answered:
- *  shown, never cached as current. Mirrors `pin_curator::ObjectAt`. */
-export type ObjectAt = {
-  url: string
-  held: boolean
-}
-
 /** The session-bound half of the round-trip, per platform. */
 interface ChannelLocatorTransport {
   commitOwnManifest(
@@ -87,18 +75,6 @@ interface ChannelLocatorTransport {
     blob: string,
     appKeyHex: string | undefined,
   ): Promise<string>
-  resolveProfile(channelKey: Uint8Array, author: string): Promise<string | null>
-  republishPointer(channelKey: Uint8Array, itemURL: string): Promise<void>
-  resolveTalliesUrl(
-    channelKey: Uint8Array,
-    author: string,
-    appKeyHex: string | undefined,
-  ): Promise<ObjectAt | null>
-  fetchFollowerCount(
-    channelKey: Uint8Array,
-    author: string,
-    itemURL: string,
-  ): Promise<number | null>
   auditFollowers(
     channelKey: Uint8Array,
     author: string,
@@ -144,23 +120,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
       await ensureWasm()
       return channel_open_blob(channelKey, author, blob, appKeyHex)
     },
-    resolveProfile: async (channelKey, author) => {
-      await ensureWasm()
-      return (await channel_resolve_profile(channelKey, author)) ?? null
-    },
-    republishPointer: async (channelKey, itemURL) => {
-      await ensureWasm()
-      return channel_republish_pointer(channelKey, itemURL)
-    },
-    resolveTalliesUrl: async (channelKey, author, appKeyHex) => {
-      await ensureWasm()
-      const json = await channel_resolve_tallies_url(
-        channelKey,
-        author,
-        appKeyHex,
-      )
-      return json === undefined ? null : (JSON.parse(json) as ObjectAt)
-    },
     auditFollowers: async (channelKey, author, appKeyHex, viewer) => {
       await ensureWasm()
       return (
@@ -170,13 +129,6 @@ async function buildTransport(): Promise<ChannelLocatorTransport> {
           appKeyHex,
           viewer,
         )) ?? null
-      )
-    },
-    fetchFollowerCount: async (channelKey, author, itemURL) => {
-      await ensureWasm()
-      return (
-        (await channel_fetch_follower_count(channelKey, author, itemURL)) ??
-        null
       )
     },
   }
@@ -212,52 +164,6 @@ export async function resolveLocator(
     author,
     await appKeyHex(),
   )
-}
-
-/** What a channel's page shows to somebody holding only K: its profile JSON, checked
- *  against `author`. Null when nothing is published, or when the channel shows no page to
- *  anyone who is not a member. */
-export async function resolveProfile(
-  channelKey: Uint8Array,
-  author: string,
-): Promise<string | null> {
-  return (await transport()).resolveProfile(channelKey, author)
-}
-
-/** Re-sign a channel's current pointer to refresh its TTL, minting no new object. */
-export async function republishPointer(
-  channelKey: Uint8Array,
-  itemURL: string,
-): Promise<void> {
-  return (await transport()).republishPointer(channelKey, itemURL)
-}
-
-/** Where a channel's tallies are, read along the ladder (`pin_curator::locate_tallies`), or
- *  null when none are published and none are held — which is ordinary and common, since a
- *  channel nobody has endorsed has no tallies object.
- *
- *  Split from the fetch because the URL is a content address: a caller holding the one it
- *  last read knows from this alone that the counts are unchanged, and skips the download. */
-export async function resolveTalliesUrl(
-  channelKey: Uint8Array,
-  author: string,
-): Promise<ObjectAt | null> {
-  return (await transport()).resolveTalliesUrl(
-    channelKey,
-    author,
-    await appKeyHex(),
-  )
-}
-
-/** A channel's follower count from the head of its tallies at a URL already resolved for
- *  it — what somebody holding only K may know of a private channel. Null when the tallies
- *  carry none, which is every channel's but a private one's. */
-export async function fetchFollowerCount(
-  channelKey: Uint8Array,
-  author: string,
-  itemURL: string,
-): Promise<number | null> {
-  return (await transport()).fetchFollowerCount(channelKey, author, itemURL)
 }
 
 /** Who follows a private channel, read from its published tallies and checked by

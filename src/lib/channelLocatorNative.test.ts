@@ -19,13 +19,11 @@ const commitOwnManifest = vi.fn(async () => ({
   itemURL: 'sia://x',
 }))
 const resolveLocator = vi.fn(async () => null)
-const republishPointer = vi.fn(async () => {})
 
 vi.mock('./tauriChannelLocator', () => ({
   makeTauriChannelLocator: async () => ({
     commitOwnManifest,
     resolveLocator,
-    republishPointer,
   }),
 }))
 
@@ -41,9 +39,6 @@ vi.mock('../../crates/pin-core/pkg/pin_core.js', () => ({
     throw new Error('reached wasm on desktop')
   },
   channel_resolve: () => {
-    throw new Error('reached wasm on desktop')
-  },
-  channel_republish_pointer: () => {
     throw new Error('reached wasm on desktop')
   },
   channel_open_blob: () => 'ignored',
@@ -63,7 +58,7 @@ describe('the channel round-trip under Tauri', () => {
     expect(commitOwnManifest).toHaveBeenCalledWith('00'.repeat(32), key, '{}')
   })
 
-  it('resolves and republishes through the native backend too', async () => {
+  it('resolves through the native backend too', async () => {
     const mod = await import('./channelLocatorNative')
     // The session's AppKey rides along, so a channel only its members may read opens with
     // the key the doc holds for it.
@@ -72,8 +67,6 @@ describe('the channel round-trip under Tauri', () => {
     useAuthStore.setState({ storedKeyHex: appKeyHex })
     const key = new Uint8Array(32)
     await expect(mod.resolveLocator(key, 'did:dht:x')).resolves.toBeNull()
-    await expect(mod.republishPointer(key, 'sia://x')).resolves.toBeUndefined()
     expect(resolveLocator).toHaveBeenCalledWith(key, 'did:dht:x', appKeyHex)
-    expect(republishPointer).toHaveBeenCalledWith(key, 'sia://x')
   })
 })

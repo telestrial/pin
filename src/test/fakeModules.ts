@@ -260,30 +260,6 @@ export function fakeChannelLocatorNativeModule() {
       }
     },
 
-    resolveProfile: async (channelKey: Uint8Array, author: string) => {
-      await ensureWasm()
-      const world = getCurrentWorld()
-      const picked = pickManifestURL(channelKey)
-      if (picked.kind === 'unknown') throw new Error('nobody answered')
-      if (picked.kind !== 'url') return null
-      const itemURL = picked.url
-      const bytes = world.objects.get(fakeObjectID(itemURL) ?? '')?.bytes
-      if (!bytes) throw new Error(`Object not found: ${itemURL}`)
-      return (
-        channel_open_profile(
-          channelKey,
-          author,
-          new TextDecoder().decode(bytes),
-        ) ?? null
-      )
-    },
-
-    republishPointer: async (channelKey: Uint8Array, itemURL: string) => {
-      getCurrentWorld().pkarr.set(locatorKeyFor(channelKey), [
-        { name: '_c0', value: itemURL },
-      ])
-    },
-
     openBlob: async (channelKey: Uint8Array, author: string, blob: string) =>
       channel_open_blob(channelKey, author, blob, undefined),
 
@@ -306,6 +282,30 @@ export function fakeChannelLocatorNativeModule() {
       return channel_open(
         channelKey,
         'tallies',
+        author,
+        new TextDecoder().decode(bytes),
+      )
+    },
+
+    resolveConversationsUrl: async (channelKey: Uint8Array) => {
+      const picked = pickConversationsURL(channelKey)
+      if (picked.kind === 'unknown') throw new Error('nobody answered')
+      if (picked.kind !== 'url') return null
+      return { url: picked.url, held: picked.freshness === 'held' }
+    },
+
+    fetchConversations: async (
+      channelKey: Uint8Array,
+      author: string,
+      itemURL: string,
+    ) => {
+      const world = getCurrentWorld()
+      const id = fakeObjectID(itemURL) ?? ''
+      const bytes = world.objects.get(id)?.bytes
+      if (!bytes) throw new Error(`Object not found: ${itemURL}`)
+      return channel_open(
+        channelKey,
+        'conversations',
         author,
         new TextDecoder().decode(bytes),
       )
@@ -350,48 +350,6 @@ export function fakeChannelLocatorNativeModule() {
         audit.problems = audit.problems.filter((p) => p !== 'you')
       }
       return JSON.stringify(audit)
-    },
-
-    fetchFollowerCount: async (
-      channelKey: Uint8Array,
-      author: string,
-      itemURL: string,
-    ) => {
-      const bytes = getCurrentWorld().objects.get(
-        fakeObjectID(itemURL) ?? '',
-      )?.bytes
-      if (!bytes) throw new Error(`Object not found: ${itemURL}`)
-      return (
-        channel_open_follower_count(
-          channelKey,
-          author,
-          new TextDecoder().decode(bytes),
-        ) ?? null
-      )
-    },
-
-    resolveConversationsUrl: async (channelKey: Uint8Array) => {
-      const picked = pickConversationsURL(channelKey)
-      if (picked.kind === 'unknown') throw new Error('nobody answered')
-      if (picked.kind !== 'url') return null
-      return { url: picked.url, held: picked.freshness === 'held' }
-    },
-
-    fetchConversations: async (
-      channelKey: Uint8Array,
-      author: string,
-      itemURL: string,
-    ) => {
-      const world = getCurrentWorld()
-      const id = fakeObjectID(itemURL) ?? ''
-      const bytes = world.objects.get(id)?.bytes
-      if (!bytes) throw new Error(`Object not found: ${itemURL}`)
-      return channel_open(
-        channelKey,
-        'conversations',
-        author,
-        new TextDecoder().decode(bytes),
-      )
     },
   }
 }
