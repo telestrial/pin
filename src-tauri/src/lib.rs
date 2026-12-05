@@ -172,12 +172,7 @@ pub fn run() {
             curator::curator_deliver_probe,
             curator::curator_start_sync,
             sia::sia_connect,
-            sia::sia_upload_item,
-            sia::sia_upload_items_packed,
             sia::sia_download_item,
-            sia::sia_resolve_object_id,
-            sia::sia_delete_object,
-            sia::sia_prune_slabs,
             channel::channel_audit_followers,
             curator::curator_activity_page,
             curator::curator_mention_candidates,
@@ -190,8 +185,6 @@ pub fn run() {
             curator::access_approve,
             curator::access_deny,
             curator::members_remove,
-            sia::sia_list_pinned_objects,
-            sia::sia_get_object_slabs,
             tray::quit_app,
         ])
         // Closing the window hides it to the tray; the Curator keeps running.

@@ -3309,17 +3309,6 @@ fn sia() -> Arc<pin_sia::Session> {
     })
 }
 
-/// Bridge a JS callback into the shard-progress hook, so upload progress bars keep
-/// working across this boundary. A throwing callback is swallowed: it drives a
-/// progress bar, and letting it abort an upload in flight would be a poor trade.
-fn shard_callback(f: Option<js_sys::Function>) -> Option<pin_sia::ShardCallback> {
-    f.map(|f| -> pin_sia::ShardCallback {
-        std::sync::Arc::new(move || {
-            let _ = f.call0(&JsValue::NULL);
-        })
-    })
-}
-
 // -- connect flow --------------------------------------------------------------
 
 /// Restore a session from a stored AppKey. `false` means the indexer does not
@@ -3418,95 +3407,9 @@ pub fn sia_validate_recovery_phrase(phrase: &str) -> Result<(), JsValue> {
 // -- byte I/O ------------------------------------------------------------------
 
 #[wasm_bindgen]
-pub async fn sia_upload_item(
-    bytes: Vec<u8>,
-    on_shard: Option<js_sys::Function>,
-) -> Result<String, JsValue> {
-    let uploaded = sia()
-        .upload_item(bytes, None, shard_callback(on_shard))
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&uploaded).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
-
-/// Bin-pack several objects into shared slabs, preserving input order.
-///
-/// Takes a JS array of `Uint8Array` rather than a framed blob: framing exists on the
-/// desktop only because a raw IPC body is a single blob, which is not a constraint
-/// here.
-#[wasm_bindgen]
-pub async fn sia_upload_items_packed(
-    items: js_sys::Array,
-    on_shard: Option<js_sys::Function>,
-) -> Result<String, JsValue> {
-    let mut buffers = Vec::with_capacity(items.length() as usize);
-    for value in items.iter() {
-        let bytes = value
-            .dyn_into::<js_sys::Uint8Array>()
-            .map_err(|_| JsValue::from_str("packed upload expects an array of Uint8Array"))?;
-        buffers.push(bytes.to_vec());
-    }
-    let uploaded = sia()
-        .upload_items_packed(buffers, shard_callback(on_shard))
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&uploaded).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
-
-#[wasm_bindgen]
 pub async fn sia_download_item(url: String) -> Result<Vec<u8>, JsValue> {
     sia()
         .download_item(&url)
         .await
         .map_err(|e| JsValue::from_str(&e))
-}
-
-// -- custody -------------------------------------------------------------------
-
-#[wasm_bindgen]
-pub async fn sia_resolve_object_id(url: String) -> Result<String, JsValue> {
-    sia()
-        .resolve_object_id(&url)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
-#[wasm_bindgen]
-pub async fn sia_delete_object(id: String) -> Result<(), JsValue> {
-    sia()
-        .delete_object(&id)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
-#[wasm_bindgen]
-pub async fn sia_prune_slabs() -> Result<(), JsValue> {
-    sia().prune_slabs().await.map_err(|e| JsValue::from_str(&e))
-}
-
-// -- accounting ----------------------------------------------------------------
-
-#[wasm_bindgen]
-pub async fn sia_list_pinned_objects() -> Result<String, JsValue> {
-    let objects = sia()
-        .list_pinned_objects()
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&objects).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
-
-/// One object's slabs by id, as JSON. `None` when it is not in scope — a normal
-/// answer (repack asks about references that may already be gone), not an error.
-#[wasm_bindgen]
-pub async fn sia_get_object_slabs(id: String) -> Result<Option<String>, JsValue> {
-    let found = sia()
-        .get_object_slabs(&id)
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    match found {
-        Some(info) => serde_json::to_string(&info)
-            .map(Some)
-            .map_err(|e| JsValue::from_str(&format!("encode: {e}"))),
-        None => Ok(None),
-    }
 }

@@ -788,28 +788,16 @@ export function sia_app_key_hex(): Promise<string | undefined>;
  */
 export function sia_connect(app_key_hex: string, indexer_url: string): Promise<boolean>;
 
-export function sia_delete_object(id: string): Promise<void>;
-
 export function sia_download_item(url: string): Promise<Uint8Array>;
 
 export function sia_generate_recovery_phrase(): string;
 
-/**
- * One object's slabs by id, as JSON. `None` when it is not in scope — a normal
- * answer (repack asks about references that may already be gone), not an error.
- */
-export function sia_get_object_slabs(id: string): Promise<string | undefined>;
-
 export function sia_is_connected(): Promise<boolean>;
-
-export function sia_list_pinned_objects(): Promise<string>;
 
 /**
  * Whether a phrase is that existing account's. Registers nothing.
  */
 export function sia_matches_existing_app_key(mnemonic: string): Promise<boolean>;
-
-export function sia_prune_slabs(): Promise<void>;
 
 /**
  * The public key for an AppKey, as `ed25519:<hex>`.
@@ -833,19 +821,6 @@ export function sia_register(mnemonic: string): Promise<string>;
  * Begin a connection and return the URL the user approves at.
  */
 export function sia_request_connection(indexer_url: string): Promise<string>;
-
-export function sia_resolve_object_id(url: string): Promise<string>;
-
-export function sia_upload_item(bytes: Uint8Array, on_shard?: Function | null): Promise<string>;
-
-/**
- * Bin-pack several objects into shared slabs, preserving input order.
- *
- * Takes a JS array of `Uint8Array` rather than a framed blob: framing exists on the
- * desktop only because a raw IPC body is a single blob, which is not a constraint
- * here.
- */
-export function sia_upload_items_packed(items: Array<any>, on_shard?: Function | null): Promise<string>;
 
 /**
  * `Ok` for a well-formed phrase; the error carries why, for inline validation.
@@ -1257,21 +1232,14 @@ export interface InitOutput {
     readonly share_channel_doc: (a: number, b: number) => any;
     readonly sia_app_key_hex: () => any;
     readonly sia_connect: (a: number, b: number, c: number, d: number) => any;
-    readonly sia_delete_object: (a: number, b: number) => any;
     readonly sia_download_item: (a: number, b: number) => any;
     readonly sia_generate_recovery_phrase: () => [number, number];
-    readonly sia_get_object_slabs: (a: number, b: number) => any;
     readonly sia_is_connected: () => any;
-    readonly sia_list_pinned_objects: () => any;
     readonly sia_matches_existing_app_key: (a: number, b: number) => any;
-    readonly sia_prune_slabs: () => any;
     readonly sia_public_key: (a: number, b: number) => [number, number, number, number];
     readonly sia_reconnecting: () => any;
     readonly sia_register: (a: number, b: number) => any;
     readonly sia_request_connection: (a: number, b: number) => any;
-    readonly sia_resolve_object_id: (a: number, b: number) => any;
-    readonly sia_upload_item: (a: number, b: number, c: number) => any;
-    readonly sia_upload_items_packed: (a: any, b: number) => any;
     readonly sia_validate_recovery_phrase: (a: number, b: number) => [number, number];
     readonly sia_wait_for_approval: () => any;
     readonly sighting_channel_rkey: (a: number, b: number) => [number, number];

@@ -1,39 +1,18 @@
-// SiaClient — the coarse Sia operation surface the app talks to.
+// SiaClient — what the screen reaches Sia for directly: an item's bytes by share URL.
 //
-// Two implementations satisfy it, and both now run the SAME Rust code underneath
-// (crates/pin-sia): the browser reaches it compiled to wasm through pin-core, the
-// desktop reaches it natively over Tauri IPC. What differs is the hop, not the
-// behaviour — so the walk, the descriptors and the connect flow can't drift between
-// them the way a TypeScript client and a Rust backend could.
+// Two implementations, both over the same Rust (crates/pin-sia): the browser through
+// pin-core's wasm, the desktop natively over Tauri IPC. Writing, deleting and listing are
+// the Curator's, through its commands and reads.
 //
-// DESIGN RULE — coarse ops, no live handles cross the boundary. An object handle
-// can't marshal over IPC, so every method takes and returns PLAIN serializable data
-// (URLs, ids, byte arrays, descriptors). That constraint is why the metering, repack
-// and reset walks read descriptors instead of holding handles, and it's what lets one
-// interface serve both hops.
-//
-// (Progress callbacks are the exception that has to be bridged rather than passed:
-// the wasm client hands JS functions across wasm-bindgen; a Tauri client would drive
-// them via events.)
-//
-// HAZARD worth knowing about, because it has already bitten: the descriptors arrive as
-// JSON, and `JSON.parse` is typed `any`, so a field the Rust side spells differently
-// deserializes to `undefined` with neither compiler objecting. The annotations below
-// state the expected shape but cannot verify it; the actual guard is a test over in
-// pin-sia that asserts the serialized key names.
+// The object descriptors below arrive from the Curator's `slabs` read as JSON, and
+// `JSON.parse` is typed `any`, so a field the Rust side spells differently deserializes
+// to `undefined` with neither compiler objecting. The guard is a test in pin-sia that
+// asserts the serialized key names.
 
 import {
-  sia_delete_object,
   sia_download_item,
-  sia_get_object_slabs,
-  sia_list_pinned_objects,
-  sia_prune_slabs,
   sia_public_key,
-  sia_resolve_object_id,
-  sia_upload_item,
-  sia_upload_items_packed,
 } from '../../crates/pin-core/pkg/pin_core.js'
-import type { UploadedItem } from './sia'
 import { ensureWasm } from './wasm'
 
 /** One slab's contribution to an object.
@@ -74,28 +53,10 @@ export type PinnedObjectInfo = {
 }
 
 export interface SiaClient {
-  // --- byte ops -----------------------------------------------------------
-  uploadItem(bytes: Uint8Array, onShard?: () => void): Promise<UploadedItem>
-  uploadItemsPacked(
-    items: Uint8Array[],
-    onShard?: () => void,
-  ): Promise<UploadedItem[]>
+  // Read an item's bytes by its share URL — what a screen shows. Everything that writes,
+  // deletes or lists is the Curator's.
   downloadItem(url: string): Promise<Uint8Array>
 
-  // --- custody ------------------------------------------------------------
-  // Resolve a share URL to its object id, without taking custody.
-  resolveObjectID(url: string): Promise<string>
-  deleteObject(id: string): Promise<void>
-  pruneSlabs(): Promise<void>
-
-  // --- enumeration (plain descriptors, no live handles) ---------------------
-  // Everything currently held in this scope. Powers the storage meter, the repack
-  // scope, full-reset enumeration and the slab inspector.
-  listPinnedObjects(): Promise<PinnedObjectInfo[]>
-  // One object's slabs by id (repack's per-ref lookup). null if not held.
-  getObjectSlabs(objectID: string): Promise<PinnedObjectInfo | null>
-
-  // --- identity -----------------------------------------------------------
   appKeyPublicKey(): string
 }
 
@@ -119,46 +80,10 @@ export async function readAppKeyPublicKey(appKeyHex: string): Promise<string> {
  *  remember an initialization step. */
 export function makeWasmSiaClient(publicKey: string): SiaClient {
   return {
-    uploadItem: async (bytes, onShard) => {
-      await ensureWasm()
-      return JSON.parse(await sia_upload_item(bytes, onShard)) as UploadedItem
-    },
-    uploadItemsPacked: async (items, onShard) => {
-      await ensureWasm()
-      return JSON.parse(
-        await sia_upload_items_packed(items, onShard),
-      ) as UploadedItem[]
-    },
     downloadItem: async (url) => {
       await ensureWasm()
       return sia_download_item(url)
     },
-
-    resolveObjectID: async (url) => {
-      await ensureWasm()
-      return sia_resolve_object_id(url)
-    },
-    deleteObject: async (id) => {
-      await ensureWasm()
-      return sia_delete_object(id)
-    },
-    pruneSlabs: async () => {
-      await ensureWasm()
-      return sia_prune_slabs()
-    },
-
-    listPinnedObjects: async () => {
-      await ensureWasm()
-      return JSON.parse(await sia_list_pinned_objects()) as PinnedObjectInfo[]
-    },
-    getObjectSlabs: async (objectID) => {
-      await ensureWasm()
-      const found = await sia_get_object_slabs(objectID)
-      return found === undefined
-        ? null
-        : (JSON.parse(found) as PinnedObjectInfo)
-    },
-
     appKeyPublicKey: () => publicKey,
   }
 }

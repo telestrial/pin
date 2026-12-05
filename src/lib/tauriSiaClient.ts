@@ -1,33 +1,11 @@
-// The DESKTOP SiaClient — native Sia I/O over the Rust `sia_storage` backend
-// (src-tauri/src/sia.rs), reached via Tauri IPC. Satisfies the same `SiaClient`
-// interface as the web WASM client, so nothing downstream changes; the fork lives
-// in connectSiaClient.ts, which dynamically imports this module only under Tauri
-// (so `@tauri-apps/api` never enters the web bundle).
+// The desktop SiaClient: item bytes read natively by the Rust backend
+// (src-tauri/src/sia.rs) over Tauri IPC. The fork lives in connectSiaClient.ts, which
+// imports this module only under Tauri, so `@tauri-apps/api` never enters the web bundle.
 //
-// This is what fixes the WebView2 `download` wart — the byte-stream read happens
-// natively in Rust, not in the webview's WASM SDK.
+// Reading natively is also what gets round WebView2, which rejects the SDK's
+// byte-stream download.
 
-import type { UploadedItem } from '../core/sia'
-import type { PinnedObjectInfo, SiaClient } from '../core/siaClient'
-
-// Frame N buffers into one raw payload — [u32 count][u32 len][bytes]...
-// little-endian — since a raw IPC body is a single blob. Rust's `unframe` splits
-// it back. Keeps packed uploads on the raw path (no base64) like single uploads.
-function frameBuffers(items: Uint8Array[]): Uint8Array {
-  const total = 4 + items.reduce((n, b) => n + 4 + b.length, 0)
-  const out = new Uint8Array(total)
-  const dv = new DataView(out.buffer)
-  let off = 0
-  dv.setUint32(off, items.length, true)
-  off += 4
-  for (const b of items) {
-    dv.setUint32(off, b.length, true)
-    off += 4
-    out.set(b, off)
-    off += b.length
-  }
-  return out
-}
+import type { SiaClient } from '../core/siaClient'
 
 export async function makeTauriSiaClient(
   appKeyHex: string,
@@ -40,38 +18,10 @@ export async function makeTauriSiaClient(
   await invoke('sia_connect', { appKeyHex, indexerUrl: indexerURL })
 
   return {
-    // NOTE: onShard progress callbacks aren't marshalled over IPC in this first
-    // cut — the upload still completes; per-shard progress bars just won't tick on
-    // desktop. A Tauri event channel can drive them later.
-    uploadItem: async (bytes) => {
-      // Pass the Uint8Array as the payload → Tauri sends it as a raw request body
-      // (no JSON number-array / base64 blow-up), read on the Rust side as InvokeBody::Raw.
-      // The result already IS an UploadedItem — pin-sia stamps the content hash while
-      // it holds the plaintext, so there is nothing left to add on this side.
-      return invoke<UploadedItem>('sia_upload_item', bytes)
-    },
-    uploadItemsPacked: async (items) => {
-      return invoke<UploadedItem[]>(
-        'sia_upload_items_packed',
-        frameBuffers(items),
-      )
-    },
     downloadItem: async (url) => {
       const buf = await invoke<ArrayBuffer>('sia_download_item', { url })
       return new Uint8Array(buf)
     },
-
-    resolveObjectID: (url) => invoke<string>('sia_resolve_object_id', { url }),
-    deleteObject: (id) => invoke<void>('sia_delete_object', { id }),
-    pruneSlabs: () => invoke<void>('sia_prune_slabs'),
-
-    listPinnedObjects: () =>
-      invoke<PinnedObjectInfo[]>('sia_list_pinned_objects'),
-    getObjectSlabs: (objectID) =>
-      invoke<PinnedObjectInfo | null>('sia_get_object_slabs', {
-        objectId: objectID,
-      }),
-
     appKeyPublicKey: () => publicKey,
   }
 }
