@@ -80,7 +80,6 @@ export function usePortalResolution() {
           // read; keeping it any longer would start skipping the directory read that
           // tells us whether the author still advertises the channel at all.
           const resolver = makePortalResolver(
-            appKeyHex,
             heldChannels(),
             // A portal to a comment reads the comment out of what the HOST publishes: the
             // cache the pull loop keeps for anything read, or what the resolver's own read of

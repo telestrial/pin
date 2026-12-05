@@ -59,7 +59,7 @@ function useInvitedChannel(i: Invitation): ChannelManifest | null {
     // Read by the Curator, counting no view. Anything but a read — still opening, nobody
     // answering — is a key not climbed to yet as far as this row is concerned: try again.
     const attempt = () =>
-      readChannelNow(appKeyHex, channelKey, author)
+      readChannelNow(channelKey, author)
         .then((read) => {
           if (read.kind !== 'read') return
           opened.set(channelID, read.manifest)

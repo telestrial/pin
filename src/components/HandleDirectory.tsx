@@ -158,7 +158,6 @@ async function cachedChannels(
  *  answer than a profile that would not open. A private channel this identity is not a
  *  member of still has a page to show, from its profile. */
 async function resolveChannels(
-  appKeyHex: string,
   author: string,
   channels: { channelID: string; key: string; showOnProfile?: boolean }[],
   held: ChannelEntry[],
@@ -166,9 +165,7 @@ async function resolveChannels(
   const onScreen = new Map(held.map((c) => [c.channelID, c]))
   const resolved = await Promise.all(
     channels.map(async (c): Promise<ChannelEntry | null> => {
-      const read = await readChannelNow(appKeyHex, c.key, author).catch(
-        () => null,
-      )
+      const read = await readChannelNow(c.key, author).catch(() => null)
       if (read?.kind === 'read')
         return entry(c.channelID, c.key, read.manifest, c.showOnProfile)
       if (read?.kind === 'membersOnly')
@@ -377,7 +374,7 @@ export function HandleDirectory({
       // The index is only ever as fresh as the crawl's last pass, so a rename, a new
       // channel or a channel withdrawn shows up on this page only if it goes and looks.
       // The Curator reads and records in one go, so the next landing is a doc read.
-      const visit = await visitPerson(storedKeyHex, handle).catch(
+      const visit = await visitPerson(handle).catch(
         (err): Visit => ({
           kind: 'unreachable',
           reason: err instanceof Error ? err.message : String(err),
@@ -414,12 +411,7 @@ export function HandleDirectory({
         })
       }
 
-      const ownChannels = await resolveChannels(
-        storedKeyHex,
-        handle,
-        doc.channels,
-        cached,
-      )
+      const ownChannels = await resolveChannels(handle, doc.channels, cached)
       if (!cancelled) {
         setState({
           kind: 'loaded',

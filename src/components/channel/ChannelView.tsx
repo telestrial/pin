@@ -123,7 +123,7 @@ function useBrowsedChannel(
     // The Curator reads it and records the sighting; the page shows what it found. A read
     // that reached nobody says nothing about the channel, so the page says it could not
     // look rather than showing an empty channel or a closed door.
-    visitChannel(appKeyHex, channelKey, author)
+    visitChannel(channelKey, author)
       .then((visit) => {
         if (cancelled) return
         switch (visit.kind) {

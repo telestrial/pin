@@ -27,14 +27,13 @@ vi.mock('../lib/pkarr', async () =>
 // What the Curator answers a visit with. Which answer a read comes to is Rust's
 // (`visit_channel`); this file is about what the page shows for each.
 const visitChannel = vi.fn(
-  async (_hex: string, _key: string, _author: string): Promise<unknown> => ({
+  async (_key: string, _author: string): Promise<unknown> => ({
     kind: 'absent',
   }),
 )
 vi.mock('../lib/visit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/visit')>()),
-  visitChannel: (hex: string, key: string, author: string) =>
-    visitChannel(hex, key, author),
+  visitChannel: (key: string, author: string) => visitChannel(key, author),
 }))
 
 import {

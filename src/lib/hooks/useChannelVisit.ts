@@ -37,11 +37,11 @@ export function useChannelVisit(
         record?.channels.find((c) => c.channelID === channelID)?.key
       let key = advertised(await readDirectory(appKeyHex, author))
       if (!key) {
-        const read = await visitPerson(appKeyHex, author)
+        const read = await visitPerson(author)
         if (read.kind === 'read') key = advertised(read.record)
       }
       if (!key || cancelled) return
-      const visit = await visitChannel(appKeyHex, key, author)
+      const visit = await visitChannel(key, author)
       if (visit.kind === 'read') holdVisited(channelID, visit)
     })().catch((e) => console.warn('could not visit the channel:', e))
     return () => {

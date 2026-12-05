@@ -204,11 +204,11 @@ describe('integration: a channel whose author has gone offline', () => {
   it('shows the counts read last when the tallies pointer has expired', async () => {
     const counts = { 'subject-1': { kinds: { like: { count: 2 } } } }
     publishFakeTallies(THEIR_APP_KEY, channelKeyFromBase64(KEY), counts)
-    const first = await visitChannel(me.appKeyHex, KEY, THEM)
+    const first = await visitChannel(KEY, THEM)
     expect(first.kind === 'read' && first.tallies).toEqual(counts)
 
     expireFakeTallies(channelKeyFromBase64(KEY))
-    const held = await visitChannel(me.appKeyHex, KEY, THEM)
+    const held = await visitChannel(KEY, THEM)
     expect(held.kind === 'read' && held.tallies).toEqual(counts)
   })
 
@@ -221,11 +221,11 @@ describe('integration: a channel whose author has gone offline', () => {
       },
     }
     publishFakeConversations(THEIR_APP_KEY, channelKeyFromBase64(KEY), words)
-    const first = await visitChannel(me.appKeyHex, KEY, THEM)
+    const first = await visitChannel(KEY, THEM)
     expect(first.kind === 'read' && first.conversations).toEqual(words)
 
     expireFakeConversations(channelKeyFromBase64(KEY))
-    const held = await visitChannel(me.appKeyHex, KEY, THEM)
+    const held = await visitChannel(KEY, THEM)
     expect(held.kind === 'read' && held.conversations).toEqual(words)
   })
 

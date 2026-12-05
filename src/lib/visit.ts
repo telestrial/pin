@@ -1,25 +1,15 @@
-// A page landing on somebody, or on a channel, on both platforms.
+// A page landing on somebody, or on a channel: the Curator's `person` and `channel-by-key`
+// reads (`pin_curator::api::Read`).
 //
-// The Curator reads them now (`pin_curator::visit_person`), through the crawl's network so
-// their own instances are asked first, records what it read in the crawl's index, and
-// answers with it — one read where the page used to resolve and download on its own and
-// then ask the crawl to read the same person again. From the tab's own engine in a
-// browser, from the native Curator over IPC on desktop.
+// The Curator reads them now, through the crawl's network so their own instances are asked
+// first, records what it read in the crawl's index, and answers with it.
 
-import {
-  look_up_person,
-  visit_channel,
-  visit_person,
-} from '../../crates/pin-core/pkg/pin_core.js'
-import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
-import { ensureWasm } from '../core/wasm'
+import { read } from './api'
 import type { Conversation } from './channelConversations'
 import type { ChannelProfile } from './channelLocator'
 import type { Aggregate } from './channelTallies'
 import type { DirectoryRecord } from './directories'
-import { openDocs } from './docs'
-import { inTauri } from './openExternal'
 
 /** What reading somebody found. `absent` is somebody answering that they publish no
  *  directory; `unreachable` is nobody answering, which says nothing about them. A `held`
@@ -33,37 +23,20 @@ export type Visit =
 
 /** A page landing on somebody (`pin_curator::visit_person`): read along the ladder,
  *  recorded, and counted as looking at them. */
-export async function visitPerson(
-  appKeyHex: string,
-  did: string,
-): Promise<Visit> {
-  return readPerson(appKeyHex, did, 'curator_visit_person', visit_person)
+export async function visitPerson(did: string): Promise<Visit> {
+  return readPerson(did, true)
 }
 
 /** Read somebody for a screen that is not looking at them — a name, a portal, a follow
  *  (`pin_curator::look_up_person`): as `visitPerson`, counted as no look. */
-export async function lookUpPerson(
-  appKeyHex: string,
-  did: string,
-): Promise<Visit> {
-  return readPerson(appKeyHex, did, 'curator_look_up_person', look_up_person)
+export async function lookUpPerson(did: string): Promise<Visit> {
+  return readPerson(did, false)
 }
 
-async function readPerson(
-  appKeyHex: string,
-  did: string,
-  command: string,
-  inTab: (appKeyHex: string, did: string) => Promise<string>,
-): Promise<Visit> {
-  if (inTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    return JSON.parse(
-      await invoke<string>(command, { appKeyHex, did }),
-    ) as Visit
-  }
-  await openDocs(appKeyHex)
-  await ensureWasm()
-  return JSON.parse(await inTab(appKeyHex, did)) as Visit
+async function readPerson(did: string, view: boolean): Promise<Visit> {
+  const answer = await read({ read: 'person', did, view })
+  if (answer.error) throw new Error(answer.error.message)
+  return answer.ok
 }
 
 /** How current a read is (`pin_curator::Freshness`): `fresh` when the channel's pointer
@@ -106,45 +79,33 @@ export type GoneWhy =
 /** A page landing on a channel: the Curator reads it, records the sighting, and answers
  *  with what it found — on a read, with the counts and conversations its posts show. */
 export async function visitChannel(
-  appKeyHex: string,
-  channelKeyB64: string,
+  channelKey: string,
   author: string,
 ): Promise<ChannelVisit> {
-  return readChannel(appKeyHex, channelKeyB64, author, true)
+  return readChannel(channelKey, author, true)
 }
 
 /** A channel read by the Curator as a visit reads it, counting no view
  *  (`pin_curator::read_channel_now`): for a read no page landed on, such as a portal in a
  *  feed. */
 export async function readChannelNow(
-  appKeyHex: string,
-  channelKeyB64: string,
+  channelKey: string,
   author: string,
 ): Promise<ChannelVisit> {
-  return readChannel(appKeyHex, channelKeyB64, author, false)
+  return readChannel(channelKey, author, false)
 }
 
 async function readChannel(
-  appKeyHex: string,
-  channelKeyB64: string,
+  channelKey: string,
   author: string,
   view: boolean,
 ): Promise<ChannelVisit> {
-  const channelKey = channelKeyFromBase64(channelKeyB64)
-  if (inTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    return JSON.parse(
-      await invoke<string>('curator_visit_channel', {
-        appKeyHex,
-        channelKey: Array.from(channelKey),
-        author,
-        view,
-      }),
-    ) as ChannelVisit
-  }
-  await openDocs(appKeyHex)
-  await ensureWasm()
-  return JSON.parse(
-    await visit_channel(appKeyHex, channelKey, author, view),
-  ) as ChannelVisit
+  const answer = await read({
+    read: 'channel-by-key',
+    channelKey,
+    author,
+    view,
+  })
+  if (answer.error) throw new Error(answer.error.message)
+  return answer.ok
 }

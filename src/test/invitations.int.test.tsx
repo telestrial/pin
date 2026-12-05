@@ -39,14 +39,13 @@ vi.mock('../lib/pkarr', async () =>
 
 // What the Curator's channel read answers: still opening until a case says otherwise.
 const readChannelNow = vi.fn(
-  async (_app: string, _key: string, _author: string): Promise<unknown> => ({
+  async (_key: string, _author: string): Promise<unknown> => ({
     kind: 'opening',
   }),
 )
 vi.mock('../lib/visit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/visit')>()),
-  readChannelNow: (app: string, key: string, author: string) =>
-    readChannelNow(app, key, author),
+  readChannelNow: (key: string, author: string) => readChannelNow(key, author),
 }))
 const opens = { kind: 'read', freshness: 'fresh' } as const
 
@@ -139,7 +138,6 @@ const invitations = () =>
 
 describe('integration: invitations in the sidebar', () => {
   let stop: () => void = () => {}
-  let myKey = ''
   beforeEach(async () => {
     resetAllStores()
     docStore.clear()
@@ -150,7 +148,6 @@ describe('integration: invitations in the sidebar', () => {
       handle: 'me.test',
     })
     mountAs(me)
-    myKey = me.appKeyHex
     stop = await settingsFromCurator(me)
     holdAlice()
   })
@@ -167,7 +164,7 @@ describe('integration: invitations in the sidebar', () => {
     await waitFor(() =>
       expect(invitations().getByText('The back room')).toBeInTheDocument(),
     )
-    expect(readChannelNow).toHaveBeenCalledWith(myKey, KEY, ALICE)
+    expect(readChannelNow).toHaveBeenCalledWith(KEY, ALICE)
     await waitFor(() =>
       expect(invitations().getByText('from @alice')).toBeInTheDocument(),
     )

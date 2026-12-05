@@ -70,7 +70,7 @@ function resolve(
     if (held !== undefined) return held
     // Nothing held, so the Curator reads them — and records them, which makes the next
     // session a doc read. A name in a row is not somebody looking at them, so no visit.
-    const visit = await lookUpPerson(appKeyHex, didDht)
+    const visit = await lookUpPerson(didDht)
     if (visit.kind === 'unreachable') throw new Error(visit.reason)
     return visit.kind === 'read' && visit.record.profile
       ? displayable(visit.record.profile)

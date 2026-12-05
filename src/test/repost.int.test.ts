@@ -45,6 +45,7 @@ import {
   resolveChannelViaLocator,
 } from '../lib/channelLocator'
 import { readTally } from '../lib/channelTallies'
+import { openDocs } from '../lib/docs'
 import {
   commentRepostTargetFor,
   type HeldChannels,
@@ -155,12 +156,14 @@ describe('integration: resolving a portal', () => {
     // A different account holding no subscription and no key: everything the reader
     // learns, it learns from the author's own published directory.
     reader = app.createAccount({ did: 'did:reader', handle: 'reader' })
+    // The Curator reading here is the reader's.
+    void openDocs(reader.appKeyHex)
   })
 
   it('reads the post through the directory, with nothing subscribed', async () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
 
@@ -179,7 +182,6 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.appKeyHex,
       () => null,
       hostPublishes([
         { actor: COMMENTER, createdAt: SAID_AT, body: 'worth repeating' },
@@ -203,7 +205,6 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.appKeyHex,
       () => null,
       hostPublishes([
         {
@@ -225,7 +226,6 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
 
     const outcome = await makePortalResolver(
-      reader.appKeyHex,
       () => null,
       async () => null,
     ).resolve(commentPortal(channel.channelID, item))
@@ -241,7 +241,6 @@ describe('integration: resolving a portal', () => {
     let asked = false
 
     const outcome = await makePortalResolver(
-      reader.appKeyHex,
       () => null,
       async () => {
         asked = true
@@ -259,7 +258,7 @@ describe('integration: resolving a portal', () => {
     const { manifest } = await deletePublishedItem(current, item.id)
     await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('deleted')
@@ -272,7 +271,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unavailable')
@@ -283,7 +282,7 @@ describe('integration: resolving a portal', () => {
     await advertise([])
     await advertise([channel])
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('resolved')
@@ -295,7 +294,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     unpublishFakeDirectory(SOURCE_DID)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unreachable')
@@ -305,12 +304,10 @@ describe('integration: resolving a portal', () => {
     // Read once, so their record is held; then their packet is gone. What the held record
     // advertises still opens.
     const { channel, item } = await aChannelWorthReposting(author)
-    await makePortalResolver(reader.appKeyHex).resolve(
-      portal(channel.channelID, item),
-    )
+    await makePortalResolver().resolve(portal(channel.channelID, item))
     unpublishFakeDirectory(SOURCE_DID)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('resolved')
@@ -321,12 +318,10 @@ describe('integration: resolving a portal', () => {
     // from it says nothing about whether they share it.
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
-    await makePortalResolver(reader.appKeyHex).resolve(
-      portal(channel.channelID, item),
-    )
+    await makePortalResolver().resolve(portal(channel.channelID, item))
     unpublishFakeDirectory(SOURCE_DID)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unreachable')
@@ -338,7 +333,7 @@ describe('integration: resolving a portal', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     unpublishFakeLocator(channelKeyFromBase64(channel.channelKey))
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
     expect(outcome.state).toBe('unreachable')
@@ -353,7 +348,7 @@ describe('integration: resolving a portal', () => {
     const third = await publishTextPost(author, channel, 'and this')
 
     vi.mocked(lookUpPerson).mockClear()
-    const resolver = makePortalResolver(reader.appKeyHex)
+    const resolver = makePortalResolver()
     const outcomes = await Promise.all([
       resolver.resolve(portal(channel.channelID, second)),
       resolver.resolve(portal(channel.channelID, third)),
@@ -387,6 +382,8 @@ describe('integration: resolving a portal into a channel the reader already hold
     author = app.createAccount({ did: 'did:src', handle: 'src' })
     SOURCE_DID = author.didDht
     reader = app.createAccount({ did: 'did:reader', handle: 'reader' })
+    // The Curator reading here is the reader's.
+    void openDocs(reader.appKeyHex)
   })
 
   /** The reader's own K for that channel, which is what a subscription is: in the read
@@ -413,10 +410,9 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { channel, item } = await aChannelWorthReposting(author)
     unpublishFakeDirectory(SOURCE_DID)
 
-    const outcome = await makePortalResolver(
-      reader.appKeyHex,
-      subscribedTo(channel),
-    ).resolve(portal(channel.channelID, item))
+    const outcome = await makePortalResolver(subscribedTo(channel)).resolve(
+      portal(channel.channelID, item),
+    )
 
     expect(outcome.state).toBe('resolved')
   })
@@ -428,10 +424,9 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
 
-    const outcome = await makePortalResolver(
-      reader.appKeyHex,
-      subscribedTo(channel),
-    ).resolve(portal(channel.channelID, item))
+    const outcome = await makePortalResolver(subscribedTo(channel)).resolve(
+      portal(channel.channelID, item),
+    )
 
     expect(outcome.state).toBe('resolved')
   })
@@ -442,10 +437,9 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { manifest } = await deletePublishedItem(current, item.id)
     await commitChannelManifest(author.appKeyHex, channel.channelKey, manifest)
 
-    const outcome = await makePortalResolver(
-      reader.appKeyHex,
-      subscribedTo(channel),
-    ).resolve(portal(channel.channelID, item))
+    const outcome = await makePortalResolver(subscribedTo(channel)).resolve(
+      portal(channel.channelID, item),
+    )
 
     expect(outcome.state).toBe('deleted')
   })
@@ -458,7 +452,7 @@ describe('integration: resolving a portal into a channel the reader already hold
     unpublishFakeLocator(channelKeyFromBase64(channel.channelKey))
 
     vi.mocked(lookUpPerson).mockClear()
-    const outcome = await makePortalResolver(reader.appKeyHex, () => ({
+    const outcome = await makePortalResolver(() => ({
       channelKey: channel.channelKey,
       manifest: inHand,
     })).resolve(portal(channel.channelID, item))
@@ -472,10 +466,9 @@ describe('integration: resolving a portal into a channel the reader already hold
     const { channel, item } = await aChannelWorthReposting(author)
     await advertise([])
 
-    const outcome = await makePortalResolver(
-      reader.appKeyHex,
-      () => null,
-    ).resolve(portal(channel.channelID, item))
+    const outcome = await makePortalResolver(() => null).resolve(
+      portal(channel.channelID, item),
+    )
 
     expect(outcome.state).toBe('unavailable')
   })
@@ -493,6 +486,8 @@ describe('integration: a portal brings the source’s counts with it', () => {
     author = app.createAccount({ did: 'did:src', handle: 'src' })
     SOURCE_DID = author.didDht
     reader = app.createAccount({ did: 'did:reader', handle: 'reader' })
+    // The Curator reading here is the reader's.
+    void openDocs(reader.appKeyHex)
   })
 
   /** What the source author's own fold published about one of their posts. */
@@ -521,7 +516,7 @@ describe('integration: a portal brings the source’s counts with it', () => {
     const { channel, item } = await aChannelWorthReposting(author)
     await theyCount(channel, item, 3)
 
-    const outcome = await makePortalResolver(reader.appKeyHex).resolve(
+    const outcome = await makePortalResolver().resolve(
       portal(channel.channelID, item),
     )
 
@@ -543,7 +538,7 @@ describe('integration: a portal brings the source’s counts with it', () => {
     const second = await publishTextPost(author, channel, 'and this one')
 
     vi.mocked(readChannelNow).mockClear()
-    const resolver = makePortalResolver(reader.appKeyHex)
+    const resolver = makePortalResolver()
     await Promise.all([
       resolver.resolve(portal(channel.channelID, item)),
       resolver.resolve(portal(channel.channelID, second)),
@@ -568,7 +563,7 @@ describe('integration: a portal brings the source’s counts with it', () => {
     })
 
     vi.mocked(readChannelNow).mockClear()
-    const outcome = await makePortalResolver(reader.appKeyHex, () => ({
+    const outcome = await makePortalResolver(() => ({
       channelKey: channel.channelKey,
     })).resolve(portal(channel.channelID, item))
 

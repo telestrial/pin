@@ -171,7 +171,7 @@ export function ActivityView({
         onOwnPost ??
         (at && storedKeyHex
           ? await postAt(at, entries, (t) =>
-              makePortalResolver(storedKeyHex, heldChannels()).resolve(t),
+              makePortalResolver(heldChannels()).resolve(t),
             )
           : null)
       if (post) onOpenEntry(commentEntry(post, record))
@@ -183,7 +183,7 @@ export function ActivityView({
     void (async () => {
       const post = storedKeyHex
         ? await postAt(at, entries, (t) =>
-            makePortalResolver(storedKeyHex, heldChannels()).resolve(t),
+            makePortalResolver(heldChannels()).resolve(t),
           )
         : null
       if (post) onOpenEntry(post)

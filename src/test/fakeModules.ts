@@ -584,10 +584,10 @@ export function fakePkarrModule() {
 // unreachable, a packet naming no directory is absent, a blob that will not download is
 // unreachable, an unchanged record is not written again, and a miss with a record held
 // answers that record, held. A visit is the same read plus a person sighting.
-async function fakeLookUpPerson(appKeyHex: string, did: string) {
+async function fakeLookUpPerson(did: string) {
   await ensureWasm()
   const own = `did:dht:${pkarr_public_key(
-    derive_did_dht_seed(hexToBytes(appKeyHex)),
+    derive_did_dht_seed(hexToBytes(await fakeReaderKey())),
   )}`
   if (did === own) {
     return {
@@ -677,33 +677,31 @@ function fakeListedNow(
 export function fakeVisitModule() {
   return {
     lookUpPerson: fakeLookUpPerson,
-    visitPerson: async (appKeyHex: string, did: string) => {
-      const visit = await fakeLookUpPerson(appKeyHex, did)
-      if (visit.kind === 'read') {
-        const seen = person_sighting_after(
-          heldSighting(sighting_person_rkey(did)),
-          new Date().toISOString(),
-        )
-        if (seen) await putSighting(sighting_person_rkey(did), seen)
-      }
-      return visit
-    },
-
+    visitPerson: fakeVisitPerson,
     // The reading over the fake world, through the fake channel round-trip; what the visit
     // records is Rust's own rule (`channel_sighting_after`).
-    visitChannel: (appKeyHex: string, channelKeyB64: string, author: string) =>
-      fakeReadChannel(appKeyHex, channelKeyB64, author, true),
-    readChannelNow: (
-      appKeyHex: string,
-      channelKeyB64: string,
-      author: string,
-    ) => fakeReadChannel(appKeyHex, channelKeyB64, author, false),
+    visitChannel: (channelKeyB64: string, author: string) =>
+      fakeReadChannel(channelKeyB64, author, true),
+    readChannelNow: (channelKeyB64: string, author: string) =>
+      fakeReadChannel(channelKeyB64, author, false),
   }
+}
+
+/** `visit_person`: `look_up_person`, and the sighting a read leaves. */
+async function fakeVisitPerson(did: string) {
+  const visit = await fakeLookUpPerson(did)
+  if (visit.kind === 'read') {
+    const seen = person_sighting_after(
+      heldSighting(sighting_person_rkey(did)),
+      new Date().toISOString(),
+    )
+    if (seen) await putSighting(sighting_person_rkey(did), seen)
+  }
+  return visit
 }
 
 /** `visit_channel` (`view`) and `read_channel_now` over the fake world. */
 async function fakeReadChannel(
-  appKeyHex: string,
   channelKeyB64: string,
   author: string,
   view: boolean,
@@ -712,7 +710,7 @@ async function fakeReadChannel(
   const { channelKeyFromBase64 } = await import('../core/crypto')
   const channelKey = channelKeyFromBase64(channelKeyB64)
   const own = `did:dht:${pkarr_public_key(
-    derive_did_dht_seed(hexToBytes(appKeyHex)),
+    derive_did_dht_seed(hexToBytes(await fakeReaderKey())),
   )}`
   const channelID = channel_id(channelKey)
   const world = getCurrentWorld()
@@ -1103,6 +1101,16 @@ async function heldSettings(also: readonly string[] = []) {
   return { entries: JSON.stringify(entries), restored }
 }
 
+/** Whose Curator answers a visit: the engine's when one was opened, else the signed-in
+ *  identity's, which is the engine a running app opens. */
+async function fakeReaderKey(): Promise<string> {
+  if (fakeEngineAppKey) return fakeEngineAppKey
+  const { useAuthStore } = await import('../stores/auth')
+  const key = useAuthStore.getState().storedKeyHex
+  if (!key) throw new Error('pin-core not initialized (call open first)')
+  return key
+}
+
 function fakeAppKey(): string {
   if (!fakeEngineAppKey)
     throw new Error('pin-core not initialized (call open first)')
@@ -1218,6 +1226,26 @@ export function fakeApiModule() {
       return answer.ok
     },
     read: async (request: unknown) => {
+      // The visits, as the Curator answers them: always a value.
+      const r = request as {
+        read?: string
+        did?: string
+        channelKey?: string
+        author?: string
+        view?: boolean
+      }
+      if (r.read === 'person')
+        return {
+          ok: await (r.view ? fakeVisitPerson : fakeLookUpPerson)(r.did ?? ''),
+        }
+      if (r.read === 'channel-by-key')
+        return {
+          ok: await fakeReadChannel(
+            r.channelKey ?? '',
+            r.author ?? '',
+            r.view ?? false,
+          ),
+        }
       if ((request as { read?: string }).read === 'channel')
         return fakeChannelRead(
           request as { channelID: string; fresh?: boolean },

@@ -6830,4 +6830,68 @@ mod channel_reads {
         .unwrap();
         assert_eq!(elsewhere["error"]["kind"], "not-found");
     }
+
+    /// A VISIT IS A READ: somebody named by their did and a channel by its key go to the
+    /// visits through the same envelope as every other read.
+    #[tokio::test]
+    async fn the_person_and_channel_by_key_reads_reach_the_visits() {
+        let world = World::new();
+        let me = Identity::new(&world, 1).await;
+        let gestures = crate::GestureContext {
+            doc: me.doc.clone(),
+            blobs: me.blobs.clone(),
+            author_id: me.author_id,
+            app_key: me.app_key,
+            asks: Default::default(),
+        };
+        let net = crate::api::ReadNetwork {
+            sia: std::sync::Arc::new(pin_sia::Session::new()),
+            readers: None,
+        };
+        async fn ask(
+            gestures: &crate::GestureContext,
+            request: serde_json::Value,
+            net: Option<&crate::api::ReadNetwork>,
+        ) -> serde_json::Value {
+            serde_json::from_str(
+                &crate::api::read_with(gestures, net, &request.to_string(), NOW).await,
+            )
+            .unwrap()
+        }
+
+        // This identity is answered from nothing, as `look_up_person` answers it — which is
+        // only reached through the read, and needs no network to reach.
+        for view in [false, true] {
+            let answer = ask(
+                &gestures,
+                serde_json::json!({ "read": "person", "did": me.did, "view": view }),
+                Some(&net),
+            )
+            .await;
+            assert_eq!(
+                answer,
+                serde_json::json!({ "ok": {
+                    "kind": "unreachable",
+                    "reason": "this identity is not read over the network",
+                } }),
+            );
+        }
+
+        let bad = ask(
+            &gestures,
+            serde_json::json!({ "read": "channel-by-key", "channelKey": "nope", "author": me.did }),
+            Some(&net),
+        )
+        .await;
+        assert_eq!(bad["error"]["kind"], "invalid");
+
+        let key = pin_crypto::channel_key_to_base64(&me.channel_key());
+        let unnetworked = ask(
+            &gestures,
+            serde_json::json!({ "read": "channel-by-key", "channelKey": key, "author": me.did }),
+            None,
+        )
+        .await;
+        assert_eq!(unnetworked["error"]["message"], "no Sia session here");
+    }
 }

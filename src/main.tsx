@@ -888,19 +888,19 @@ if (import.meta.env.DEV || inTauri()) {
           JSON.parse(itemsJson),
         ),
       // A profile visit, through the seam the page reads somebody by.
-      visit: async (hex, did) =>
-        JSON.stringify(
-          await (await import('./lib/visit')).visitPerson(hex, did),
-        ),
+      visit: async (hex, did) => {
+        await (await import('./lib/docs')).openDocs(hex)
+        return JSON.stringify(
+          await (await import('./lib/visit')).visitPerson(did),
+        )
+      },
       // A channel visit, through the seam a channel page reads by.
-      visitChannel: async (hex, channelKey, author) =>
-        JSON.stringify(
-          await (await import('./lib/visit')).visitChannel(
-            hex,
-            channelKey,
-            author,
-          ),
-        ),
+      visitChannel: async (hex, channelKey, author) => {
+        await (await import('./lib/docs')).openDocs(hex)
+        return JSON.stringify(
+          await (await import('./lib/visit')).visitChannel(channelKey, author),
+        )
+      },
       // A did nobody can have published under: a random seed's key.
       freshDid: async () => {
         const seed = crypto.getRandomValues(new Uint8Array(32))

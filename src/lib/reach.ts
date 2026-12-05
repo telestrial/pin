@@ -54,7 +54,7 @@ export function makeReach(
           }
           // Never read, so the Curator reads them and records what it read: the walk pays
           // the lookup once, and every later walk is a doc read.
-          const visit = await lookUpPerson(appKeyHex, didDht).catch(() => null)
+          const visit = await lookUpPerson(didDht).catch(() => null)
           return visit?.kind === 'read' ? fromDoc(visit.record) : null
         }
         // Read over the network directly, recording nothing: anyone at all without an

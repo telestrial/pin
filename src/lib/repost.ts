@@ -179,7 +179,6 @@ export type PortalResolver = {
  *  Promises are memoized rather than results, so two portals into one channel resolved
  *  concurrently share the one read instead of racing two. */
 export function makePortalResolver(
-  appKeyHex: string,
   held: HeldChannels = () => null,
   conversation: ReadConversation = async () => null,
 ): PortalResolver {
@@ -193,7 +192,7 @@ export function makePortalResolver(
   const directory = (didDht: string) => {
     let p = directories.get(didDht)
     if (!p) {
-      p = lookUpPerson(appKeyHex, didDht).then(
+      p = lookUpPerson(didDht).then(
         (read): Directory | null | undefined =>
           read.kind === 'read'
             ? {
@@ -229,7 +228,7 @@ export function makePortalResolver(
     const at = `${author} ${channelKey}`
     let p = sources.get(at)
     if (!p) {
-      p = readChannelNow(appKeyHex, channelKey, author).then(
+      p = readChannelNow(channelKey, author).then(
         (read) => {
           if (read.kind !== 'read') return null
           holdVisited(channelID, {

@@ -28,6 +28,7 @@ import type { PinnedItemRef } from '../stores/pin'
 import type { CommentAttachment, CommentFacet } from './comments'
 import { inTauri } from './openExternal'
 import type { PortalTarget } from './repost'
+import type { ChannelVisit, Visit } from './visit'
 
 /** What the person did. Mirrors `pin_curator::api::Command`. */
 export type Command =
@@ -218,6 +219,17 @@ export type Read =
   /** One channel this identity owns or reads. `fresh` when a person asked to refresh: read
    *  now rather than answered from what is held. */
   | { read: 'channel'; channelID: string; fresh?: boolean }
+  /** Somebody, read now and recorded; `view` when a page landed on them. Answers a
+   *  `Visit` (`lib/visit`). */
+  | { read: 'person'; did: string; view?: boolean }
+  /** A channel named by its key and author, read now and recorded as a sighting; `view`
+   *  when a page landed on it. Answers a `ChannelVisit` (`lib/visit`). */
+  | {
+      read: 'channel-by-key'
+      channelKey: string
+      author: string
+      view?: boolean
+    }
   /** Where putting the doc back from its Sia snapshot stands. */
   | { read: 'restore' }
 
@@ -381,6 +393,8 @@ type ReadAnswers = {
   account: AccountSnapshot
   /** The manifest's JSON as its author wrote it, so its key order is the author's. */
   channel: string
+  person: Visit
+  'channel-by-key': ChannelVisit
   restore: RestoreView
 }
 

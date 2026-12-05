@@ -394,6 +394,28 @@ pub enum Read {
         #[serde(default)]
         fresh: bool,
     },
+    /// Somebody, read now along the ladder — their own instances first, then the DHT and
+    /// Sia — and recorded in the crawl's index: `{"kind":"read","record":…,"freshness":…}`,
+    /// `absent` or `unreachable` (`crate::Visit`). `view` when a page landed on them, which
+    /// also records the sighting (`crate::visit_person`); otherwise a read for a screen not
+    /// looking at them, a name or a portal (`crate::look_up_person`).
+    #[serde(rename_all = "camelCase")]
+    Person {
+        did: String,
+        #[serde(default)]
+        view: bool,
+    },
+    /// A channel named by its key — from a link, a directory, a repost — and its author,
+    /// read now as a visit reads it and recorded as a sighting (`crate::ChannelVisit`).
+    /// `view` when a page landed on it (`crate::visit_channel`); otherwise a read no page
+    /// landed on, counting no view (`crate::read_channel_now`).
+    #[serde(rename_all = "camelCase")]
+    ChannelByKey {
+        channel_key: String,
+        author: String,
+        #[serde(default)]
+        view: bool,
+    },
     /// Where putting the doc back from its snapshot stands: `{core, index, lastError?}`,
     /// each `pending`, `ready` or `unknown` (core can also be `outdated`). What a client
     /// waits on before showing this identity's state, and what says the snapshot is in a
@@ -406,6 +428,31 @@ pub enum Read {
 pub struct ReadNetwork {
     pub sia: std::sync::Arc<pin_sia::Session>,
     pub readers: Option<crate::peer::ReadEndpoints>,
+}
+
+impl ReadNetwork {
+    /// What a visit reads people and channels through: the crawl's network, asking people's
+    /// own instances first when this device has endpoints to ask from.
+    fn discover(&self, ctx: &GestureContext) -> crate::DiscoverContext<crate::net::LiveNetwork> {
+        let net = crate::net::LiveNetwork::new(self.sia.clone());
+        let net = match &self.readers {
+            Some(readers) => net.with_peers(crate::net::PeerRoute {
+                readers: readers.clone(),
+                doc: ctx.doc.clone(),
+                blobs: ctx.blobs.clone(),
+                author_id: ctx.author_id,
+            }),
+            None => net,
+        };
+        crate::DiscoverContext {
+            doc: ctx.doc.clone(),
+            blobs: ctx.blobs.clone(),
+            author_id: ctx.author_id,
+            net,
+            app_key: ctx.app_key,
+            asks: ctx.asks.clone(),
+        }
+    }
 }
 
 /// What kind of failure an error is, for a client to act on.
@@ -2043,7 +2090,10 @@ pub fn read_over(
                 })
                 .collect(),
         )),
-        Ok(Read::Account) | Ok(Read::Channel { .. }) => Err(no_sia()),
+        Ok(Read::Account)
+        | Ok(Read::Channel { .. })
+        | Ok(Read::Person { .. })
+        | Ok(Read::ChannelByKey { .. }) => Err(no_sia()),
         // A restore runs in a Curator, and records handed in have none.
         Ok(Read::Restore) => Err(ApiError::new(
             ErrorKind::Failed,
@@ -2194,6 +2244,42 @@ pub async fn read_with(
             }
             None => Err(no_sia()),
         },
+        Ok(Read::Person { did, view }) => match net {
+            Some(net) => {
+                let discover = net.discover(ctx);
+                let me = crate::own_did(&ctx.app_key);
+                let visit = if view {
+                    crate::visit_person(&discover, &me, &did, now).await
+                } else {
+                    crate::look_up_person(&discover, &me, &did, now).await
+                };
+                serde_json::to_value(visit)
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+            }
+            None => Err(no_sia()),
+        },
+        Ok(Read::ChannelByKey {
+            channel_key,
+            author,
+            view,
+        }) => match (net, pin_crypto::channel_key_from_base64(&channel_key)) {
+            (_, None) => Err(ApiError::new(
+                ErrorKind::Invalid,
+                "channelKey is not a channel key",
+            )),
+            (None, Some(_)) => Err(no_sia()),
+            (Some(net), Some(key)) => {
+                let discover = net.discover(ctx);
+                let me = crate::own_did(&ctx.app_key);
+                let visit = if view {
+                    crate::visit_channel(&discover, &me, &key, &author, now).await
+                } else {
+                    crate::read_channel_now(&discover, &me, &key, &author, now).await
+                };
+                serde_json::to_value(visit)
+                    .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+            }
+        },
     };
     answer(None, outcome)
 }
@@ -2221,6 +2307,9 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
             crate::own_manifest::OWN_MANIFEST_COLLECTION,
             crate::SUB_COLLECTION,
         ],
+        // Asked for, never followed: a visit writes what it read, so re-reading on its own
+        // writes would read again forever.
+        Read::Person { .. } | Read::ChannelByKey { .. } => vec![],
     }
 }
 
