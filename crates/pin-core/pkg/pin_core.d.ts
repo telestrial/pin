@@ -694,24 +694,11 @@ export function pkarr_chunk_txt(prefix: string, value: string): string;
 export function pkarr_public_key(seed: Uint8Array): string;
 
 /**
- * Publish TXT records signed by the key derived from `seed`, replacing whatever that
- * key previously pointed at. Takes seconds (DHT store latency); call in the background.
- */
-export function pkarr_publish(seed: Uint8Array, records_json: string): Promise<void>;
-
-/**
  * Rejoin a value split under a prefix. Records arrive in any order and with
  * fully-qualified names (`_c0.<pubkey>`), which is how a resolve returns them. Anything
  * not matching the prefix is ignored, so an empty string means "nothing published here".
  */
 export function pkarr_rejoin_txt(records_json: string, prefix: string): string;
-
-/**
- * Resolve a `did:dht:<key>` (or bare key) to its current TXT records, as JSON. An
- * empty array means a relay answered that nothing is published — an ordinary outcome.
- * No relay answering rejects: that says nothing about the key.
- */
-export function pkarr_resolve(key: string): Promise<string>;
 
 /**
  * What publishing object `id` at `url` makes of the publish state `prev_json`, and the
@@ -1255,9 +1242,7 @@ export interface InitOutput {
     readonly pin_record_write: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pkarr_chunk_txt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pkarr_public_key: (a: number, b: number) => [number, number, number, number];
-    readonly pkarr_publish: (a: number, b: number, c: number, d: number) => any;
     readonly pkarr_rejoin_txt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly pkarr_resolve: (a: number, b: number) => any;
     readonly publish_state_after: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly published_channel_rkey: (a: number, b: number) => [number, number];
     readonly published_collection: () => [number, number];

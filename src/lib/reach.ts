@@ -1,14 +1,9 @@
 import type { DirectoryDoc } from '../core/identityDoc'
 import type { ReachFetcher } from '../core/network'
-import type { SiaClient } from '../core/siaClient'
 import { readDirectory } from './directories'
-import { resolveIdentityDoc } from './identityDoc'
 import { lookUpPerson } from './visit'
 
-// The two fields a reach walk reads out of somebody's directory: who they point at. Narrow
-// on purpose, because it is the shape BOTH backings have to produce — a record the crawl holds and a document resolved over the
-// network are different types carrying the same answers, and the walk should not know
-// which one it got.
+// The two fields a reach walk reads out of somebody's directory: who they point at.
 type ReachView = {
   follows: { didDht: string }[]
   handleFollows: string[]
@@ -16,19 +11,10 @@ type ReachView = {
 
 // The production reach edges, memoized per build so each person is looked up at most once.
 //
-// Two backings, preference-ordered — the content-resolution ladder applied to people.
 // What the Curator's crawl already holds is read from the doc; anyone it has not reached
-// is resolved over the network (pkarr → Sia) exactly as before. Passing no `appKeyHex`
-// skips the first rung entirely, which is what the socialGraph harness does.
-//
-// The rungs are ordered this way rather than the other because the crawl's records are
-// both cheaper AND no staler: it writes what it read from the same two sources this
-// fallback reads, so preferring the network would spend a DHT lookup and a download to
-// learn what is already held.
-export function makeReach(
-  client: SiaClient,
-  appKeyHex?: string,
-): {
+// the Curator reads now and records (`lookUpPerson`), so the walk pays the lookup once and
+// every later walk is a doc read.
+export function makeReach(appKeyHex: string): {
   fetch: ReachFetcher
 } {
   const memo = new Map<string, Promise<ReachView | null>>()
@@ -44,25 +30,10 @@ export function makeReach(
     let p = memo.get(didDht)
     if (!p) {
       p = (async () => {
-        if (appKeyHex) {
-          const held = await readDirectory(appKeyHex, didDht)
-          if (held) {
-            return {
-              follows: held.follows,
-              handleFollows: held.handleFollows,
-            }
-          }
-          // Never read, so the Curator reads them and records what it read: the walk pays
-          // the lookup once, and every later walk is a doc read.
-          const visit = await lookUpPerson(didDht).catch(() => null)
-          return visit?.kind === 'read' ? fromDoc(visit.record) : null
-        }
-        // Read over the network directly, recording nothing: anyone at all without an
-        // AppKey — there is no Curator to read with then, which is the socialGraph harness.
-        const resolved = await resolveIdentityDoc(client, didDht).catch(
-          () => null,
-        )
-        return resolved ? fromDoc(resolved) : null
+        const held = await readDirectory(appKeyHex, didDht)
+        if (held) return fromDoc(held)
+        const visit = await lookUpPerson(didDht).catch(() => null)
+        return visit?.kind === 'read' ? fromDoc(visit.record) : null
       })()
       memo.set(didDht, p)
     }

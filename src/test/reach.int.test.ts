@@ -31,12 +31,7 @@ import {
   publishFakeDirectory,
   unpublishFakeDirectory,
 } from './fakeModules'
-import {
-  createFakeApp,
-  FAKE_APP_KEY_HEX,
-  type FakeAccount,
-  resetAllStores,
-} from './setupFakeApp'
+import { createFakeApp, FAKE_APP_KEY_HEX, resetAllStores } from './setupFakeApp'
 
 const THEM = 'did:dht:them'
 const HELD_FOLLOW = 'did:dht:heldfollow'
@@ -83,12 +78,10 @@ async function publish(didDht: string, username: string, follows: string[]) {
 }
 
 describe('the reach ladder', () => {
-  let me: FakeAccount
-
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    me = createFakeApp().createAccount({
+    createFakeApp().createAccount({
       did: 'did:plc:me',
       handle: 'me.test',
     })
@@ -100,7 +93,7 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
   })
@@ -110,18 +103,7 @@ describe('the reach ladder', () => {
     // crawled is the ordinary state, not a failure.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
-
-    expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
-  })
-
-  it('skips the index entirely when given no key', async () => {
-    // How the socialGraph harness drives the walk, and how any caller with no open doc
-    // does. A held record must not leak into a build that did not ask for one.
-    hold(THEM, 'from-the-index', [HELD_FOLLOW])
-    await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
-
-    const { fetch } = makeReach(me.client)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([NETWORK_FOLLOW])
   })
@@ -132,7 +114,7 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     unpublishFakeDirectory(THEM)
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([HELD_FOLLOW])
   })
@@ -142,7 +124,7 @@ describe('the reach ladder', () => {
     // was kept, so the read is recorded as it is made.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
     await fetch(THEM)
 
     await waitFor(() =>
@@ -157,7 +139,7 @@ describe('the reach ladder', () => {
     hold(THEM, 'from-the-index', [HELD_FOLLOW])
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
     await fetch(THEM)
     await new Promise((r) => setTimeout(r, 10))
 
@@ -171,13 +153,13 @@ describe('the reach ladder', () => {
     // re-uploaded an idle account's entire doc every seventeen seconds.
     await publish(THEM, 'from-the-network', [NETWORK_FOLLOW])
 
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
     await fetch(THEM)
     await waitFor(() => expect(heldRecord(THEM)).not.toBeNull())
     const first = docStore.get(`${directory_collection()}/${THEM}`)
 
     // A fresh build, so the per-build memo does not answer instead of the doc.
-    await makeReach(me.client, FAKE_APP_KEY_HEX).fetch(THEM)
+    await makeReach(FAKE_APP_KEY_HEX).fetch(THEM)
     await new Promise((r) => setTimeout(r, 10))
 
     expect(docStore.get(`${directory_collection()}/${THEM}`)).toBe(first)
@@ -185,7 +167,7 @@ describe('the reach ladder', () => {
 
   it('walks on from an identity it can reach on neither rung', async () => {
     // Nobody to walk to is an answer rather than a failure, so the walk carries on.
-    const { fetch } = makeReach(me.client, FAKE_APP_KEY_HEX)
+    const { fetch } = makeReach(FAKE_APP_KEY_HEX)
 
     expect(await fetch(THEM)).toEqual([])
   })

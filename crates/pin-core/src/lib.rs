@@ -3274,28 +3274,6 @@ pub fn pkarr_public_key(seed: &[u8]) -> Result<String, JsValue> {
     pin_pkarr::public_key_from_seed(seed).map_err(|e| JsValue::from_str(&e))
 }
 
-/// Publish TXT records signed by the key derived from `seed`, replacing whatever that
-/// key previously pointed at. Takes seconds (DHT store latency); call in the background.
-#[wasm_bindgen]
-pub async fn pkarr_publish(seed: Vec<u8>, records_json: String) -> Result<(), JsValue> {
-    let records: Vec<pin_pkarr::TxtRecord> = serde_json::from_str(&records_json)
-        .map_err(|e| JsValue::from_str(&format!("records: {e}")))?;
-    pin_pkarr::publish(&seed, &records)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
-/// Resolve a `did:dht:<key>` (or bare key) to its current TXT records, as JSON. An
-/// empty array means a relay answered that nothing is published — an ordinary outcome.
-/// No relay answering rejects: that says nothing about the key.
-#[wasm_bindgen]
-pub async fn pkarr_resolve(key: String) -> Result<String, JsValue> {
-    let records = pin_pkarr::lookup_records(&key)
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&records).map_err(|e| JsValue::from_str(&format!("encode: {e}")))
-}
-
 // --- Sia: bytes, custody and the connect flow ---------------------------------
 //
 // Wrappers over `pin_sia`, which the desktop backend also uses — so the connect

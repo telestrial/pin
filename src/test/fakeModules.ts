@@ -517,23 +517,6 @@ function keyOf(didDht: string): string {
 }
 
 export function fakePkarrModule() {
-  // The REAL chunking, from Rust, not a copy. What's faked here is the network; the
-  // record format is a contract with whatever published it, and a fake that split or
-  // rejoined differently would let a test pass over data no production reader could read.
-  const chunkForTxt = async (
-    prefix: string,
-    value: string,
-  ): Promise<FakeTxt[]> => {
-    await ensureWasm()
-    return JSON.parse(pkarr_chunk_txt(prefix, value)) as FakeTxt[]
-  }
-  const reassembleTxt = async (
-    records: FakeTxt[],
-    prefix: string,
-  ): Promise<string> => {
-    await ensureWasm()
-    return pkarr_rejoin_txt(JSON.stringify(records), prefix)
-  }
   // The REAL key derivation, as the chunking above is: a channel object's head is signed
   // by its author's did:dht key and checked against the did every reader names, so a did a
   // fake made up would never match the signature a real seal carries. Only the network is
@@ -543,24 +526,7 @@ export function fakePkarrModule() {
     return { publicKey: pkarr_public_key(seed) }
   }
   return {
-    chunkForTxt,
-    reassembleTxt,
     identityFromSeed,
-    // Publish is keyed by SEED now, not by a keypair object — the signing key never
-    // leaves Rust, so the seed is what crosses every boundary.
-    publishRecords: async (seed: Uint8Array, records: FakeTxt[]) => {
-      const { publicKey } = await identityFromSeed(seed)
-      getCurrentWorld().pkarr.set(publicKey, records)
-    },
-    resolveDidDht: async (didOrKey: string) => {
-      const key = didOrKey.startsWith('did:dht:')
-        ? didOrKey.slice('did:dht:'.length)
-        : didOrKey
-      if (fakeUnansweredKeys.has(key)) {
-        throw new Error(`${didOrKey}: nobody answered`)
-      }
-      return getCurrentWorld().pkarr.get(key) ?? []
-    },
     // The did the AppKey really derives — through its own seed, as production's does.
     deriveDidDht: async (appKeyBytes: Uint8Array) => {
       await ensureWasm()

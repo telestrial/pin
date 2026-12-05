@@ -2,7 +2,6 @@ mod channel;
 mod curator;
 mod docstore;
 mod identity;
-mod pkarr;
 mod rpc;
 mod sia;
 mod staging;
@@ -125,7 +124,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(curator::CuratorState::default())
         .manage(sia::SiaState::default())
-        .manage(pkarr::PkarrState::default())
         .manage(staging::StagingState::default())
         .manage(curator::ProgressState::default())
         .invoke_handler(tauri::generate_handler![
@@ -194,8 +192,6 @@ pub fn run() {
             curator::members_remove,
             sia::sia_list_pinned_objects,
             sia::sia_get_object_slabs,
-            pkarr::pkarr_publish,
-            pkarr::pkarr_resolve,
             tray::quit_app,
         ])
         // Closing the window hides it to the tray; the Curator keeps running.
