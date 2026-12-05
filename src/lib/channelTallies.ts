@@ -22,11 +22,7 @@ import {
 import { channelKeyFromBase64 } from '../core/crypto'
 import { ensureWasm } from '../core/wasm'
 import { useVisitedStore } from '../stores/visited'
-import {
-  auditFollowers as auditFollowersAt,
-  fetchFollowerCount,
-  resolveTalliesUrl,
-} from './channelLocatorNative'
+import { auditFollowers as auditFollowersAt } from './channelLocatorNative'
 import { getRecord, openDocs } from './docs'
 import type { EndorsedItem } from './engagement'
 
@@ -124,23 +120,6 @@ export async function readChannelTally(
   } catch {
     return null
   }
-}
-
-/** How many follow a private channel, read with K alone from the head of its tallies:
- *  the one thing about who follows it that somebody who is not a member may know.
- *
- *  Null when no tallies are published, or when they carry no such count — a public
- *  channel's, whose whole tally opens with K. Throws when the read fails, which is not the
- *  same as there being nothing to show. Nothing is cached: the number belongs to the page
- *  that asked, and a member reads the full tally the loops keep instead. */
-export async function resolveFollowerCount(
-  channelKeyB64: string,
-  author: string,
-): Promise<number | null> {
-  const k = channelKeyFromBase64(channelKeyB64)
-  const at = await resolveTalliesUrl(k, author)
-  if (!at) return null
-  return fetchFollowerCount(k, author, at.url)
 }
 
 /** Who follows a private channel, as a member or its author is shown it, and what in it

@@ -83,7 +83,13 @@ export type ChannelVisit =
       conversations: Record<string, Conversation> | null
       freshness: Freshness
     }
-  | { kind: 'membersOnly'; profile: ChannelProfile; freshness: Freshness }
+  | {
+      kind: 'membersOnly'
+      profile: ChannelProfile
+      /** How many follow it, from the head of its tallies; null when none is published. */
+      followers: number | null
+      freshness: Freshness
+    }
   | { kind: 'notInvited' }
   | { kind: 'opening' }
   | { kind: 'absent' }

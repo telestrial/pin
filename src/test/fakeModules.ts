@@ -874,9 +874,30 @@ async function fakeReadChannel(
       view,
     )
     if (seen) await putSighting(rkey, seen)
+    // As the Curator: the follower count from the head of its tallies, when published.
+    let followers: number | null = null
+    const tallies = pickTalliesURL(channelKey)
+    if (tallies.kind === 'url') {
+      const talliesBytes = getCurrentWorld().objects.get(
+        fakeObjectID(tallies.url) ?? '',
+      )?.bytes
+      if (talliesBytes) {
+        try {
+          followers =
+            channel_open_follower_count(
+              channelKey,
+              author,
+              new TextDecoder().decode(talliesBytes),
+            ) ?? null
+        } catch {
+          followers = null
+        }
+      }
+    }
     return {
       kind: 'membersOnly',
       profile: JSON.parse(profile),
+      followers,
       freshness,
     }
   }

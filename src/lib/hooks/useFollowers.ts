@@ -34,7 +34,6 @@ import {
   auditFollowers,
   type FollowerAudit,
   readChannelTally,
-  resolveFollowerCount,
 } from '../channelTallies'
 import { followerEdges } from '../directories'
 import { getRecord, openDocs, subscribeDocChanges } from '../docs'
@@ -44,34 +43,6 @@ import {
   type Tracked,
   track,
 } from './useEngagement'
-
-/** How many follow a private channel this identity is not a member of: the count its
- *  author publishes in the head of its tallies, readable with K. Null while unread, or when
- *  there is nothing to read — `channelKey` absent, nothing published, or a read that
- *  failed, which shows as no number rather than a zero.
- *
- *  There is no list behind it and no scan to floor it at: who follows a private channel
- *  is its members, and only they may know. */
-export function usePrivateFollowerCount(
-  channelKey: string | undefined,
-  author: string,
-): number | null {
-  const [count, setCount] = useState<number | null>(null)
-  useEffect(() => {
-    setCount(null)
-    if (!channelKey || !author) return
-    let cancelled = false
-    resolveFollowerCount(channelKey, author)
-      .then((n) => {
-        if (!cancelled) setCount(n)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [channelKey, author])
-  return count
-}
 
 /** Who follows a private channel this identity can read — as a member, or as its author —
  *  from the set its author published, checked on this machine. Null while unread, when

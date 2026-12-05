@@ -16,7 +16,6 @@ import {
   useChannelFollowerCount,
   useChannelFollowers,
   useFollowerAudit,
-  usePrivateFollowerCount,
 } from '../../lib/hooks/useFollowers'
 import { useIdentityName } from '../../lib/hooks/useIdentityName'
 import { useItemBlobURL } from '../../lib/hooks/useItemBytes'
@@ -91,6 +90,9 @@ function useBrowsedChannel(
   const [loading, setLoading] = useState(false)
   const [locked, setLocked] = useState<Locked | null>(null)
   const [profile, setProfile] = useState<ChannelProfile | null>(null)
+  // How many follow a private channel this identity is not in, from the head of its
+  // tallies: a number with no list behind it.
+  const [followers, setFollowers] = useState<number | null>(null)
   // The read did not reach anybody — which says nothing about the channel, so the page
   // says it could not look rather than showing an empty channel or a closed door.
   const [unreachable, setUnreachable] = useState(false)
@@ -111,6 +113,7 @@ function useBrowsedChannel(
     setManifest(null)
     setLocked(null)
     setProfile(null)
+    setFollowers(null)
     setUnreachable(false)
     setHeld(false)
     setGone(null)
@@ -131,6 +134,7 @@ function useBrowsedChannel(
             break
           case 'membersOnly':
             setProfile(visit.profile)
+            setFollowers(visit.followers)
             setHeld(visit.freshness === 'held')
             setLocked('members-only')
             break
@@ -196,6 +200,7 @@ function useBrowsedChannel(
     loading,
     locked,
     profile,
+    followers,
     unreachable,
     held,
     gone,
@@ -366,10 +371,7 @@ export function ChannelView({
   const profileOnly =
     !manifest && browsed.locked === 'members-only' ? browsed.profile : null
   // How many follow a private channel you are not in: a number with no list behind it.
-  const privateFollowerCount = usePrivateFollowerCount(
-    profileOnly ? watchKey : undefined,
-    author,
-  )
+  const privateFollowerCount = profileOnly ? browsed.followers : null
   // Who follows a members-only channel you can read — as a member, or as its author: the
   // list its author published for its members, checked here before it is shown. Private and
   // Secret alike: on both, membership is visible to the members.

@@ -150,6 +150,10 @@ pub enum ChannelVisit {
     /// what its page shows, and how current it is, as for `Read`.
     MembersOnly {
         profile: serde_json::Value,
+        /// How many follow it, from the head of its tallies — the one thing about who
+        /// follows a private channel a non-member may know. `None` when no tallies are
+        /// published, when they carry no such count, or when they would not read.
+        followers: Option<u64>,
         freshness: Freshness,
     },
     /// Only members may see it at all, and this identity is not one.
@@ -414,7 +418,12 @@ async fn read<N: crate::net::Network>(
                         freshness == Freshness::Fresh,
                     )
                     .await;
-                    ChannelVisit::MembersOnly { profile, freshness }
+                    let followers = reading.follower_count().await;
+                    ChannelVisit::MembersOnly {
+                        profile,
+                        followers,
+                        freshness,
+                    }
                 }
                 Ok(None) => ChannelVisit::NotInvited,
                 Err(reason) => ChannelVisit::Unreachable { reason },
@@ -624,6 +633,37 @@ impl<N: crate::net::Network> Reading<'_, N> {
             _ => None,
         };
         (read.is_some().then_some(url), read)
+    }
+
+    /// How many follow a channel this identity may not read, from the verified head of its
+    /// tallies. `None` when none are published, when their head carries no count (a channel
+    /// anyone may read), or when they would not read.
+    async fn follower_count(&self) -> Option<u64> {
+        let key = pin_channel::tallies_locator_key(self.channel_key).ok()?;
+        let (url, served) = match crate::ladder::read_pointer(
+            self.net,
+            &key,
+            self.author,
+            self.named,
+            pin_channel::tallies_url_in,
+            self.held_tallies.clone(),
+        )
+        .await
+        {
+            Pointer::Url { url, served, .. } => (url, served),
+            _ => return None,
+        };
+        let blob = match served.and_then(|b| String::from_utf8(b).ok()) {
+            Some(blob) => blob,
+            None => String::from_utf8(self.net.download(&url).await.ok()?).ok()?,
+        };
+        pin_channel::open_follower_count(
+            self.channel_key,
+            &blob,
+            pin_channel::Signer::Author(self.author),
+        )
+        .ok()
+        .flatten()
     }
 }
 
@@ -2062,11 +2102,17 @@ mod tests {
             "2026-10-21T10:00:00.000Z",
         )
         .await;
-        let ChannelVisit::MembersOnly { profile, freshness } = visit else {
+        let ChannelVisit::MembersOnly {
+            profile,
+            followers,
+            freshness,
+        } = visit
+        else {
             panic!("members only: {visit:?}");
         };
         assert_eq!(freshness, super::Freshness::Fresh);
         assert_eq!(profile["name"], "theirs");
+        assert_eq!(followers, None, "no tallies published, so no count");
         let sighting = held(&john, &CLOSED).await.expect("recorded");
         assert_eq!(sighting.comments, None);
         assert_eq!(
@@ -2089,6 +2135,44 @@ mod tests {
             "{visit:?}"
         );
         assert!(held(&john, &OPEN).await.is_none());
+    }
+
+    /// A NON-MEMBER OF A PRIVATE CHANNEL IS TOLD HOW MANY FOLLOW IT, from the head of its
+    /// tallies, which opens with K while their body does not.
+    #[tokio::test]
+    async fn a_members_only_visit_carries_the_follower_count_in_the_tallies_head() {
+        let world = World::new();
+        let john = Identity::new(&world, 1).await;
+        let author = crate::own_did(&AUTHOR);
+        let ctx = john.discover_ctx();
+        publish(
+            &world,
+            &CLOSED,
+            true,
+            "sia://m2",
+            &manifest("private", true, MENTIONED),
+            None,
+        );
+        let sealing = pin_channel::author_sealing_at(&AUTHOR, &CLOSED, 1, true);
+        let tallies = pin_channel::seal_tallies(&sealing, b"{}", Some(7)).expect("seal");
+        world.put_blob("sia://t2", tallies.into_bytes());
+        world.put_packet(
+            &pin_channel::tallies_locator_key(&CLOSED).unwrap(),
+            pin_channel::tallies_records("sia://t2"),
+        );
+
+        let visit = super::visit_channel(
+            &ctx,
+            &john.did,
+            &CLOSED,
+            &author,
+            "2026-10-21T10:00:00.000Z",
+        )
+        .await;
+        let ChannelVisit::MembersOnly { followers, .. } = visit else {
+            panic!("members only: {visit:?}");
+        };
+        assert_eq!(followers, Some(7));
     }
 
     /// A SECRET CHANNEL SHOWS A NON-MEMBER NOTHING, AND A MEMBER WAITING ON ITS KEY IS TOLD SO.
