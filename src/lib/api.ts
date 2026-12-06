@@ -103,6 +103,11 @@ export type Command =
     }
   /** Take back something this identity said. Done when answered. */
   | { verb: 'withdraw-comment'; on: CommentOn; commentID: string }
+  /** Like a post, one file of it, or a comment. Signed and written when answered; answers
+   *  whether a record was written. Whose channel it is, the Curator works out. */
+  | { verb: 'like'; on: GestureOn; version: string }
+  /** Take a like back. Done when answered. */
+  | { verb: 'unlike'; on: GestureOn }
   /** Take one file out of one of this identity's posts, named by the URL the post names it
    *  with. The post keeps its words, its other files and its place. Accepted at once and
    *  finished by the pending loop; cannot be cancelled. */
@@ -193,6 +198,15 @@ export type CommentOn = {
   channelID: string
   publishedAt: string
   comment?: { actor: string; createdAt: string }
+}
+
+/** What a gesture is made on: a post, one file of it (by content hash), or a comment (by
+ *  its own address). Mirrors `pin_curator::api::GestureOn`. */
+export type GestureOn = {
+  channelID: string
+  publishedAt: string
+  comment?: { actor: string; createdAt: string }
+  attachment?: string
 }
 
 /** What a profile image save does to one image: set it to a staged picture, or clear it.

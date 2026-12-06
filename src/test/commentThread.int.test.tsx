@@ -970,15 +970,6 @@ describe('integration: a post’s conversation', () => {
       })
     })
 
-    it('names the author in a gesture’s reference only when the channel is public', async () => {
-      const { referenceAuthorFor } = await import('../lib/engagement')
-      expect(await referenceAuthorFor(CHANNEL_ID)).toBeNull()
-      sighted(true)
-      expect(await referenceAuthorFor(CHANNEL_ID)).toBe('did:dht:author')
-      sighted(true, 'private')
-      expect(await referenceAuthorFor(CHANNEL_ID)).toBeNull()
-    })
-
     it('lets a public channel’s comments mention anybody', async () => {
       const { renderHook } = await import('@testing-library/react')
       const { useMentionAudience } = await import(

@@ -15,6 +15,9 @@ vi.mock('../lib/docs', async () =>
 vi.mock('../lib/gestures', async () =>
   (await import('./fakeModules')).fakeGesturesModule(),
 )
+vi.mock('../lib/api', async () =>
+  (await import('./fakeModules')).fakeApiModule(),
+)
 
 import {
   endorsement_verify,
@@ -30,6 +33,7 @@ import {
   FAKE_APP_KEY_HEX,
   mountAs,
   resetAllStores,
+  restoredAs,
 } from './setupFakeApp'
 
 const CHANNEL_ID = 'chan1'
@@ -267,12 +271,13 @@ describe('integration: the engagement row', () => {
   })
 
   it('records a like as a signed record the fold would count', async () => {
-    mountAs(
-      createFakeApp().createAccount({
-        did: 'did:plc:liker',
-        handle: 'liker.test',
-      }),
-    )
+    const account = createFakeApp().createAccount({
+      did: 'did:plc:liker',
+      handle: 'liker.test',
+    })
+    mountAs(account)
+    // A like is a command, and commands wait for the doc to be put back.
+    await restoredAs(account)
     render(<EngagementRow input={INPUT} />)
 
     const heart = await screen.findByTitle(/^Like$/i)
@@ -287,12 +292,13 @@ describe('integration: the engagement row', () => {
   })
 
   it('withdraws the record when the like is taken back', async () => {
-    mountAs(
-      createFakeApp().createAccount({
-        did: 'did:plc:unliker',
-        handle: 'unliker.test',
-      }),
-    )
+    const account = createFakeApp().createAccount({
+      did: 'did:plc:unliker',
+      handle: 'unliker.test',
+    })
+    mountAs(account)
+    // A like is a command, and commands wait for the doc to be put back.
+    await restoredAs(account)
     render(<EngagementRow input={INPUT} />)
 
     const heart = await screen.findByTitle(/^Like$/i)
@@ -306,28 +312,28 @@ describe('integration: the engagement row', () => {
   })
 
   it('reflects a like made on another device', async () => {
-    mountAs(
-      createFakeApp().createAccount({
-        did: 'did:plc:synced',
-        handle: 'synced.test',
-      }),
-    )
-    const { writeEndorsement } = await import('../lib/engagement')
+    const account = createFakeApp().createAccount({
+      did: 'did:plc:synced',
+      handle: 'synced.test',
+    })
+    mountAs(account)
+    // A like is a command, and commands wait for the doc to be put back.
+    await restoredAs(account)
+    const { setLike } = await import('../lib/engagement')
 
     render(<EngagementRow input={INPUT} />)
     await screen.findByTitle(/^Like$/i)
 
     // What arriving over sync looks like from here: the record appears in the doc without
     // this tab having clicked anything, and the change feed is what tells the row.
-    await writeEndorsement(
+    await setLike(
       FAKE_APP_KEY_HEX,
-      'like',
       {
         channelID: CHANNEL_ID,
         publishedAt: PUBLISHED_AT,
         contentHash: ITEM.contentHash,
       },
-      null,
+      true,
     )
     await waitFor(() =>
       expect(screen.getByTitle(/remove your like/i)).toBeInTheDocument(),

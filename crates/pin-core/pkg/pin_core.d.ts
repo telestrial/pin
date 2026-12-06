@@ -76,10 +76,11 @@ export function activity_page(app_key_hex: string, offset: number, limit: number
 /**
  * A command planned over records handed in — `pin_curator::api::plan_over`, for the
  * integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
- * `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
- * pending record a cancel names.
+ * `device` and `staged` are what its stand-in staging store holds, `pending_json` the
+ * pending record a cancel names, and `liked_json` and `reference` what a like reads (the
+ * like held on what it names, and its public channel's author).
  */
-export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], pending_json: string | null | undefined, now: string): string;
+export function api_plan_over(app_key_hex: string, request: string, entries_json: string, restored: boolean, device: string | null | undefined, staged: string[], pending_json: string | null | undefined, liked_json: string | null | undefined, reference: string | null | undefined, now: string): string;
 
 /**
  * A read answered over records handed in — `pin_curator::api::read_over`.
@@ -390,12 +391,6 @@ export function endorse_collection(): string;
 export function endorse_comment_rkey(kind: string, actor: string, created_at: string): string;
 
 /**
- * Make a gesture — like, pin, repost — on the item the frontend names, and ask delivery
- * and the directory to run now. Answers whether a record was written.
- */
-export function endorse_gesture(app_key_hex: string, kind: string, item_json: string, reference: string | null | undefined, now: string): Promise<boolean>;
-
-/**
  * Where one endorsement lives. Needed on its own as well as from `sign_endorsement`,
  * because withdrawing one addresses the record without producing another.
  */
@@ -437,18 +432,6 @@ export function fold_channel_follows(author: string, channel_id: string, followe
  * the key would have it looking where nothing is ever written.
  */
 export function follow_rkey(subject: string): string;
-
-/**
- * The record a gesture would write over `held_json`, as the exact JSON to store, or
- * `undefined` when what is held already says the same — `endorse_gesture`'s rules apart
- * from any doc. For the integration tier, whose doc is a map.
- */
-export function gesture_record(app_key_hex: string, kind: string, item_json: string, reference: string | null | undefined, held_json: string | null | undefined, now: string): string | undefined;
-
-/**
- * Where a gesture on the item the frontend names lives in `endorse/`.
- */
-export function gesture_rkey(kind: string, item_json: string): string;
 
 /**
  * Read a record from a channel doc, or `undefined` if absent.
@@ -1108,11 +1091,6 @@ export function thread_collection(): string;
 export function thread_rkey(channel_id: string, subject: string): string;
 
 /**
- * Withdraw a gesture, and ask delivery and the directory to run now.
- */
-export function withdraw_gesture(app_key_hex: string, kind: string, item_json: string): Promise<void>;
-
-/**
  * The deletions this tab remembers, as a JSON array of `collection/rkey` addresses: what
  * the boot restore must not put back.
  */
@@ -1134,7 +1112,7 @@ export interface InitOutput {
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;
-    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
+    readonly api_plan_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number, number];
     readonly api_read_over: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly ask_after_own_act: () => [number, number];
     readonly channel_audit_followers: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
@@ -1180,14 +1158,11 @@ export interface InitOutput {
     readonly encrypt_for_channel: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly endorse_collection: () => [number, number];
     readonly endorse_comment_rkey: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
-    readonly endorse_gesture: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => any;
     readonly endorse_rkey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly endorsement_verify: (a: number, b: number) => [number, number];
     readonly engagement_subject: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly fold_channel_follows: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly follow_rkey: (a: number, b: number) => [number, number];
-    readonly gesture_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
-    readonly gesture_rkey: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly get_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly get_record: (a: number, b: number, c: number, d: number) => any;
     readonly harness_settle_restore_without_sia: () => [number, number];
@@ -1277,7 +1252,6 @@ export interface InitOutput {
     readonly tally_rkey: (a: number, b: number, c: number, d: number) => [number, number];
     readonly thread_collection: () => [number, number];
     readonly thread_rkey: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly withdraw_gesture: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly withdrawn_addresses: () => any;
     readonly withdrawn_forget: (a: number, b: number) => any;
     readonly start: () => void;

@@ -718,22 +718,6 @@ pub async fn curator_activity_mark_shown(
         .map(|n| n as u32)
 }
 
-/// The gesture command's context, from the running engine.
-fn gesture_ctx(
-    state: &CuratorState,
-    app_key_hex: &str,
-) -> Result<pin_curator::GestureContext, String> {
-    let engine = current_engine(state)?;
-    let app_key = pin_derive::decode_app_key(app_key_hex).ok_or("app key hex must be 32 bytes")?;
-    Ok(pin_curator::GestureContext {
-        doc: engine.doc.clone(),
-        blobs: (*engine.blobs).clone(),
-        author_id: engine.author_id,
-        app_key,
-        asks: engine.asks.clone(),
-    })
-}
-
 /// The running engine's context, acting as the identity it was opened with.
 fn engine_ctx(state: &CuratorState) -> Result<pin_curator::GestureContext, String> {
     let engine = current_engine(state)?;
@@ -801,24 +785,6 @@ pub fn curator_read_collections(request: String) -> Result<Vec<String>, String> 
         .collect())
 }
 
-/// Make a gesture — like, pin, repost — on the item the frontend names, and ask delivery
-/// and the directory to run now. Answers whether a record was written.
-#[tauri::command]
-pub async fn curator_endorse(
-    state: tauri::State<'_, CuratorState>,
-    app_key_hex: String,
-    kind: String,
-    item_json: String,
-    reference: Option<String>,
-    now: String,
-) -> Result<bool, String> {
-    let ctx = gesture_ctx(&state, &app_key_hex)?;
-    let (target, version) = pin_curator::item_from_json(&item_json)?;
-    pin_curator::endorse(&ctx, &kind, &target, &version, reference.as_deref(), &now)
-        .await
-        .inspect_err(|e| log::warn!("curator gesture: {kind}: {e}"))
-}
-
 /// Ask the deliver, identity and engagement loops to run now — after an own act's record was
 /// deleted some way other than through its command, as the web's withdrawal ledger retries
 /// one.
@@ -829,21 +795,6 @@ pub fn curator_ask_after_own_act(state: tauri::State<'_, CuratorState>) -> Resul
     engine.asks.publish_directory();
     engine.asks.engage();
     Ok(())
-}
-
-/// Withdraw a gesture, and ask delivery and the directory to run now.
-#[tauri::command]
-pub async fn curator_withdraw(
-    state: tauri::State<'_, CuratorState>,
-    app_key_hex: String,
-    kind: String,
-    item_json: String,
-) -> Result<(), String> {
-    let ctx = gesture_ctx(&state, &app_key_hex)?;
-    let (target, _) = pin_curator::item_from_json(&item_json)?;
-    pin_curator::withdraw(&ctx, &kind, &target)
-        .await
-        .inspect_err(|e| log::warn!("curator gesture: withdraw {kind}: {e}"))
 }
 
 #[tauri::command]

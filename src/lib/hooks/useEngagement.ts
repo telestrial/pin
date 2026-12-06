@@ -21,13 +21,7 @@ import { watchVisited } from '../../stores/visited'
 import { type Aggregate, readTally, tallySubject } from '../channelTallies'
 import { ownCommentsOn } from '../comments'
 import { openDocs, subscribeDocChanges } from '../docs'
-import {
-  deleteEndorsement,
-  type EndorsedItem,
-  heldEndorsedAt,
-  referenceAuthorFor,
-  writeEndorsement,
-} from '../engagement'
+import { type EndorsedItem, heldEndorsedAt, setLike } from '../engagement'
 
 /** The collections a row's counts and gestures live in. Named here only to filter the
  *  change feed; the addresses themselves come from Rust. */
@@ -342,16 +336,7 @@ export function useEngagement(item: EndorsedItem): Engagement {
     setBusy(true)
     void (async () => {
       try {
-        if (next) {
-          await writeEndorsement(
-            storedKeyHex,
-            'like',
-            target,
-            await referenceAuthorFor(channelID),
-          )
-        } else {
-          await deleteEndorsement(storedKeyHex, 'like', target)
-        }
+        await setLike(storedKeyHex, target, next)
       } catch {
         // Put the heart back: the record didn't land, so no count will follow it.
         setLiked(!next)

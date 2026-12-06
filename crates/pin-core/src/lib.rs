@@ -323,57 +323,6 @@ pub async fn withdrawn_forget(addresses_json: String) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// The gesture command's context, from the open engine.
-fn gesture_ctx(app_key_hex: &str) -> Result<pin_curator::GestureContext, JsValue> {
-    let eng = engine()?;
-    let app_key = decode_app_key(app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    Ok(pin_curator::GestureContext {
-        doc: eng.doc.clone(),
-        blobs: (*eng.blobs).clone(),
-        author_id: eng.author_id,
-        app_key,
-        asks: eng.asks.clone(),
-    })
-}
-
-/// Make a gesture — like, pin, repost — on the item the frontend names, and ask delivery
-/// and the directory to run now. Answers whether a record was written.
-#[wasm_bindgen]
-pub async fn endorse_gesture(
-    app_key_hex: String,
-    kind: String,
-    item_json: String,
-    reference: Option<String>,
-    now: String,
-) -> Result<bool, JsValue> {
-    let ctx = gesture_ctx(&app_key_hex)?;
-    let (target, version) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    pin_curator::endorse(&ctx, &kind, &target, &version, reference.as_deref(), &now)
-        .await
-        .map_err(|e| {
-            log::warn!("curator gesture: {kind}: {e}");
-            je(e)
-        })
-}
-
-/// Withdraw a gesture, and ask delivery and the directory to run now.
-#[wasm_bindgen]
-pub async fn withdraw_gesture(
-    app_key_hex: String,
-    kind: String,
-    item_json: String,
-) -> Result<(), JsValue> {
-    let ctx = gesture_ctx(&app_key_hex)?;
-    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    pin_curator::withdraw(&ctx, &kind, &target)
-        .await
-        .map_err(|e| {
-            log::warn!("curator gesture: withdraw {kind}: {e}");
-            je(e)
-        })
-}
-
 /// Ask the deliver, identity and engagement loops to run now — after an own act's record was
 /// deleted some way other than through its command, as the web's withdrawal ledger retries
 /// one.
@@ -509,8 +458,9 @@ pub fn curator_read_collections(request: String) -> Result<Vec<String>, JsValue>
 
 /// A command planned over records handed in — `pin_curator::api::plan_over`, for the
 /// integration tier's map, which has no doc. `entries_json` is `[{collection, rkey, value}]`;
-/// `device` and `staged` are what its stand-in staging store holds, and `pending_json` the
-/// pending record a cancel names.
+/// `device` and `staged` are what its stand-in staging store holds, `pending_json` the
+/// pending record a cancel names, and `liked_json` and `reference` what a like reads (the
+/// like held on what it names, and its public channel's author).
 #[wasm_bindgen]
 pub fn api_plan_over(
     app_key_hex: String,
@@ -520,6 +470,8 @@ pub fn api_plan_over(
     device: Option<String>,
     staged: Vec<String>,
     pending_json: Option<String>,
+    liked_json: Option<String>,
+    reference: Option<String>,
     now: String,
 ) -> Result<String, JsValue> {
     let app_key = decode_app_key(&app_key_hex)
@@ -530,6 +482,8 @@ pub fn api_plan_over(
         staged: staged.into_iter().collect(),
         pending: pending_json.and_then(|j| serde_json::from_str(&j).ok()),
         superseded: Vec::new(),
+        liked: liked_json.and_then(|j| serde_json::from_str(&j).ok()),
+        reference,
     };
     Ok(pin_curator::api::plan_over(
         &app_key, &request, entries, restored, local, &now,
@@ -627,44 +581,6 @@ pub fn comment_plan(
         })
         .collect();
     out(&serde_json::json!({ "commentID": id, "writes": writes }))
-}
-
-/// Where a gesture on the item the frontend names lives in `endorse/`.
-#[wasm_bindgen]
-pub fn gesture_rkey(kind: String, item_json: String) -> Result<String, JsValue> {
-    let (target, _) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    Ok(pin_curator::endorse_rkey(&kind, &target))
-}
-
-/// The record a gesture would write over `held_json`, as the exact JSON to store, or
-/// `undefined` when what is held already says the same — `endorse_gesture`'s rules apart
-/// from any doc. For the integration tier, whose doc is a map.
-#[wasm_bindgen]
-pub fn gesture_record(
-    app_key_hex: String,
-    kind: String,
-    item_json: String,
-    reference: Option<String>,
-    held_json: Option<String>,
-    now: String,
-) -> Result<Option<String>, JsValue> {
-    let app_key = decode_app_key(&app_key_hex)
-        .ok_or_else(|| JsValue::from_str("app key must be 32 bytes of hex"))?;
-    let (target, version) = pin_curator::item_from_json(&item_json).map_err(je)?;
-    let held: Option<serde_json::Value> = held_json.and_then(|h| serde_json::from_str(&h).ok());
-    let record = pin_curator::record_for(
-        &app_key,
-        &kind,
-        &target,
-        &version,
-        reference.as_deref(),
-        held.as_ref(),
-        &now,
-    )
-    .map_err(je)?;
-    record
-        .map(|r| serde_json::to_string(&r).map_err(je))
-        .transpose()
 }
 
 /// Write a record. `value` is opaque bytes (the app's encrypted blob).

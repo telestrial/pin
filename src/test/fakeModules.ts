@@ -39,8 +39,6 @@ import {
   directory_record_from,
   encrypt_for_channel,
   endorse_collection,
-  gesture_record,
-  gesture_rkey,
   ladder_decide,
   manifest_stamp_conversations,
   membership_collection,
@@ -1118,6 +1116,62 @@ export const fakeReset: { answer: { ok?: unknown; error?: unknown } } = {
   answer: { ok: { deleted: 0 } },
 }
 
+/** What `api::local_for` reads for a like: the like held on what it names, and the author
+ *  of its channel when that channel is public — Rust's `sightings::known_channel`, stood in
+ *  for over what this tier holds of a channel (own, on screen, or sighted). */
+async function fakeLikeLocal(
+  command: unknown,
+): Promise<{ liked?: string; reference?: string }> {
+  const like = command as {
+    verb?: string
+    on?: {
+      channelID: string
+      publishedAt: string
+      comment?: { actor: string; createdAt: string }
+      attachment?: string
+    }
+  }
+  if (like.verb !== 'like' || !like.on) return {}
+  const { collection, endorsementRkey } = await import('../lib/engagement')
+  const stored = fakeDocStore.get(
+    `${await collection()}/${await endorsementRkey('like', like.on)}`,
+  )
+  const liked = stored ? new TextDecoder().decode(stored) : undefined
+  if (like.on.comment) return { liked }
+  const known = await fakeKnownChannel(like.on.channelID)
+  return {
+    liked,
+    reference:
+      known?.visibility === 'public' && known.author ? known.author : undefined,
+  }
+}
+
+/** What this tier knows of a channel: one of this identity's own, else its manifest on
+ *  screen, else the sighting the Curator recorded. */
+async function fakeKnownChannel(
+  channelID: string,
+): Promise<{ visibility?: string; author?: string } | undefined> {
+  const { useAuthStore } = await import('../stores/auth')
+  const { manifestsOnScreen, useFeedStore } = await import('../stores/feed')
+  const { readChannelSighting } = await import('../lib/sightings')
+  const auth = useAuthStore.getState()
+  const own = auth.myChannels.find((c) => c.channelID === channelID)
+  if (own)
+    return { visibility: own.visibility, author: auth.myDidDht ?? undefined }
+  const manifest = manifestsOnScreen(useFeedStore.getState())[channelID]
+  if (manifest) {
+    return {
+      visibility: manifest.visibility,
+      author: manifest.authorDidDht || undefined,
+    }
+  }
+  if (!auth.storedKeyHex) return undefined
+  const sighting = await readChannelSighting(auth.storedKeyHex, channelID)
+  return sighting
+    ? { visibility: sighting.visibility, author: sighting.author || undefined }
+    : undefined
+}
+
 export function fakeApiModule() {
   const docs = fakeDocsModule()
   const call = async (command: unknown, id: string = crypto.randomUUID()) => {
@@ -1131,6 +1185,9 @@ export function fakeApiModule() {
       (command as { verb?: string }).verb === 'cancel' && named
         ? fakeDocStore.get(`pending/${named};`)
         : undefined
+    // What a like reads, as `api::local_for` reads it: the like held on what it names, and
+    // the author of its channel when that channel is public.
+    const like = await fakeLikeLocal(command)
     const planned = JSON.parse(
       api_plan_over(
         fakeAppKey(),
@@ -1140,6 +1197,8 @@ export function fakeApiModule() {
         FAKE_STAGING_DEVICE,
         [...fakeStaged.keys()],
         pending ? new TextDecoder().decode(pending) : undefined,
+        like.liked,
+        like.reference,
         new Date().toISOString(),
       ),
     ) as {
@@ -1313,54 +1372,16 @@ async function fakeChannelRead({
 // lib/gestures replacement
 // ---------------------------------------------------------------------------
 
-// A gesture is a command to the Curator, which reads and writes the doc the engine holds
-// — and the engine is what this tier replaces with a map. So the command is played here
-// against the map, through the Curator's own rules (`gesture_record`, exported from the
-// same Rust `endorse` uses), never a copy of them: a held record that already says the
-// same is left alone, and a rewrite keeps the moment it was made. Asking delivery and the
-// directory to run is the one part with nothing to stand in for here.
+// What follows an own act, which this tier has no loops to ask, and which collections hold
+// own acts. The acts themselves are commands, played by `fakeApiModule`.
 export function fakeGesturesModule() {
-  const docs = fakeDocsModule()
   return {
-    endorseGesture: async (
-      appKeyHex: string,
-      kind: string,
-      item: unknown,
-      reference: string | null,
-      now: string,
-    ) => {
-      await ensureWasm()
-      const itemJson = JSON.stringify(item)
-      const collection = endorse_collection()
-      const rkey = gesture_rkey(kind, itemJson)
-      const held = fakeDocStore.get(`${collection}/${rkey}`)
-      const record = gesture_record(
-        appKeyHex,
-        kind,
-        itemJson,
-        reference ?? undefined,
-        held ? new TextDecoder().decode(held) : undefined,
-        now,
-      )
-      if (record === undefined) return false
-      await docs.putRecord(collection, rkey, new TextEncoder().encode(record))
-      return true
-    },
     askAfterOwnAct: async () => {},
     isOwnActCollection: async (collection: string) => {
       await ensureWasm()
       return (
         collection === endorse_collection() ||
         collection === comment_collection()
-      )
-    },
-    withdrawGesture: async (appKeyHex: string, kind: string, item: unknown) => {
-      void appKeyHex
-      await ensureWasm()
-      const collection = endorse_collection()
-      await docs.deleteRecord(
-        collection,
-        gesture_rkey(kind, JSON.stringify(item)),
       )
     },
   }

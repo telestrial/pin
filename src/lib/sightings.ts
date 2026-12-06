@@ -88,26 +88,8 @@ function fromSighting(sighting: ChannelSighting): KnownChannel {
   }
 }
 
-/** What this identity knows of a channel right now: its manifest when it reads it or has it
- *  on screen, else its sighting, else nothing. */
-export async function knownChannel(
-  channelID: string,
-): Promise<KnownChannel | undefined> {
-  const manifest = manifestsOnScreen(useFeedStore.getState())[channelID]
-  if (manifest) {
-    return {
-      visibility: manifest.visibility,
-      author: manifest.authorDidDht || undefined,
-      comments: manifest.comments,
-    }
-  }
-  const appKeyHex = useAuthStore.getState().storedKeyHex
-  if (!appKeyHex) return undefined
-  const sighting = await readChannelSighting(appKeyHex, channelID)
-  return sighting ? fromSighting(sighting) : undefined
-}
-
-/** `knownChannel`, kept current: the manifest as the feed store changes, and the sighting
+/** What this identity knows of a channel right now — its manifest when it reads it or has
+ *  it on screen, else its sighting, else nothing — kept current: the manifest as the feed store changes, and the sighting
  *  read again when the Curator records one — which is what lets a page landing on a channel
  *  open its comments once the visit lands. */
 export function useKnownChannel(

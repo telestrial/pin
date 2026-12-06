@@ -26,8 +26,8 @@ import {
   endorse_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ensureWasm } from '../core/wasm'
+import { call, type GestureOn } from './api'
 import { getRecord, listRecords, openDocs } from './docs'
-import { endorseGesture, withdrawGesture } from './gestures'
 
 /** The gestures that produce an endorsement.
  *
@@ -63,38 +63,6 @@ export type EndorsedItem = {
   attachment?: string
 }
 
-/** Who to name as the channel's author in the record's reference, or null for none.
- *
- *  Null is the SAFE value and the one to pass when unsure: it publishes the subject hash
- *  alone. A did:dht here makes the record navigable, which is only correct when the
- *  channel is public — for an unlisted one it would give away both the channel and its
- *  existence, which is the property being protected. */
-export type ReferenceAuthor = string | null
-
-/** Who to name in an endorsement's reference for a given channel.
- *
- *  Read from what this identity knows of the channel — its manifest, or the sighting of one it
- *  only looked at (`knownChannel`). A did:dht only for a PUBLIC
- *  channel: naming the author makes the record navigable, which is right for a channel
- *  already advertised and would give away both an unlisted one and its existence
- *  otherwise. Absent — an endorsement made before the channel loaded — resolves to null,
- *  which publishes the subject hash alone, and a catch-up fills the reference in later
- *  since it sits outside the signature. Null is the safe direction: less is revealed,
- *  never more.
- *
- *  One rule for every gesture, and it has to be: two endorsements of the same item
- *  disagreeing about the reference would each see the other as stale and rewrite it,
- *  waking every instance syncing the doc, forever. */
-export async function referenceAuthorFor(
-  channelID: string,
-): Promise<ReferenceAuthor> {
-  const { knownChannel } = await import('./sightings')
-  const channel = await knownChannel(channelID)
-  return channel?.visibility === 'public' && channel.author
-    ? channel.author
-    : null
-}
-
 export async function collection(): Promise<string> {
   await ensureWasm()
   return endorse_collection()
@@ -115,23 +83,6 @@ export async function endorsementRkey(
     )
   }
   return endorse_rkey(kind, item.channelID, item.publishedAt, item.attachment)
-}
-
-/** Make one endorsement: a command to the Curator, which signs and writes the record and
- *  asks delivery and the directory to run now. Answers whether a record was written.
- *
- *  The rules are the Curator's (`pin_curator::gesture::endorse`): nothing is written when
- *  the held record already says the same, and a rewrite keeps the moment the endorsement
- *  was made rather than restamping it. */
-export async function writeEndorsement(
-  appKeyHex: string,
-  kind: EndorsementKind,
-  item: EndorsedItem,
-  referenceAuthor: ReferenceAuthor,
-  now = new Date().toISOString(),
-): Promise<boolean> {
-  await openDocs(appKeyHex)
-  return endorseGesture(appKeyHex, kind, item, referenceAuthor, now)
 }
 
 /** When this identity's own endorsement of an item was made, or null when it holds none.
@@ -167,40 +118,31 @@ function decodeHeld(
   }
 }
 
-/** Withdraw one endorsement. The Curator deletes it, remembering the deletion where the
- *  doc is not durable (`lib/withdrawn`). */
-export async function deleteEndorsement(
+/** Like an item, or take the like back: a command to the Curator, which signs and writes
+ *  the record (or deletes it) and asks delivery, the directory and the fold to run now. The
+ *  rules are the Curator's (`pin_curator::api`, `like`): nothing is written when the held
+ *  like already says the same, a rewrite keeps when it was first made, and the reference
+ *  names the channel's author only for a public post. Answers whether a record was
+ *  written or deleted. */
+export async function setLike(
   appKeyHex: string,
-  kind: EndorsementKind,
   item: EndorsedItem,
-): Promise<void> {
+  on: boolean,
+): Promise<boolean> {
   await openDocs(appKeyHex)
-  await withdrawGesture(appKeyHex, kind, item)
-}
-
-/** Catch up: record every endorsement that should exist and doesn't yet.
- *
- *  ADDITIVE ONLY, and deliberately takes no releases. A record this pass doesn't
- *  recognize is left alone, because from here an absence is unreadable — the same safety
- *  property `syncPinRecords` has, and for the same reason: if absence meant deletion, the
- *  first device to run this would erase what the second had just done, purely for not
- *  having heard about it. Deletion by absence is the mistake this codebase has already
- *  made twice, in the orphan sweep and in settings. */
-export async function syncEndorsements(
-  appKeyHex: string,
-  wanted: readonly {
-    kind: EndorsementKind
-    item: EndorsedItem
-    referenceAuthor: ReferenceAuthor
-  }[],
-): Promise<{ written: number }> {
-  let written = 0
-  for (const w of wanted) {
-    if (await writeEndorsement(appKeyHex, w.kind, w.item, w.referenceAuthor)) {
-      written++
-    }
+  const target: GestureOn = {
+    channelID: item.channelID,
+    publishedAt: item.publishedAt,
+    ...(item.comment ? { comment: item.comment } : {}),
+    ...(item.attachment ? { attachment: item.attachment } : {}),
   }
-  return { written }
+  const answer = await call(
+    on
+      ? { verb: 'like', on: target, version: item.contentHash ?? '' }
+      : { verb: 'unlike', on: target },
+  )
+  if (answer.error) throw new Error(answer.error.message)
+  return on ? answer.ok === true : true
 }
 
 /** The rkeys of every endorsement recorded in the doc, so a caller can tell what this

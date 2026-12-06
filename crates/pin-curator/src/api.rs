@@ -221,6 +221,22 @@ pub enum Command {
         comment_id: String,
     },
 
+    /// Like a post, one file of a post, or a comment. Signed and written at once; delivery,
+    /// the directory and the fold are asked to run. Nothing is written when the held like
+    /// already says the same, and a rewrite keeps when it was first made. Whose channel it is
+    /// — the record's reference, carried only for a public post — is the Curator's to work
+    /// out. Answers whether a record was written.
+    Like {
+        on: GestureOn,
+        /// The content hash of what is liked, as shown (a comment's signature for a
+        /// comment).
+        #[serde(default)]
+        version: String,
+    },
+
+    /// Take a like back: its record goes, and delivery tells whoever it reached.
+    Unlike { on: GestureOn },
+
     /// Publish a post — words, files, or both — to some of this identity's channels.
     /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
     /// the files go up from the device that staged them, then each channel is committed to.
@@ -350,6 +366,43 @@ pub struct Local {
     /// The pending reposts and unreposts a repost or unrepost replaces — the same target in
     /// the same channel — or the pending pins an unpin cancels, by command id.
     pub superseded: Vec<String>,
+    /// The like a like names, as the doc holds it: what a rewrite keeps the moment of, and
+    /// what an unchanged like is compared against.
+    pub liked: Option<serde_json::Value>,
+    /// The author of the channel a like's post is in, when that channel is public — the
+    /// record's reference.
+    pub reference: Option<String>,
+}
+
+/// What a gesture is made on: a post, one file of it (by content hash), or a comment (by its
+/// own address).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GestureOn {
+    #[serde(rename = "channelID")]
+    pub channel_id: String,
+    #[serde(rename = "publishedAt")]
+    pub published_at: String,
+    #[serde(default)]
+    pub comment: Option<crate::pending::CommentAddress>,
+    #[serde(default)]
+    pub attachment: Option<String>,
+}
+
+impl GestureOn {
+    pub fn target(&self) -> crate::gesture::Endorsed {
+        match &self.comment {
+            Some(c) => crate::gesture::Endorsed::Comment {
+                actor: c.actor.clone(),
+                created_at: c.created_at.clone(),
+            },
+            None => crate::gesture::Endorsed::Post {
+                channel_id: self.channel_id.clone(),
+                published_at: self.published_at.clone(),
+                attachment: self.attachment.clone(),
+            },
+        }
+    }
 }
 
 /// A command and the id the client chose for it.
@@ -1304,6 +1357,44 @@ pub fn plan(
             vec![Ask::Deliver, Ask::Directory, Ask::Engage],
         )),
 
+        Command::Like { on, version } => {
+            let target = on.target();
+            let record = crate::gesture::record_for(
+                app_key,
+                pin_engagement::KIND_LIKE,
+                &target,
+                version,
+                local.reference.as_deref(),
+                local.liked.as_ref(),
+                now,
+            )
+            .map_err(|e| invalid(&e))?;
+            let Some(record) = record else {
+                return Ok(Planned {
+                    ok: serde_json::Value::Bool(false),
+                    writes: Vec::new(),
+                    asks: Vec::new(),
+                });
+            };
+            Ok(Planned {
+                ok: serde_json::Value::Bool(true),
+                writes: vec![Write::Put {
+                    collection: pin_derive::ENDORSE_COLLECTION.into(),
+                    rkey: crate::gesture::endorse_rkey(pin_engagement::KIND_LIKE, &target),
+                    value: serde_json::to_string(&record).expect("an endorsement serializes"),
+                }],
+                asks: vec![Ask::Deliver, Ask::Directory, Ask::Engage],
+            })
+        }
+
+        Command::Unlike { on } => Ok(changed(
+            vec![delete(
+                pin_derive::ENDORSE_COLLECTION,
+                &crate::gesture::endorse_rkey(pin_engagement::KIND_LIKE, &on.target()),
+            )],
+            vec![Ask::Deliver, Ask::Directory, Ask::Engage],
+        )),
+
         Command::RemoveFile {
             channel_id,
             published_at,
@@ -1875,10 +1966,16 @@ async fn local_for(
         ),
         _ => Vec::new(),
     };
+    let (liked, reference) = match command {
+        Command::Like { on, .. } => liked_and_reference(ctx, on).await?,
+        _ => (None, None),
+    };
     let Some(staging) = staging else {
         return Ok(Local {
             pending,
             superseded,
+            liked,
+            reference,
             ..Local::default()
         });
     };
@@ -1951,7 +2048,42 @@ async fn local_for(
         staged,
         pending,
         superseded,
+        liked,
+        reference,
     })
+}
+
+/// What a like needs from the doc: the like already held on what it names, and — for a post,
+/// never a comment — the author of its channel when that channel is public.
+async fn liked_and_reference(
+    ctx: &GestureContext,
+    on: &GestureOn,
+) -> Result<(Option<serde_json::Value>, Option<String>), ApiError> {
+    let liked = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::ENDORSE_COLLECTION,
+        &crate::gesture::endorse_rkey(pin_engagement::KIND_LIKE, &on.target()),
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?
+    .and_then(|raw| serde_json::from_slice(&raw).ok());
+    let reference = if on.comment.is_some() {
+        None
+    } else {
+        crate::sightings::known_channel(
+            &ctx.doc,
+            &ctx.blobs,
+            ctx.author_id,
+            &ctx.app_key,
+            &on.channel_id,
+        )
+        .await
+        .filter(|c| c.visibility == Some(pin_manifest::ChannelVisibility::Public))
+        .and_then(|c| c.author)
+    };
+    Ok((liked, reference))
 }
 
 /// Check a post's words and files, as a publish or an edit names them: words, files or both,
@@ -2607,10 +2739,137 @@ mod tests {
     }
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const KEY2: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
     const LATER: &str = "2026-11-18T00:00:00.000Z";
 
     fn channel_of(key: &str) -> String {
         pin_crypto::channel_id(&pin_crypto::channel_key_from_base64(key).unwrap())
+    }
+
+    /// The like held on a post of `channel`, as the doc holds it.
+    async fn held_like(
+        s: &Session,
+        target: &crate::gesture::Endorsed,
+    ) -> Option<serde_json::Value> {
+        crate::read_record(
+            &s.me.doc,
+            &s.me.blobs,
+            s.me.author_id,
+            pin_derive::ENDORSE_COLLECTION,
+            &crate::gesture::endorse_rkey(pin_engagement::KIND_LIKE, target),
+        )
+        .await
+        .unwrap()
+        .map(|raw| serde_json::from_slice(&raw).unwrap())
+    }
+
+    fn post_of(channel: &str) -> crate::gesture::Endorsed {
+        crate::gesture::Endorsed::Post {
+            channel_id: channel.into(),
+            published_at: NOW.into(),
+            attachment: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_like_is_signed_with_its_public_channels_author_and_asks_the_loops() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Mine", "public").await;
+        s.ctx.asks.taken();
+
+        let answer = s
+            .send(&format!(
+                r#"{{"verb":"like","on":{{"channelID":"{channel}","publishedAt":"{NOW}"}},"version":"v1"}}"#
+            ))
+            .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let (identity, deliver, engagement) = s.ctx.asks.taken();
+        assert!(identity && deliver && engagement);
+
+        let held = held_like(&s, &post_of(&channel)).await.expect("written");
+        let record: pin_engagement::Endorsement = serde_json::from_value(held).unwrap();
+        record.verify().expect("signed by this identity");
+        assert_eq!(record.kind, "like");
+        assert_eq!(record.version, "v1");
+        assert_eq!(
+            record
+                .reference
+                .expect("a public post names its author")
+                .did_dht,
+            crate::own_did(&s.me.app_key),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_like_saying_what_is_held_writes_nothing_and_a_new_version_keeps_its_moment() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Mine", "public").await;
+        let like = |version: &str| {
+            format!(
+                r#"{{"verb":"like","on":{{"channelID":"{channel}","publishedAt":"{NOW}"}},"version":"{version}"}}"#
+            )
+        };
+        s.send(&like("v1")).await;
+        let rkey = crate::gesture::endorse_rkey(pin_engagement::KIND_LIKE, &post_of(&channel));
+        let first = s.held(pin_derive::ENDORSE_COLLECTION, &rkey).await;
+
+        let again = s.send_at(&like("v1"), LATER).await;
+        assert_eq!(again["ok"], false);
+        assert_eq!(s.held(pin_derive::ENDORSE_COLLECTION, &rkey).await, first);
+
+        assert_eq!(s.send_at(&like("v2"), LATER).await["ok"], true);
+        let held = held_like(&s, &post_of(&channel)).await.unwrap();
+        assert_eq!(held["version"], "v2");
+        assert_eq!(
+            held["createdAt"], NOW,
+            "a rewrite keeps when it was first made"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_like_names_no_author_on_a_secret_post_or_a_comment() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Mine", "secret").await;
+        s.send(&format!(
+            r#"{{"verb":"like","on":{{"channelID":"{channel}","publishedAt":"{NOW}"}},"version":"v1"}}"#
+        ))
+        .await;
+        let secret = held_like(&s, &post_of(&channel)).await.unwrap();
+        assert!(secret.get("ref").is_none(), "{secret}");
+
+        let public = s.record_own(KEY2, "Open", "public").await;
+        let answer = s
+            .send(&format!(
+                r#"{{"verb":"like","on":{{"channelID":"{public}","publishedAt":"{NOW}","comment":{{"actor":"did:dht:dave","createdAt":"{NOW}"}}}},"version":"sig"}}"#
+            ))
+            .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        let comment = held_like(
+            &s,
+            &crate::gesture::Endorsed::Comment {
+                actor: "did:dht:dave".into(),
+                created_at: NOW.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(comment.get("ref").is_none(), "{comment}");
+    }
+
+    #[tokio::test]
+    async fn an_unlike_deletes_the_like_and_asks_the_loops() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Mine", "public").await;
+        let on = format!(r#"{{"channelID":"{channel}","publishedAt":"{NOW}"}}"#);
+        s.send(&format!(r#"{{"verb":"like","on":{on},"version":"v1"}}"#))
+            .await;
+        s.ctx.asks.taken();
+
+        let answer = s.send(&format!(r#"{{"verb":"unlike","on":{on}}}"#)).await;
+        assert!(answer["ok"].is_null() && answer.get("error").is_none());
+        assert!(held_like(&s, &post_of(&channel)).await.is_none());
+        let (identity, deliver, engagement) = s.ctx.asks.taken();
+        assert!(identity && deliver && engagement);
     }
 
     #[tokio::test]
