@@ -81,7 +81,7 @@ if (import.meta.env.DEV || inTauri()) {
         list: string,
         id: string,
         on: boolean,
-      ) => Promise<boolean>
+      ) => Promise<void>
       startPending: (hex: string) => Promise<void>
       startRestore: (hex: string) => Promise<void>
       restoreStatus: () => Promise<string>

@@ -1,57 +1,47 @@
 // Who this identity has muted and blocked — Curator records, never settings, and never
-// published. Read and written in Rust (`pin_curator::moderation`) on both platforms: from
-// the tab's own doc in a browser, from the Curator's over IPC on desktop.
+// published. Muting is a command and the lists are a read (`pin_curator::api`); a block is
+// the `block` and `unblock` commands, which take more than a record (`pending::block`).
 
-import {
-  moderation_collections,
-  moderation_read,
-  moderation_set,
-} from '../../crates/pin-core/pkg/pin_core.js'
 import type { Moderation } from '../core/moderation'
-import { ensureWasm } from '../core/wasm'
+import { call, read, readCollections } from './api'
 import { openDocs } from './docs'
-import { inTauri } from './openExternal'
 
 export type { Moderation } from '../core/moderation'
 
-/** The lists by their collection names, which is how the Curator takes them. */
-export type ModerationList = 'block' | 'mute-person' | 'mute-channel'
+/** The lists a mute is put on, by their collection names. */
+export type ModerationList = 'mute-person' | 'mute-channel'
 
-async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(cmd, args)
-}
-
+/** Everything muted and blocked. */
 export async function readModeration(appKeyHex: string): Promise<Moderation> {
-  const json = inTauri()
-    ? await call<string>('curator_moderation_read', {})
-    : await (async () => {
-        await openDocs(appKeyHex)
-        await ensureWasm()
-        return moderation_read()
-      })()
-  return JSON.parse(json) as Moderation
+  await openDocs(appKeyHex)
+  const answer = await read({ read: 'moderation' })
+  if (answer.error) throw new Error(answer.error.message)
+  return answer.ok as Moderation
 }
 
-/** Put `id` (a did:dht, or a channelID for `mute-channel`) on `list`, or take it off.
- *  Answers whether anything was written; putting on something already there writes
- *  nothing, and keeps when it was first put there. */
+/** Mute `id` (a did:dht on `mute-person`, a channelID on `mute-channel`), or unmute it.
+ *  Muting what is already muted keeps when it was first muted. */
 export async function setModeration(
   appKeyHex: string,
   list: ModerationList,
   id: string,
   on: boolean,
-): Promise<boolean> {
-  const at = new Date().toISOString()
-  if (inTauri())
-    return call<boolean>('curator_moderation_set', { list, id, on, at })
+): Promise<void> {
   await openDocs(appKeyHex)
-  await ensureWasm()
-  return moderation_set(list, id, on, at)
+  const answer = await call(
+    list === 'mute-person'
+      ? { verb: on ? 'mute-person' : 'unmute-person', did: id }
+      : list === 'mute-channel'
+        ? { verb: on ? 'mute-channel' : 'unmute-channel', channelID: id }
+        : // Not a list a mute is put on: a block is the `block` command.
+          (() => {
+            throw new Error(`not a list a mute is put on: ${list}`)
+          })(),
+  )
+  if (answer.error) throw new Error(answer.error.message)
 }
 
 /** The collections a change to which can move the lists. */
 export async function moderationCollections(): Promise<string[]> {
-  await ensureWasm()
-  return JSON.parse(moderation_collections()) as string[]
+  return readCollections({ read: 'moderation' })
 }

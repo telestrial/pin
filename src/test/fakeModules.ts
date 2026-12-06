@@ -1286,9 +1286,15 @@ export function fakeApiModule() {
         return fakeChannelRead(
           request as { channelID: string; fresh?: boolean },
         )
-      // The pending and pins reads are answered over their own records, which the settings
-      // assembly never sees.
-      const held = await heldSettings(['pending', 'pin'])
+      // The pending, pins and moderation reads are answered over their own records, which
+      // the settings assembly never sees.
+      const held = await heldSettings([
+        'pending',
+        'pin',
+        'block',
+        'mute-person',
+        'mute-channel',
+      ])
       return JSON.parse(
         api_read_over(
           fakeAppKey(),

@@ -2743,37 +2743,6 @@ pub fn activity_collections() -> String {
     .to_string()
 }
 
-/// Everything this identity has muted and blocked, as JSON (`Moderation`).
-#[wasm_bindgen]
-pub async fn moderation_read() -> Result<String, JsValue> {
-    let eng = engine()?;
-    let held = pin_curator::moderation::read_moderation(&eng.doc, &eng.blobs, eng.author_id)
-        .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&held).map_err(je)
-}
-
-/// Put `id` on the moderation list named `list` (`block`, `mute-person`, `mute-channel`)
-/// or take it off, as of `at`. Answers whether anything was written.
-#[wasm_bindgen]
-pub async fn moderation_set(
-    list: String,
-    id: String,
-    on: bool,
-    at: String,
-) -> Result<bool, JsValue> {
-    let eng = engine()?;
-    pin_curator::moderation::set(&eng.doc, &eng.blobs, eng.author_id, &list, &id, on, &at)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
-}
-
-/// The collections the moderation lists live in, as a JSON array.
-#[wasm_bindgen]
-pub fn moderation_collections() -> String {
-    serde_json::json!(pin_curator::moderation::COLLECTIONS).to_string()
-}
-
 /// Mark what a page of Activity showed as seen. `items_json` is that page's items, as
 /// `activity_page` gave them. Answers how many per-instance marks moved.
 #[wasm_bindgen]

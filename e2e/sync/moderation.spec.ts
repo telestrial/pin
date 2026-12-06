@@ -23,7 +23,7 @@ type SyncHarness = {
     list: string,
     id: string,
     on: boolean,
-  ) => Promise<boolean>
+  ) => Promise<void>
   apiCall: (commandJson: string) => Promise<string>
   startPending: (hex: string) => Promise<void>
   settleRestore: (hex: string) => Promise<void>
@@ -81,10 +81,10 @@ test('a block and two mutes are written, read back, and lifted', async ({
   expect((await command({ verb: 'block', did: alice })).error).toBeUndefined()
   expect(
     await set('block', alice, true).catch(() => 'refused'),
-    'a block is made by the command, never through the list',
+    'a block is made by the block command, never as a mute',
   ).toBe('refused')
-  expect(await set('mute-person', bob, true)).toBe(true)
-  expect(await set('mute-channel', channel, true)).toBe(true)
+  await set('mute-person', bob, true)
+  await set('mute-channel', channel, true)
 
   await expect
     .poll(async () => Object.keys((await read()).blocked), { timeout: 30_000 })

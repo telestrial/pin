@@ -600,22 +600,6 @@ export function membership_collection(): string;
 export function mention_candidates(app_key_hex: string, context: string[]): Promise<string>;
 
 /**
- * The collections the moderation lists live in, as a JSON array.
- */
-export function moderation_collections(): string;
-
-/**
- * Everything this identity has muted and blocked, as JSON (`Moderation`).
- */
-export function moderation_read(): Promise<string>;
-
-/**
- * Put `id` on the moderation list named `list` (`block`, `mute-person`, `mute-channel`)
- * or take it off, as of `at`. Answers whether anything was written.
- */
-export function moderation_set(list: string, id: string, on: boolean, at: string): Promise<boolean>;
-
-/**
  * Open (create) the in-memory doc engine, with the namespace + author derived from
  * the Sia AppKey. Returns the namespace id. A second call rebuilds from scratch.
  *
@@ -1187,9 +1171,6 @@ export interface InitOutput {
     readonly members_remove: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly membership_collection: () => [number, number];
     readonly mention_candidates: (a: number, b: number, c: number, d: number) => any;
-    readonly moderation_collections: () => [number, number];
-    readonly moderation_read: () => any;
-    readonly moderation_set: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly open: (a: number, b: number) => any;
     readonly open_channel_doc: (a: number, b: number) => any;
     readonly own_channel_writes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];

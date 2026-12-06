@@ -21,6 +21,7 @@ import {
   stage_end,
 } from '../../crates/pin-core/pkg/pin_core.js'
 
+import type { Moderation } from '../core/moderation'
 import type { AccountSnapshot } from '../core/pin'
 import type { PinnedObjectInfo } from '../core/siaClient'
 import type { AttachmentRef, Facet } from '../core/types'
@@ -108,6 +109,9 @@ export type Command =
   | { verb: 'like'; on: GestureOn; version: string }
   /** Take a like back. Done when answered. */
   | { verb: 'unlike'; on: GestureOn }
+  /** Mute a person, or one channel. Muting again keeps when it was first made. */
+  | { verb: 'mute-person' | 'unmute-person'; did: string }
+  | { verb: 'mute-channel' | 'unmute-channel'; channelID: string }
   /** Take one file out of one of this identity's posts, named by the URL the post names it
    *  with. The post keeps its words, its other files and its place. Accepted at once and
    *  finished by the pending loop; cannot be cancelled. */
@@ -228,6 +232,8 @@ export type PostFile =
 /** What the client wants to know. Mirrors `pin_curator::api::Read`. */
 export type Read =
   | { read: 'settings' }
+  /** Everything this identity muted and blocked. */
+  | { read: 'moderation' }
   | { read: 'pending' }
   | { read: 'pins' }
   | { read: 'account' }
@@ -405,6 +411,7 @@ export type PendingCommand = (
 /** What each read answers with. */
 type ReadAnswers = {
   settings: Settings
+  moderation: Moderation
   pending: PendingCommand[]
   pins: HeldPin[]
   account: AccountSnapshot

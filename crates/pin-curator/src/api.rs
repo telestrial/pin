@@ -42,7 +42,10 @@ pub enum Command {
     /// settings command writes, until this has been said.
     MarkRestored {},
     /// Read a channel privately, by the key a link gave. Nobody is told.
-    Watch { author: String, channel_key: String },
+    Watch {
+        author: String,
+        channel_key: String,
+    },
     /// Stop reading a channel privately. A follow of it, if any, stands.
     Unwatch {
         #[serde(rename = "channelID")]
@@ -62,9 +65,13 @@ pub enum Command {
         channel_id: String,
     },
     /// Follow a person: their profile feed.
-    FollowPerson { did: String },
+    FollowPerson {
+        did: String,
+    },
     /// Stop following a person.
-    UnfollowPerson { did: String },
+    UnfollowPerson {
+        did: String,
+    },
     /// Change this identity's profile text. A field left out keeps its value; a field
     /// given as empty clears it.
     EditProfile {
@@ -76,7 +83,9 @@ pub enum Command {
         bio: Option<String>,
     },
     /// Choose how the app looks, on every device of this identity.
-    SetTheme { theme: String },
+    SetTheme {
+        theme: String,
+    },
     /// Whether an owned channel's posts belong on this identity's profile feed.
     SetShowOnProfile {
         #[serde(rename = "channelID")]
@@ -150,7 +159,27 @@ pub enum Command {
     },
     /// Lift a block, and put back the follows, likes and reposts it took. Members removed
     /// and channels left are not put back here: that is an invitation, or a request.
-    Unblock { did: String },
+    Unblock {
+        did: String,
+    },
+
+    /// Mute a person: their posts, comments and mentions hidden from this identity, and
+    /// nothing published about it. Muting again keeps when it was first made.
+    MutePerson {
+        did: String,
+    },
+    UnmutePerson {
+        did: String,
+    },
+    /// Mute one channel: its posts and reposts hidden, its author's comments elsewhere not.
+    MuteChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    UnmuteChannel {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
 
     /// Set or clear the profile's avatar and cover: `{"set": "<staged id>"}` or `"remove"`,
     /// and a field left out is not touched. Accepted at once; the pending loop uploads the
@@ -235,7 +264,9 @@ pub enum Command {
     },
 
     /// Take a like back: its record goes, and delivery tells whoever it reached.
-    Unlike { on: GestureOn },
+    Unlike {
+        on: GestureOn,
+    },
 
     /// Publish a post — words, files, or both — to some of this identity's channels.
     /// ACCEPTED here, with the moment it was published, and finished by the pending loop:
@@ -300,13 +331,17 @@ pub enum Command {
     /// what the target names, mirrors its bytes into this identity's scope and records the
     /// pin; the directory pass endorses it. Pinning a post already kept brings the copy up to
     /// the version its channel shows. Cancellable until the pin is recorded.
-    Pin { target: crate::pins::PinTarget },
+    Pin {
+        target: crate::pins::PinTarget,
+    },
 
     /// Stop keeping something, named as `pin` names it — or, for a file saved straight to the
     /// library, by `library` and its `publishedAt`. ACCEPTED here and finished by the pending
     /// loop, after any earlier pin or unpin of the same thing; a pin of it still pending is
     /// cancelled. Not cancellable: pressing pin again undoes it.
-    Unpin { target: crate::pins::PinTarget },
+    Unpin {
+        target: crate::pins::PinTarget,
+    },
 
     /// Keep every post of somebody else's channel as it reads now. ACCEPTED here; the pending
     /// loop reads the channel and sends a `pin` of each post not already kept, each its own
@@ -419,6 +454,9 @@ pub struct Call {
 pub enum Read {
     /// This identity's settings, assembled.
     Settings,
+    /// Everything this identity muted and blocked (`moderation::Moderation`). Needs no
+    /// settings.
+    Moderation,
     /// The commands accepted and not yet finished, oldest first: `[{id, verb, …the command's
     /// fields, at, lastError?}]`. What a client shows as in progress or failing, and what it
     /// hides — a post being deleted is gone from this identity's screens from the moment
@@ -701,6 +739,19 @@ pub fn own_channel_writes(
         )?);
     }
     Ok((channel_id, writes))
+}
+
+/// A mute, written only where none stands: muting again keeps when it was first made. Read
+/// by nothing but this identity's own screens, so no loop is asked.
+fn mute(collection: &str, rkey: &str, now: &str) -> Planned {
+    changed(
+        vec![Write::Create {
+            collection: collection.into(),
+            rkey: rkey.into(),
+            value: crate::moderation::made(now),
+        }],
+        Vec::new(),
+    )
 }
 
 fn delete(collection: &str, rkey: &str) -> Write {
@@ -1356,6 +1407,29 @@ pub fn plan(
                 .collect(),
             vec![Ask::Deliver, Ask::Directory, Ask::Engage],
         )),
+
+        Command::MutePerson { did } => {
+            crate::moderation::person(did).map_err(|e| invalid(&e))?;
+            Ok(mute(pin_derive::MUTE_PERSON_COLLECTION, did, now))
+        }
+        Command::UnmutePerson { did } => {
+            crate::moderation::person(did).map_err(|e| invalid(&e))?;
+            Ok(changed(
+                vec![delete(pin_derive::MUTE_PERSON_COLLECTION, did)],
+                Vec::new(),
+            ))
+        }
+        Command::MuteChannel { channel_id } => {
+            crate::moderation::channel(channel_id).map_err(|e| invalid(&e))?;
+            Ok(mute(pin_derive::MUTE_CHANNEL_COLLECTION, channel_id, now))
+        }
+        Command::UnmuteChannel { channel_id } => {
+            crate::moderation::channel(channel_id).map_err(|e| invalid(&e))?;
+            Ok(changed(
+                vec![delete(pin_derive::MUTE_CHANNEL_COLLECTION, channel_id)],
+                Vec::new(),
+            ))
+        }
 
         Command::Like { on, version } => {
             let target = on.target();
@@ -2237,6 +2311,8 @@ pub fn read_over(
             ErrorKind::Failed,
             "no restore runs over records handed in",
         )),
+        Ok(Read::Moderation) => serde_json::to_value(crate::moderation::from_entries(&entries))
+            .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string())),
         Ok(Read::Pins) => {
             let key = pin_derive::pinned_key(app_key);
             Ok(crate::pins::view(
@@ -2334,6 +2410,15 @@ pub async fn read_with(
             serde_json::to_value(settings)
                 .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
         }),
+        Ok(Read::Moderation) => {
+            crate::moderation::read_moderation(&ctx.doc, &ctx.blobs, ctx.author_id)
+                .await
+                .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+                .and_then(|m| {
+                    serde_json::to_value(m)
+                        .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+                })
+        }
         Ok(Read::Pending) => crate::pending::list_pending(&ctx.doc, &ctx.blobs, ctx.author_id)
             .await
             .map(pending_view)
@@ -2447,6 +2532,7 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
             c
         }
         Read::Pending => vec![pin_derive::PENDING_COLLECTION],
+        Read::Moderation => crate::moderation::COLLECTIONS.to_vec(),
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
         Read::Account | Read::Slabs => vec![],
@@ -2870,6 +2956,97 @@ mod tests {
         assert!(held_like(&s, &post_of(&channel)).await.is_none());
         let (identity, deliver, engagement) = s.ctx.asks.taken();
         assert!(identity && deliver && engagement);
+    }
+
+    const DAVE: &str = "did:dht:davedavedavedavedavedavedavedavedavedavedavedave";
+
+    #[tokio::test]
+    async fn mutes_reach_their_lists_keep_their_moment_and_read_back_by_either_route() {
+        let s = Session::new().await;
+        let channel = channel_of(KEY);
+        assert!(s
+            .send(&format!(r#"{{"verb":"mute-person","did":"{DAVE}"}}"#))
+            .await["error"]
+            .is_null());
+        assert!(s
+            .send(&format!(
+                r#"{{"verb":"mute-channel","channelID":"{channel}"}}"#
+            ))
+            .await["error"]
+            .is_null());
+        let first = s.held(pin_derive::MUTE_PERSON_COLLECTION, DAVE).await;
+        s.send_at(
+            &format!(r#"{{"verb":"mute-person","did":"{DAVE}"}}"#),
+            LATER,
+        )
+        .await;
+        assert_eq!(
+            s.held(pin_derive::MUTE_PERSON_COLLECTION, DAVE).await,
+            first,
+            "muting again keeps when it was first made"
+        );
+
+        let held = json(&read(&s.ctx, r#"{"read":"moderation"}"#).await);
+        assert_eq!(held["ok"]["mutedPeople"], serde_json::json!([DAVE]));
+        assert_eq!(held["ok"]["mutedChannels"], serde_json::json!([channel]));
+
+        // The same answer over the records handed in, as the integration tier reads it.
+        let mut entries = Vec::new();
+        for collection in crate::moderation::COLLECTIONS {
+            for rkey in crate::list_rkeys(&s.me.doc, s.me.author_id, collection)
+                .await
+                .unwrap()
+            {
+                let value =
+                    crate::read_record(&s.me.doc, &s.me.blobs, s.me.author_id, collection, &rkey)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                entries.push(crate::settings::Entry {
+                    collection: collection.into(),
+                    rkey,
+                    value: String::from_utf8(value).unwrap(),
+                });
+            }
+        }
+        let over = json(&read_over(
+            &s.me.app_key,
+            r#"{"read":"moderation"}"#,
+            entries,
+            true,
+        ));
+        assert_eq!(over["ok"], held["ok"]);
+
+        s.send(&format!(r#"{{"verb":"unmute-person","did":"{DAVE}"}}"#))
+            .await;
+        s.send(&format!(
+            r#"{{"verb":"unmute-channel","channelID":"{channel}"}}"#
+        ))
+        .await;
+        let after = json(&read(&s.ctx, r#"{"read":"moderation"}"#).await);
+        assert_eq!(after["ok"]["mutedPeople"], serde_json::json!([]));
+        assert_eq!(after["ok"]["mutedChannels"], serde_json::json!([]));
+        assert_eq!(
+            read_collections(&Read::Moderation),
+            crate::moderation::COLLECTIONS.to_vec()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mute_of_something_that_is_not_an_id_is_refused() {
+        let s = Session::new().await;
+        for command in [
+            r#"{"verb":"mute-person","did":"dave"}"#,
+            r#"{"verb":"mute-person","did":"did:dht:a/b"}"#,
+            r#"{"verb":"mute-channel","channelID":"a:b"}"#,
+            r#"{"verb":"unmute-channel","channelID":""}"#,
+        ] {
+            assert_eq!(
+                s.send(command).await["error"]["kind"],
+                "invalid",
+                "{command}"
+            );
+        }
     }
 
     #[tokio::test]

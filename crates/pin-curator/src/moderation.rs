@@ -125,41 +125,6 @@ pub struct Moderation {
     pub muted_channels: BTreeSet<String>,
 }
 
-/// Put `id` on `list` (`on`) or take it off, as of `at` — one entry point for the bindings,
-/// so both platforms name the lists the same way. `list` is a collection name: `block`,
-/// `mute-person` or `mute-channel`. Answers whether anything was written; taking off is
-/// always reported as written, since a delete of nothing is not told apart.
-///
-/// Not for blocks, which are the `block` and `unblock` commands' (`pending::block`).
-pub async fn set(
-    doc: &Doc,
-    blobs: &Store,
-    author_id: AuthorId,
-    list: &str,
-    id: &str,
-    on: bool,
-    at: &str,
-) -> Result<bool, String> {
-    match (list, on) {
-        (pin_derive::BLOCK_COLLECTION, _) => {
-            Err("a block is made and lifted by the block and unblock commands".to_string())
-        }
-        (pin_derive::MUTE_PERSON_COLLECTION, true) => {
-            mute_person(doc, blobs, author_id, id, at).await
-        }
-        (pin_derive::MUTE_PERSON_COLLECTION, false) => {
-            unmute_person(doc, author_id, id).await.map(|_| true)
-        }
-        (pin_derive::MUTE_CHANNEL_COLLECTION, true) => {
-            mute_channel(doc, blobs, author_id, id, at).await
-        }
-        (pin_derive::MUTE_CHANNEL_COLLECTION, false) => {
-            unmute_channel(doc, author_id, id).await.map(|_| true)
-        }
-        _ => Err(format!("not a moderation list: {list}")),
-    }
-}
-
 /// The collections the lists live in — what a reader watches to know when to read again.
 pub const COLLECTIONS: [&str; 3] = [
     pin_derive::BLOCK_COLLECTION,
@@ -289,6 +254,33 @@ pub async fn read_moderation(
     Ok(out)
 }
 
+/// The value a mute holds: when it was made.
+pub(crate) fn made(at: &str) -> String {
+    serde_json::to_string(&Made { at: at.to_string() }).expect("a timestamp serializes")
+}
+
+/// The lists as records handed in hold them — `read_moderation` over a map, for a caller
+/// with no doc. A block whose value will not read is still a block.
+pub fn from_entries(entries: &[crate::settings::Entry]) -> Moderation {
+    let mut out = Moderation::default();
+    for e in entries {
+        match e.collection.as_str() {
+            pin_derive::BLOCK_COLLECTION => {
+                out.blocked
+                    .insert(e.rkey.clone(), serde_json::from_str(&e.value).ok());
+            }
+            pin_derive::MUTE_PERSON_COLLECTION => {
+                out.muted_people.insert(e.rkey.clone());
+            }
+            pin_derive::MUTE_CHANNEL_COLLECTION => {
+                out.muted_channels.insert(e.rkey.clone());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Write a mute or block record unless one stands at `rkey` already.
 async fn make(
     doc: &Doc,
@@ -323,7 +315,7 @@ pub(crate) fn person(did: &str) -> Result<(), String> {
 }
 
 /// A channelID, for the same reason.
-fn channel(channel_id: &str) -> Result<(), String> {
+pub(crate) fn channel(channel_id: &str) -> Result<(), String> {
     if channel_id.is_empty() || !channel_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(format!("not a channelID: {channel_id}"));
     }
@@ -448,46 +440,6 @@ mod tests {
                 .expect("block"),
             "a pending block is not overwritten with a later moment",
         );
-    }
-
-    /// `set` REACHES EACH LIST BY ITS COLLECTION NAME AND REFUSES ANY OTHER.
-    #[tokio::test]
-    async fn set_reaches_each_list_by_name() {
-        let world = World::new();
-        let john = Identity::new(&world, 1).await;
-        let (doc, blobs, me) = (&john.doc, &john.blobs, john.author_id);
-        assert!(
-            set(doc, blobs, me, "block", ALICE, true, EARLY)
-                .await
-                .is_err(),
-            "a block is made by the block command, never through here"
-        );
-        assert!(block(doc, blobs, me, ALICE, EARLY, &undo())
-            .await
-            .expect("block"));
-        assert!(set(doc, blobs, me, "mute-person", BOB, true, EARLY)
-            .await
-            .expect("mute"));
-        assert!(set(doc, blobs, me, "mute-channel", CHANNEL, true, EARLY)
-            .await
-            .expect("mute channel"));
-        assert!(set(doc, blobs, me, "follow", ALICE, true, EARLY)
-            .await
-            .is_err());
-        let held = read(&john).await;
-        assert!(held.blocked.contains_key(ALICE));
-        assert!(held.muted_people.contains(BOB));
-        assert!(held.muted_channels.contains(CHANNEL));
-
-        assert!(
-            set(doc, blobs, me, "block", ALICE, false, LATE)
-                .await
-                .is_err(),
-            "and lifted by the unblock command"
-        );
-        assert!(read(&john).await.blocked.contains_key(ALICE));
-        unblock(doc, me, ALICE).await.expect("unblock");
-        assert!(read(&john).await.blocked.is_empty());
     }
 
     /// THE JSON THE FRONTEND READS HAS EXACTLY THESE KEYS.
