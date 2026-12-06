@@ -37,23 +37,6 @@ export class IntoUnderlyingSource {
 }
 
 /**
- * Approve a standing request to read one of this identity's private channels, seating its
- * asker. Answers with the seating as JSON.
- */
-export function access_approve(app_key_hex: string, channel_key: Uint8Array, did: string, now_iso: string): Promise<string>;
-
-/**
- * Deny a standing request to read one of this identity's private channels.
- */
-export function access_deny(app_key_hex: string, channel_id: string, did: string): Promise<void>;
-
-/**
- * Ask to read a private channel, or withdraw the request, as this identity — answering
- * with the signed request as JSON. The Curator's deliver loop knocks it to `author`.
- */
-export function access_request(app_key_hex: string, channel_key: Uint8Array, author: string, withdrawn: boolean, now_iso: string): Promise<string>;
-
-/**
  * The collections Activity is derived from, as a JSON array — what a page watches to
  * know when to read itself again. From Rust so the list cannot drift from what
  * `activity_page` reads.
@@ -1077,9 +1060,6 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly access_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
-    readonly access_deny: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-    readonly access_request: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
     readonly activity_collections: () => [number, number];
     readonly activity_mark_shown: (a: number, b: number) => any;
     readonly activity_page: (a: number, b: number, c: number, d: number) => any;

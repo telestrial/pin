@@ -180,6 +180,35 @@ pub enum Command {
         did: String,
     },
 
+    /// Ask to read a private channel, signed and kept as this identity's own, which the
+    /// deliver loop knocks to its author until it lands. The Curator finds the channel's key
+    /// in what it holds: a watch, a membership, or the sighting a page visit recorded.
+    /// Answers the signed request.
+    RequestAccess {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        author: String,
+    },
+    /// Take a request back: a newer signed request that says so, sent the same way.
+    WithdrawRequest {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        author: String,
+    },
+    /// Approve a standing request to read one of this identity's private channels: seats its
+    /// asker, whose invitation then travels as any other. Answers the seating.
+    ApproveRequest {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        did: String,
+    },
+    /// Turn a standing request down, telling its asker in a sealed box.
+    DenyRequest {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        did: String,
+    },
+
     /// Mute a person: their posts, comments and mentions hidden from this identity, and
     /// nothing published about it. Muting again keeps when it was first made.
     MutePerson {
@@ -482,6 +511,17 @@ pub enum Read {
     },
     /// Every channel this identity holds a membership in: `[{channelID, membership}]`.
     Memberships,
+    /// This identity's own request about one channel, and whether its author turned it
+    /// down: `{request, denied}`, each null when there is none. `denied` is the `createdAt`
+    /// of the request the denial answered.
+    MyRequest {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Who is waiting on an answer, per private channel this identity owns:
+    /// `{channelID: [request]}`. Standing, not already answered, and from somebody who is not
+    /// a member; people this identity follows or watches first, the rest oldest first.
+    Requests,
     /// The commands accepted and not yet finished, oldest first: `[{id, verb, …the command's
     /// fields, at, lastError?}]`. What a client shows as in progress or failing, and what it
     /// hides — a post being deleted is gone from this identity's screens from the moment
@@ -1740,7 +1780,12 @@ pub fn plan(
             ErrorKind::Failed,
             "reset-account runs against Sia and writes nothing to plan",
         )),
-        Command::Invite { .. } | Command::RemoveMember { .. } => Err(ApiError::new(
+        Command::Invite { .. }
+        | Command::RemoveMember { .. }
+        | Command::RequestAccess { .. }
+        | Command::WithdrawRequest { .. }
+        | Command::ApproveRequest { .. }
+        | Command::DenyRequest { .. } => Err(ApiError::new(
             ErrorKind::Failed,
             "a seating is written by a Curator, over its roster, and is nothing to plan",
         )),
@@ -1849,6 +1894,16 @@ pub async fn call_staged(
             None => Err(no_sia()),
         },
         Command::Invite { channel_id, did } => invite(ctx, channel_id, did, now).await,
+        Command::RequestAccess { channel_id, author } => {
+            request_access(ctx, channel_id, author, false, now).await
+        }
+        Command::WithdrawRequest { channel_id, author } => {
+            request_access(ctx, channel_id, author, true, now).await
+        }
+        Command::ApproveRequest { channel_id, did } => {
+            approve_request(ctx, channel_id, did, now).await
+        }
+        Command::DenyRequest { channel_id, did } => deny_request(ctx, channel_id, did).await,
         Command::RemoveMember { channel_id, did } => remove_member(ctx, channel_id, did, now).await,
         command => run(ctx, staging, &call.id, command, now).await,
     };
@@ -2293,6 +2348,113 @@ async fn invite(
     serde_json::to_value(seat).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
 }
 
+/// The key of a channel this identity reads or looked at, by its id: from a watch, else a
+/// membership, else the sighting a visit recorded. Checked against the id, so a record
+/// naming another channel's key is never used.
+async fn held_channel_key(ctx: &GestureContext, channel_id: &str) -> Result<[u8; 32], ApiError> {
+    let settings = loaded_settings(ctx).await?;
+    let mut candidates: Vec<String> = settings
+        .watches
+        .iter()
+        .filter(|w| w.channel_id == channel_id)
+        .map(|w| w.record.channel_key.clone())
+        .collect();
+    if let Ok(Some(raw)) = crate::read_record(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        pin_derive::MEMBERSHIP_COLLECTION,
+        channel_id,
+    )
+    .await
+    {
+        if let Ok(m) = serde_json::from_slice::<crate::membership::Membership>(&raw) {
+            candidates.push(m.channel_key);
+        }
+    }
+    if let Some(sighting) =
+        crate::sightings::channel_sighting(&ctx.doc, &ctx.blobs, ctx.author_id, channel_id).await
+    {
+        candidates.push(sighting.channel_key);
+    }
+    candidates
+        .iter()
+        .filter_map(|k| pin_crypto::channel_key_from_base64(k))
+        .find(|k| pin_crypto::channel_id(k) == channel_id)
+        .ok_or_else(|| ApiError::new(ErrorKind::NotFound, format!("no key held for {channel_id}")))
+}
+
+/// The `request-access` and `withdraw-request` commands.
+async fn request_access(
+    ctx: &GestureContext,
+    channel_id: &str,
+    author: &str,
+    withdrawn: bool,
+    now: &str,
+) -> Result<serde_json::Value, ApiError> {
+    crate::moderation::person(author).map_err(|e| invalid(&e))?;
+    let key = held_channel_key(ctx, channel_id).await?;
+    let request = crate::access::request_access(
+        &ctx.doc,
+        ctx.author_id,
+        &ctx.app_key,
+        &key,
+        author,
+        withdrawn,
+        now,
+        &ctx.asks,
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+    serde_json::to_value(request).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+}
+
+/// The `approve-request` command.
+async fn approve_request(
+    ctx: &GestureContext,
+    channel_id: &str,
+    did: &str,
+    now: &str,
+) -> Result<serde_json::Value, ApiError> {
+    crate::moderation::person(did).map_err(|e| invalid(&e))?;
+    let key = members_only_channel(ctx, channel_id).await?;
+    let seat = crate::access::approve(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &key,
+        did,
+        now,
+        &ctx.asks,
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorKind::NotFound, e))?;
+    serde_json::to_value(seat).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+}
+
+/// The `deny-request` command.
+async fn deny_request(
+    ctx: &GestureContext,
+    channel_id: &str,
+    did: &str,
+) -> Result<serde_json::Value, ApiError> {
+    crate::moderation::person(did).map_err(|e| invalid(&e))?;
+    members_only_channel(ctx, channel_id).await?;
+    crate::access::deny(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        channel_id,
+        did,
+        &ctx.asks,
+    )
+    .await
+    .map(|()| serde_json::Value::Null)
+    .map_err(|e| ApiError::new(ErrorKind::NotFound, e))
+}
+
 /// The `remove-member` command.
 async fn remove_member(
     ctx: &GestureContext,
@@ -2428,6 +2590,18 @@ pub fn read_over(
         )),
         Ok(Read::Roster { channel_id }) => Ok(roster_view(&entries, &channel_id)),
         Ok(Read::Memberships) => Ok(memberships_view(&entries)),
+        Ok(Read::MyRequest { channel_id }) => Ok(my_request_view(&entries, &channel_id)),
+        Ok(Read::Requests) if !restored => Err(not_loaded()),
+        Ok(Read::Requests) => {
+            let settings_entries = entries
+                .iter()
+                .filter(|e| pin_derive::SETTINGS_COLLECTIONS.contains(&e.collection.as_str()))
+                .cloned()
+                .collect();
+            crate::settings::assemble(app_key, settings_entries)
+                .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+                .map(|settings| requests_view(&settings, &entries))
+        }
         Ok(Read::Moderation) => serde_json::to_value(crate::moderation::from_entries(&entries))
             .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string())),
         Ok(Read::Pins) => {
@@ -2489,6 +2663,123 @@ fn roster_view(entries: &[crate::settings::Entry], channel_id: &str) -> serde_js
             .filter_map(|seat| serde_json::to_value(seat).ok())
             .collect(),
     )
+}
+
+/// The `my-request` read, over the doc.
+async fn my_request_read(
+    ctx: &GestureContext,
+    channel_id: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let mut entries = held_records(ctx, pin_derive::JOIN_REQUEST_COLLECTION).await?;
+    entries.extend(held_records(ctx, pin_derive::JOIN_DENIED_COLLECTION).await?);
+    Ok(my_request_view(&entries, channel_id))
+}
+
+/// The `requests` read, over the doc.
+async fn requests_read(ctx: &GestureContext) -> Result<serde_json::Value, ApiError> {
+    let settings = loaded_settings(ctx).await?;
+    let mut entries = Vec::new();
+    for collection in REQUESTS_COLLECTIONS {
+        entries.extend(held_records(ctx, collection).await?);
+    }
+    Ok(requests_view(&settings, &entries))
+}
+
+/// What the `requests` read is taken from, besides settings.
+const REQUESTS_COLLECTIONS: [&str; 3] = [
+    pin_derive::JOIN_INBOX_COLLECTION,
+    pin_derive::JOIN_DECISION_COLLECTION,
+    pin_derive::MEMBERS_COLLECTION,
+];
+
+/// This identity's own request about `channel_id` among `entries`, and the denial of it.
+fn my_request_view(entries: &[crate::settings::Entry], channel_id: &str) -> serde_json::Value {
+    let find = |collection: &str| {
+        entries
+            .iter()
+            .find(|e| e.collection == collection && e.rkey == channel_id)
+    };
+    let request = find(pin_derive::JOIN_REQUEST_COLLECTION)
+        .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.value).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let denied = find(pin_derive::JOIN_DENIED_COLLECTION)
+        .map(|e| serde_json::Value::String(e.value.clone()))
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::json!({ "request": request, "denied": denied })
+}
+
+/// Who is waiting on an answer, per private channel this identity owns.
+///
+/// A decision answers the request it was made for and nothing newer, so somebody turned down
+/// who asks again is waiting again. Somebody already seated is not waiting, whatever their
+/// request says. People this identity follows or watches come first, the rest oldest first:
+/// the graph is the cheapest signal a request is from somebody real, and nothing else here
+/// ranks anyone.
+fn requests_view(
+    settings: &crate::settings::Settings,
+    entries: &[crate::settings::Entry],
+) -> serde_json::Value {
+    let graph: std::collections::HashSet<&str> = settings
+        .followed_people
+        .iter()
+        .map(|p| p.did.as_str())
+        .chain(
+            settings
+                .followed_channels
+                .iter()
+                .map(|c| c.record.author.as_str()),
+        )
+        .chain(settings.watches.iter().map(|w| w.record.author.as_str()))
+        .collect();
+    let inbox: Vec<pin_channel::request::Request> = entries
+        .iter()
+        .filter(|e| e.collection == pin_derive::JOIN_INBOX_COLLECTION)
+        .filter_map(|e| serde_json::from_str(&e.value).ok())
+        .collect();
+    let mut out = serde_json::Map::new();
+    for own in settings
+        .own_channels
+        .iter()
+        .filter(|c| c.record.visibility == "private")
+    {
+        let channel_id = own.channel_id.as_str();
+        let members: std::collections::HashSet<String> = match roster_view(entries, channel_id) {
+            serde_json::Value::Array(seats) => seats
+                .iter()
+                .filter(|s| s.get("removedAt").is_none())
+                .filter_map(|s| s["did"].as_str().map(String::from))
+                .collect(),
+            _ => Default::default(),
+        };
+        let answered = |actor: &str| -> Option<String> {
+            let rkey = pin_derive::join_inbox_rkey(channel_id, actor);
+            entries
+                .iter()
+                .find(|e| e.collection == pin_derive::JOIN_DECISION_COLLECTION && e.rkey == rkey)
+                .and_then(|e| serde_json::from_str::<crate::access::Decision>(&e.value).ok())
+                .map(|d| d.request_created_at)
+        };
+        let mut waiting: Vec<&pin_channel::request::Request> = inbox
+            .iter()
+            .filter(|r| {
+                r.channel_id == channel_id
+                    && !r.withdrawn
+                    && !members.contains(&r.actor)
+                    && answered(&r.actor).as_deref() != Some(r.created_at.as_str())
+            })
+            .collect();
+        waiting.sort_by(|a, b| {
+            graph
+                .contains(b.actor.as_str())
+                .cmp(&graph.contains(a.actor.as_str()))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        });
+        out.insert(
+            channel_id.to_string(),
+            serde_json::to_value(waiting).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    serde_json::Value::Object(out)
 }
 
 /// The memberships among `entries`, those that read, each with its channel.
@@ -2592,6 +2883,8 @@ pub async fn read_with(
         Ok(Read::Memberships) => held_records(ctx, pin_derive::MEMBERSHIP_COLLECTION)
             .await
             .map(|entries| memberships_view(&entries)),
+        Ok(Read::MyRequest { channel_id }) => my_request_read(ctx, &channel_id).await,
+        Ok(Read::Requests) => requests_read(ctx).await,
         Ok(Read::Moderation) => {
             crate::moderation::read_moderation(&ctx.doc, &ctx.blobs, ctx.author_id)
                 .await
@@ -2717,6 +3010,15 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         Read::Moderation => crate::moderation::COLLECTIONS.to_vec(),
         Read::Roster { .. } => vec![pin_derive::MEMBERS_COLLECTION],
         Read::Memberships => vec![pin_derive::MEMBERSHIP_COLLECTION],
+        Read::MyRequest { .. } => vec![
+            pin_derive::JOIN_REQUEST_COLLECTION,
+            pin_derive::JOIN_DENIED_COLLECTION,
+        ],
+        Read::Requests => {
+            let mut c = REQUESTS_COLLECTIONS.to_vec();
+            c.extend(pin_derive::SETTINGS_COLLECTIONS);
+            c
+        }
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
         Read::Account | Read::Slabs => vec![],
@@ -3419,6 +3721,149 @@ mod tests {
             let over = json(&read_over(&s.me.app_key, &request, entries.clone(), true));
             assert_eq!(over["ok"], answer["ok"], "{request}");
         }
+    }
+
+    /// A request to read `channel_key`'s channel from the identity under `asker_key`, put in
+    /// this identity's inbox as a knock leaves it.
+    async fn knocked_request(
+        s: &Session,
+        channel_key: &str,
+        asker_key: [u8; 32],
+        at: &str,
+    ) -> String {
+        knocked(s, channel_key, asker_key, at, false).await
+    }
+
+    async fn knocked(
+        s: &Session,
+        channel_key: &str,
+        asker_key: [u8; 32],
+        at: &str,
+        withdrawn: bool,
+    ) -> String {
+        let k = pin_crypto::channel_key_from_base64(channel_key).unwrap();
+        let me = crate::own_did(&s.me.app_key);
+        let request =
+            pin_channel::request::sign_request(&asker_key, &k, &me, withdrawn, at).unwrap();
+        crate::write_record(
+            &s.me.doc,
+            s.me.author_id,
+            pin_derive::JOIN_INBOX_COLLECTION,
+            &pin_derive::join_inbox_rkey(&request.channel_id, &request.actor),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .await
+        .unwrap();
+        request.actor
+    }
+
+    #[tokio::test]
+    async fn a_request_is_signed_with_a_held_key_read_back_and_withdrawn() {
+        let s = Session::new().await;
+        let channel = channel_of(KEY);
+        let ask = |verb: &str| {
+            format!(r#"{{"verb":"{verb}","channelID":"{channel}","author":"{DAVE}"}}"#)
+        };
+        let unheld = s.send(&ask("request-access")).await;
+        assert_eq!(unheld["error"]["kind"], "not-found", "{unheld}");
+
+        // Watched: the key comes from the watch.
+        s.send(&format!(
+            r#"{{"verb":"watch","channelKey":"{KEY}","author":"{DAVE}"}}"#
+        ))
+        .await;
+        let asked = s.send(&ask("request-access")).await;
+        assert_eq!(asked["ok"]["channelID"], channel, "{asked}");
+        assert_eq!(asked["ok"]["author"], DAVE);
+        assert!(asked["ok"].get("withdrawn").is_none());
+
+        let mine = read_json(
+            &s,
+            &format!(r#"{{"read":"my-request","channelID":"{channel}"}}"#),
+        )
+        .await;
+        assert_eq!(mine["ok"]["request"]["sig"], asked["ok"]["sig"]);
+        assert_eq!(mine["ok"]["denied"], serde_json::Value::Null);
+
+        let back = s.send_at(&ask("withdraw-request"), LATER).await;
+        assert_eq!(back["ok"]["withdrawn"], true, "{back}");
+        let mine = read_json(
+            &s,
+            &format!(r#"{{"read":"my-request","channelID":"{channel}"}}"#),
+        )
+        .await;
+        assert_eq!(mine["ok"]["request"]["withdrawn"], true);
+    }
+
+    #[tokio::test]
+    async fn requests_wait_until_answered_with_the_graph_first_and_ask_again_after_a_denial() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Ours", "private").await;
+        let stranger = knocked_request(&s, KEY, [2; 32], NOW).await;
+        let friend = knocked_request(&s, KEY, [3; 32], LATER).await;
+        // Asked and took it back: not waiting.
+        knocked(&s, KEY, [4; 32], NOW, true).await;
+        // Asked, and invited by hand while the request stood: a member, so not waiting.
+        let seated = knocked_request(&s, KEY, [5; 32], NOW).await;
+        hold_directory(&s, &seated, Some(&enc_key_of(5))).await;
+        let invited = s
+            .send(&format!(
+                r#"{{"verb":"invite","channelID":"{channel}","did":"{seated}"}}"#
+            ))
+            .await;
+        assert!(invited.get("error").is_none(), "{invited}");
+        s.send(&format!(r#"{{"verb":"follow-person","did":"{friend}"}}"#))
+            .await;
+
+        let waiting = |v: &serde_json::Value| -> Vec<String> {
+            v["ok"][&channel]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["actor"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let requests = read_json(&s, r#"{"read":"requests"}"#).await;
+        assert_eq!(
+            waiting(&requests),
+            vec![friend.clone(), stranger.clone()],
+            "somebody followed first, though they asked later"
+        );
+
+        let approved = s
+            .send(&format!(
+                r#"{{"verb":"approve-request","channelID":"{channel}","did":"{friend}"}}"#
+            ))
+            .await;
+        assert_eq!(approved["ok"]["did"], friend, "{approved}");
+        let denied = s
+            .send(&format!(
+                r#"{{"verb":"deny-request","channelID":"{channel}","did":"{stranger}"}}"#
+            ))
+            .await;
+        assert!(denied.get("error").is_none(), "{denied}");
+        assert!(waiting(&read_json(&s, r#"{"read":"requests"}"#).await).is_empty());
+
+        // Asking again after a denial is a new question.
+        knocked_request(&s, KEY, [2; 32], "2026-11-19T00:00:00.000Z").await;
+        let again = read_json(&s, r#"{"read":"requests"}"#).await;
+        assert_eq!(waiting(&again), vec![stranger.clone()]);
+
+        // The same answer over the records handed in.
+        let mut entries = Vec::new();
+        for collection in REQUESTS_COLLECTIONS
+            .into_iter()
+            .chain(pin_derive::SETTINGS_COLLECTIONS)
+        {
+            entries.extend(held_records(&s.ctx, collection).await.unwrap());
+        }
+        let over = json(&read_over(
+            &s.me.app_key,
+            r#"{"read":"requests"}"#,
+            entries,
+            true,
+        ));
+        assert_eq!(over["ok"], again["ok"]);
     }
 
     #[tokio::test]

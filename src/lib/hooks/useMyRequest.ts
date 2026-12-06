@@ -5,13 +5,9 @@
 // device of the same identity arrives here on the doc-change feed.
 
 import { useEffect, useState } from 'react'
-import {
-  join_denied_collection,
-  join_request_collection,
-} from '../../../crates/pin-core/pkg/pin_core.js'
-import { ensureWasm } from '../../core/wasm'
 import { useAuthStore } from '../../stores/auth'
-import { type JoinRequest, readDenied, readMyRequest } from '../access'
+import { type JoinRequest, readMyRequest } from '../access'
+import { readCollections } from '../api'
 import { openDocs, subscribeDocChanges } from '../docs'
 
 export type MyRequest = {
@@ -38,10 +34,7 @@ export function useMyRequest(
     let unsub: (() => void) | undefined
     const load = async () => {
       try {
-        const [request, deniedAt] = await Promise.all([
-          readMyRequest(channelID),
-          readDenied(channelID),
-        ])
+        const { request, denied: deniedAt } = await readMyRequest(channelID)
         if (cancelled) return
         const denied =
           !!request && !request.withdrawn && deniedAt === request.createdAt
@@ -52,9 +45,11 @@ export function useMyRequest(
     }
     void (async () => {
       await openDocs(storedKeyHex)
-      await ensureWasm()
+      const watched = await readCollections({
+        read: 'my-request',
+        channelID,
+      })
       if (cancelled) return
-      const watched = [join_request_collection(), join_denied_collection()]
       unsub = subscribeDocChanges(({ collection, rkey }) => {
         if (watched.includes(collection) && rkey === channelID) void load()
       })

@@ -176,9 +176,6 @@ pub fn run() {
             curator::curator_mention_candidates,
             curator::curator_activity_mark_shown,
             channel::channel_open_blob,
-            curator::access_request,
-            curator::access_approve,
-            curator::access_deny,
             tray::quit_app,
         ])
         // Closing the window hides it to the tray; the Curator keeps running.

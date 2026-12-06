@@ -27,6 +27,7 @@ import type { PinnedObjectInfo } from '../core/siaClient'
 import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinnedItemRef } from '../stores/pin'
+import type { JoinRequest, MyRequestRecords } from './access'
 import type { CommentAttachment, CommentFacet } from './comments'
 import type { Membership, Seat } from './members'
 import { inTauri } from './openExternal'
@@ -116,6 +117,19 @@ export type Command =
   /** Take a person out of one of this identity's members-only channels. Answers how many
    *  of their seatings were standing. */
   | { verb: 'remove-member'; channelID: string; did: string }
+  /** Ask to read a private channel, or take the request back. Answers the signed request.
+   *  The Curator finds the channel's key in what it holds. */
+  | {
+      verb: 'request-access' | 'withdraw-request'
+      channelID: string
+      author: string
+    }
+  /** Answer a standing request to read one of this identity's private channels. */
+  | {
+      verb: 'approve-request' | 'deny-request'
+      channelID: string
+      did: string
+    }
   /** Mute a person, or one channel. Muting again keeps when it was first made. */
   | { verb: 'mute-person' | 'unmute-person'; did: string }
   | { verb: 'mute-channel' | 'unmute-channel'; channelID: string }
@@ -245,6 +259,10 @@ export type Read =
   | { read: 'roster'; channelID: string }
   /** Every channel this identity holds a membership in. */
   | { read: 'memberships' }
+  /** This identity's own request about one channel, and its denial. */
+  | { read: 'my-request'; channelID: string }
+  /** Who is waiting on an answer, per private channel this identity owns. */
+  | { read: 'requests' }
   | { read: 'pending' }
   | { read: 'pins' }
   | { read: 'account' }
@@ -425,6 +443,8 @@ type ReadAnswers = {
   moderation: Moderation
   roster: Seat[]
   memberships: { channelID: string; membership: Membership }[]
+  'my-request': MyRequestRecords
+  requests: Record<string, JoinRequest[]>
   pending: PendingCommand[]
   pins: HeldPin[]
   account: AccountSnapshot

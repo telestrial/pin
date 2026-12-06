@@ -1,4 +1,3 @@
-import { channelKeyFromBase64 } from '../core/crypto'
 import { isStanding, requestAccess } from '../lib/access'
 import { command } from '../lib/api'
 import { useMyRequest } from '../lib/hooks/useMyRequest'
@@ -40,12 +39,7 @@ export function RequestButton({
 
   async function handleClick() {
     if (!storedKeyHex) return
-    await requestAccess(
-      storedKeyHex,
-      channelKeyFromBase64(channelKey),
-      author,
-      standing,
-    )
+    await requestAccess(channelID, author, standing)
     if (standing) {
       await command({ verb: 'unwatch', channelID })
     } else {

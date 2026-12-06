@@ -849,7 +849,6 @@ export function ChannelView({
           {isOwnPrivate && showRequests && owned && (
             <RequestsPanel
               channelID={channelID}
-              channelKey={owned.channelKey}
               pending={pending}
               onHandleClick={onHandleClick}
             />

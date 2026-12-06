@@ -38,12 +38,7 @@ vi.mock('../lib/visit', async () =>
 )
 
 const requestAccess = vi.fn(
-  async (
-    _appKeyHex: string,
-    _channelKey: Uint8Array,
-    author: string,
-    withdrawn: boolean,
-  ) => {
+  async (_channelID: string, author: string, withdrawn: boolean) => {
     const { putRecord } = await import('../lib/docs')
     const { join_request_collection } = await import(
       '../../crates/pin-core/pkg/pin_core.js'
@@ -172,11 +167,8 @@ describe('integration: asking to read a private channel', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: 'Follow' }))
     await waitFor(() => expect(requestAccess).toHaveBeenCalledTimes(1))
-    const [appKey, channelKey, author, withdrawn] = requestAccess.mock.calls[0]
-    expect(appKey).toBe(useAuthStore.getState().storedKeyHex)
-    expect(channelKey).toEqual(channelKeyFromBase64(KEY))
-    expect(author).toBe(THEM)
-    expect(withdrawn).toBe(false)
+    // The ids alone: the Curator finds the key in what it holds.
+    expect(requestAccess.mock.calls[0]).toEqual([CHANNEL, THEM, false])
     // Watching already, with the key in hand: an approval makes this a follow on its own.
     await waitFor(() =>
       expect(useAuthStore.getState().subscriptions).toMatchObject([
@@ -188,7 +180,7 @@ describe('integration: asking to read a private channel', () => {
       await screen.findByRole('button', { name: 'Requested' }),
     )
     await waitFor(() => expect(requestAccess).toHaveBeenCalledTimes(2))
-    expect(requestAccess.mock.calls[1][3]).toBe(true)
+    expect(requestAccess.mock.calls[1][2]).toBe(true)
     expect(
       await screen.findByRole('button', { name: 'Follow' }),
     ).toBeInTheDocument()
@@ -224,6 +216,6 @@ describe('integration: asking to read a private channel', () => {
       await screen.findByRole('button', { name: 'Not approved' }),
     )
     await waitFor(() => expect(requestAccess).toHaveBeenCalledTimes(2))
-    expect(requestAccess.mock.calls[1][3]).toBe(true)
+    expect(requestAccess.mock.calls[1][2]).toBe(true)
   })
 })

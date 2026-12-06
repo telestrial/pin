@@ -1,8 +1,10 @@
 // The people asking to read a private channel you own, and answering them.
 //
-// Answering is the Curator's — Rust, which this tier has no engine for — so approve and deny
-// are stubbed. What this covers is who is shown as waiting, the count that says so on the
-// page and in the sidebar, and that an answer leaving the inbox takes the person off both.
+// Answering is the Curator's — the `approve-request` and `deny-request` commands, which seat
+// or seal in Rust, tested there — so they are stubbed here. Who is waiting is the Curator's
+// `requests` read, which this tier's fake answers with the same Rust rule over its doc. What
+// this covers is the screen's half: the list, the count on the page and in the sidebar, the
+// commands an answer sends, and that an answer leaving the inbox takes the person off both.
 
 import {
   cleanup,
@@ -46,17 +48,23 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ChannelView } from '../components/channel/ChannelView'
 import { Sidebar } from '../components/Sidebar'
-import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { putRecord } from '../lib/docs'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { fakeDocStore as docStore } from './fakeModules'
-import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
+import {
+  createFakeApp,
+  mountAs,
+  recordOwnChannel,
+  resetAllStores,
+  restoredAs,
+} from './setupFakeApp'
 
 const ME = 'did:dht:me'
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
-const CHANNEL = 'myprivatechann01'
+/** The channel under KEY, as the Curator records it. */
+let CHANNEL = ''
 const BOB = 'did:dht:bob'
 const CAROL = 'did:dht:carol'
 const DAVE = 'did:dht:dave'
@@ -163,14 +171,22 @@ function page() {
 }
 
 describe('integration: answering requests to read a private channel', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetAllStores()
     docStore.clear()
     approveRequest.mockClear()
     denyRequest.mockClear()
-    mountAs(
-      createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
-    )
+    const me = createFakeApp().createAccount({
+      did: 'did:plc:me',
+      handle: 'me.test',
+    })
+    mountAs(me)
+    await restoredAs(me)
+    CHANNEL = await recordOwnChannel(me, {
+      channelKey: KEY,
+      name: 'Back room',
+      visibility: 'private',
+    })
     for (const [did, name] of [
       [BOB, 'bob'],
       [CAROL, 'carol'],
@@ -229,20 +245,12 @@ describe('integration: answering requests to read a private channel', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'Approve' }),
     )
-    await waitFor(() => expect(approveRequest).toHaveBeenCalledTimes(1))
-    const [appKey, channelKey, did] = approveRequest.mock.calls[0]
-    expect(appKey).toBe(useAuthStore.getState().storedKeyHex)
-    expect(channelKey).toEqual(channelKeyFromBase64(KEY))
-    expect(did).toBe(BOB)
+    await waitFor(() =>
+      expect(approveRequest).toHaveBeenCalledWith(CHANNEL, BOB),
+    )
 
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
-    await waitFor(() =>
-      expect(denyRequest).toHaveBeenCalledWith(
-        useAuthStore.getState().storedKeyHex,
-        CHANNEL,
-        BOB,
-      ),
-    )
+    await waitFor(() => expect(denyRequest).toHaveBeenCalledWith(CHANNEL, BOB))
   })
 
   it('takes somebody off both once they are answered', async () => {

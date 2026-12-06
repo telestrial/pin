@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { channelKeyFromBase64 } from '../../core/crypto'
-import type { InboxRequest } from '../../core/requests'
+import type { JoinRequest } from '../../lib/access'
 import { approveRequest, denyRequest } from '../../lib/access'
 import { useAuthStore } from '../../stores/auth'
 import { useToastStore } from '../../stores/toast'
@@ -13,14 +12,11 @@ import { PersonRow } from '../PersonRow'
  *  may ask again once they have withdrawn. Nothing about a request or its answer is public. */
 export function RequestsPanel({
   channelID,
-  channelKey,
   pending,
   onHandleClick,
 }: {
   channelID: string
-  /** K, base64, as the owned channel stores it. */
-  channelKey: string
-  pending: InboxRequest[]
+  pending: JoinRequest[]
   onHandleClick: (handle: string) => void
 }) {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -34,14 +30,10 @@ export function RequestsPanel({
     setAnswering(did)
     try {
       if (approve) {
-        await approveRequest(
-          storedKeyHex,
-          channelKeyFromBase64(channelKey),
-          did,
-        )
+        await approveRequest(channelID, did)
         addToast('Approved')
       } else {
-        await denyRequest(storedKeyHex, channelID, did)
+        await denyRequest(channelID, did)
         addToast('Not approved')
       }
     } catch (err) {

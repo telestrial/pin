@@ -1,9 +1,6 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
-export const access_approve: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
-export const access_deny: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-export const access_request: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
 export const activity_collections: () => [number, number];
 export const activity_mark_shown: (a: number, b: number) => any;
 export const activity_page: (a: number, b: number, c: number, d: number) => any;

@@ -1296,6 +1296,10 @@ export function fakeApiModule() {
         'mute-channel',
         'members',
         'membership',
+        'join-request',
+        'join-denied',
+        'join-inbox',
+        'join-decision',
       ])
       return JSON.parse(
         api_read_over(

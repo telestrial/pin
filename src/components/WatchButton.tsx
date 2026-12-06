@@ -1,4 +1,3 @@
-import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest } from '../core/types'
 import { requestAccess } from '../lib/access'
 import { command } from '../lib/api'
@@ -66,12 +65,7 @@ export function WatchButton({
       // The request that got this identity in is taken back with it, or a later visit
       // would read as still asking.
       if (member && storedKeyHex && didDht) {
-        await requestAccess(
-          storedKeyHex,
-          channelKeyFromBase64(channelKey),
-          didDht,
-          true,
-        ).catch(() => {})
+        await requestAccess(channelID, didDht, true).catch(() => {})
       }
       addToast(
         member ? `Left “${channelName}”` : `Stopped watching “${channelName}”`,
