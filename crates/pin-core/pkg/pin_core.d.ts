@@ -467,6 +467,21 @@ export function get_channel_record(ns_id: string, collection: string, rkey: stri
 export function get_record(collection: string, rkey: string): Promise<Uint8Array | undefined>;
 
 /**
+ * THE SYNC HARNESS'S VALVE, NEVER THE APP'S. Settle this doc's restore as an identity with
+ * no snapshot, without reading one (`pin_curator::restore::settle_with_nothing_to_restore`),
+ * which releases the loops the restore holds back — the gate that keeps a fresh tab from
+ * publishing an empty identity over the real one. The sync tier has no Sia account, so its
+ * restore could never finish otherwise.
+ *
+ * It ships in the pkg rather than behind a cargo feature: a second wasm build for the
+ * sync tier costs ~80 s on every Rust change (measured 2026-12-06), and only code already
+ * able to read the AppKey can reach this. What stops the app calling it by mistake is
+ * `src/harnessValve.test.ts`, which fails on any caller outside the dev-gated `__pinSync`
+ * block in `src/main.tsx`.
+ */
+export function harness_settle_restore_without_sia(): void;
+
+/**
  * Subscriber side: import a channel's read ticket and live-sync it. Returns the
  * namespace id. `on_event(nsID, kind, key)` fires per `LiveEvent` — structured
  * rather than one string so the frontend never parses a label, and the desktop's
@@ -757,13 +772,6 @@ export function put_record(collection: string, rkey: string, value: Uint8Array):
  * for, and anyone missing from it comes back in `unsettled`.
  */
 export function reading_channels(settings_json: string, held_json: string): string;
-
-/**
- * Settle this doc's restore as an identity with no snapshot, without reading one
- * (`pin_curator::restore::settle_with_nothing_to_restore`). For the sync harness, which has
- * no Sia account to read a snapshot from; nothing in the app calls it.
- */
-export function restore_settle_with_nothing_to_restore(): void;
 
 /**
  * Produce a shareable DocTicket for this identity's doc (write capability + this
@@ -1182,6 +1190,7 @@ export interface InitOutput {
     readonly gesture_rkey: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly get_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly get_record: (a: number, b: number, c: number, d: number) => any;
+    readonly harness_settle_restore_without_sia: () => [number, number];
     readonly import_channel_doc: (a: number, b: number, c: any) => any;
     readonly join_decision_collection: () => [number, number];
     readonly join_denied_collection: () => [number, number];
@@ -1227,7 +1236,6 @@ export interface InitOutput {
     readonly put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
     readonly put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
     readonly reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly restore_settle_with_nothing_to_restore: () => [number, number];
     readonly share: () => any;
     readonly share_channel_doc: (a: number, b: number) => any;
     readonly sia_app_key_hex: () => any;

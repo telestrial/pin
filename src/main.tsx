@@ -595,7 +595,7 @@ if (import.meta.env.DEV || inTauri()) {
       await (await docs()).openDocs(hex)
       ;(
         await import('../crates/pin-core/pkg/pin_core.js')
-      ).restore_settle_with_nothing_to_restore()
+      ).harness_settle_restore_without_sia()
     }
     g.__pinSync = {
       open: async (hex) => (await docs()).openDocs(hex),

@@ -63,6 +63,7 @@ export const gesture_record: (a: number, b: number, c: number, d: number, e: num
 export const gesture_rkey: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const get_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const get_record: (a: number, b: number, c: number, d: number) => any;
+export const harness_settle_restore_without_sia: () => [number, number];
 export const import_channel_doc: (a: number, b: number, c: any) => any;
 export const join_decision_collection: () => [number, number];
 export const join_denied_collection: () => [number, number];
@@ -108,7 +109,6 @@ export const pull_mark_gone: (a: number, b: number) => [number, number];
 export const put_channel_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
 export const put_record: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
 export const reading_channels: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-export const restore_settle_with_nothing_to_restore: () => [number, number];
 export const share: () => any;
 export const share_channel_doc: (a: number, b: number) => any;
 export const sia_app_key_hex: () => any;

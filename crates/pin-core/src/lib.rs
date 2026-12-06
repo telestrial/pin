@@ -1195,11 +1195,19 @@ pub async fn start_restore_loop(app_key_hex: String) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Settle this doc's restore as an identity with no snapshot, without reading one
-/// (`pin_curator::restore::settle_with_nothing_to_restore`). For the sync harness, which has
-/// no Sia account to read a snapshot from; nothing in the app calls it.
+/// THE SYNC HARNESS'S VALVE, NEVER THE APP'S. Settle this doc's restore as an identity with
+/// no snapshot, without reading one (`pin_curator::restore::settle_with_nothing_to_restore`),
+/// which releases the loops the restore holds back — the gate that keeps a fresh tab from
+/// publishing an empty identity over the real one. The sync tier has no Sia account, so its
+/// restore could never finish otherwise.
+///
+/// It ships in the pkg rather than behind a cargo feature: a second wasm build for the
+/// sync tier costs ~80 s on every Rust change (measured 2026-12-06), and only code already
+/// able to read the AppKey can reach this. What stops the app calling it by mistake is
+/// `src/harnessValve.test.ts`, which fails on any caller outside the dev-gated `__pinSync`
+/// block in `src/main.tsx`.
 #[wasm_bindgen]
-pub fn restore_settle_with_nothing_to_restore() -> Result<(), JsValue> {
+pub fn harness_settle_restore_without_sia() -> Result<(), JsValue> {
     let eng = engine()?;
     pin_curator::restore::settle_with_nothing_to_restore(&eng.author_id);
     Ok(())
