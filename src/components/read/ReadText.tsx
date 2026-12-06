@@ -10,10 +10,9 @@ import { useAuthStore } from '../../stores/auth'
 import { useFeedStore } from '../../stores/feed'
 import { type PinInput, usePinStore } from '../../stores/pin'
 import { AttachmentGrid } from '../AttachmentMedia'
-import { CommentThread } from '../engagement/CommentThread'
-import { EngagementRow } from '../engagement/EngagementRow'
 import { FilePinButton } from '../pin/FilePinButton'
 import { RichBody } from '../RichBody'
+import { ReaderPage } from './ReaderPage'
 
 export function ReadText({
   item,
@@ -91,144 +90,107 @@ export function ReadText({
   )
 
   return (
-    <div className="flex-1 p-6 lg:min-h-0">
-      <div className="flex flex-col gap-6 lg:h-full lg:min-h-0 lg:flex-row lg:items-start">
-        {sidebar}
-        <div className="flex-1 min-w-0 space-y-6 lg:max-h-full lg:overflow-y-auto">
-          <article className="bg-white border border-neutral-200 rounded-lg p-5 space-y-5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={onBack}
-                className="inline-flex items-center px-2.5 py-1 text-xs font-medium text-neutral-600 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
-              >
-                {backLabel}
-              </button>
-              {onEdit && (
-                <button
-                  type="button"
-                  onClick={onEdit}
-                  className="px-2.5 py-1 text-xs font-medium text-neutral-600 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
-                >
-                  Edit
-                </button>
-              )}
-            </div>
-
-            <header className="space-y-2">
-              <p className="text-sm text-neutral-500">
-                <span className="font-medium text-neutral-900">
-                  {channelName}
-                </span>{' '}
-                · {formatRelative(displayItem.publishedAt)}
-                {displayItem.editedAt && (
-                  <span
-                    title={`Edited ${formatAbsolute(displayItem.editedAt)}`}
-                  >
-                    {' · edited '}
-                    {formatRelative(displayItem.editedAt)}
-                  </span>
-                )}
-              </p>
-              {displayItem.title && (
-                <p className="text-base font-semibold text-neutral-900 wrap-break-word">
-                  {displayItem.title}
-                </p>
-              )}
-              {isRetracted ? (
-                <p className="text-sm italic text-neutral-500">
-                  This post was retracted by the author. You're viewing your
-                  pinned copy.
-                </p>
-              ) : (
-                driftedPin && (
-                  <p className="text-sm text-neutral-500 flex items-center gap-2 flex-wrap">
-                    {showYours ? (
-                      <>
-                        <span>Showing your pinned version.</span>
-                        <button
-                          type="button"
-                          onClick={() => setViewYours(false)}
-                          className="px-2 py-0.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
-                        >
-                          View current
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <span>You pinned an earlier version.</span>
-                        <button
-                          type="button"
-                          onClick={() => setViewYours(true)}
-                          className="px-2 py-0.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
-                        >
-                          View yours
-                        </button>
-                      </>
-                    )}
-                  </p>
-                )
-              )}
-            </header>
-
-            {error ? (
-              <p className="text-red-600 text-sm wrap-break-word">{error}</p>
-            ) : bodyText === null ? (
-              <p className="text-neutral-500 text-sm">Loading…</p>
-            ) : (
-              // The same renderer a row uses, larger. This page hand-rolled it — the memo,
-              // the sanitized HTML, the mention click delegation — which was a second copy
-              // of RichBody that could drift from the one every other surface reads through.
-              <RichBody
-                body={bodyText}
-                facets={displayItem.facets}
-                onHandleClick={onHandleClick}
-                textClass="text-base sm:text-lg"
-              />
-            )}
-
-            {attachments.length > 0 && (
-              <AttachmentGrid
-                attachments={attachments}
-                pin={(a) => (
-                  <FilePinButton
-                    attachment={a}
-                    channelID={channelID}
-                    publishedAt={item.publishedAt}
-                  />
-                )}
-              />
-            )}
-
-            <footer className="pt-2 text-xs text-neutral-500">
-              {formatAbsolute(displayItem.publishedAt)}
-              {displayItem.editedAt && (
+    <ReaderPage
+      onBack={onBack}
+      backLabel={backLabel}
+      sidebar={sidebar}
+      rightSidebar={rightSidebar}
+      pinInput={pinInput}
+      entry={entry}
+      onEdit={onEdit}
+      onHandleClick={onHandleClick}
+      onOpenComment={onOpenComment}
+    >
+      <header className="space-y-2">
+        <p className="text-sm text-neutral-500">
+          <span className="font-medium text-neutral-900">{channelName}</span> ·{' '}
+          {formatRelative(displayItem.publishedAt)}
+          {displayItem.editedAt && (
+            <span title={`Edited ${formatAbsolute(displayItem.editedAt)}`}>
+              {' · edited '}
+              {formatRelative(displayItem.editedAt)}
+            </span>
+          )}
+        </p>
+        {displayItem.title && (
+          <p className="text-base font-semibold text-neutral-900 wrap-break-word">
+            {displayItem.title}
+          </p>
+        )}
+        {isRetracted ? (
+          <p className="text-sm italic text-neutral-500">
+            This post was retracted by the author. You're viewing your pinned
+            copy.
+          </p>
+        ) : (
+          driftedPin && (
+            <p className="text-sm text-neutral-500 flex items-center gap-2 flex-wrap">
+              {showYours ? (
                 <>
-                  {' · edited '}
-                  {formatAbsolute(displayItem.editedAt)}
+                  <span>Showing your pinned version.</span>
+                  <button
+                    type="button"
+                    onClick={() => setViewYours(false)}
+                    className="px-2 py-0.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
+                  >
+                    View current
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span>You pinned an earlier version.</span>
+                  <button
+                    type="button"
+                    onClick={() => setViewYours(true)}
+                    className="px-2 py-0.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
+                  >
+                    View yours
+                  </button>
                 </>
               )}
-            </footer>
+            </p>
+          )
+        )}
+      </header>
 
-            {/* Under the post, as it is under a row in the feed and under a comment
-                anywhere. Up beside Edit it read as page chrome rather than as the
-                gestures on the thing being read. */}
-            <EngagementRow input={pinInput} entry={entry} />
-          </article>
-          {/* Under the post, and only on a channel that takes comments — the component
-            decides that for itself, so every reader page asks the same way. */}
-          <CommentThread
-            onHandleClick={onHandleClick}
-            onOpenComment={onOpenComment}
-            item={{
-              channelID: pinInput.channel.channelID,
-              publishedAt: item.publishedAt,
-              contentHash: item.contentHash,
-            }}
-          />
-        </div>
-        {rightSidebar}
-      </div>
-    </div>
+      {error ? (
+        <p className="text-red-600 text-sm wrap-break-word">{error}</p>
+      ) : bodyText === null ? (
+        <p className="text-neutral-500 text-sm">Loading…</p>
+      ) : (
+        // The same renderer a row uses, larger. This page hand-rolled it — the memo,
+        // the sanitized HTML, the mention click delegation — which was a second copy
+        // of RichBody that could drift from the one every other surface reads through.
+        <RichBody
+          body={bodyText}
+          facets={displayItem.facets}
+          onHandleClick={onHandleClick}
+          textClass="text-base sm:text-lg"
+        />
+      )}
+
+      {attachments.length > 0 && (
+        <AttachmentGrid
+          attachments={attachments}
+          pin={(a) => (
+            <FilePinButton
+              attachment={a}
+              channelID={channelID}
+              publishedAt={item.publishedAt}
+            />
+          )}
+        />
+      )}
+
+      <footer className="pt-2 text-xs text-neutral-500">
+        {formatAbsolute(displayItem.publishedAt)}
+        {displayItem.editedAt && (
+          <>
+            {' · edited '}
+            {formatAbsolute(displayItem.editedAt)}
+          </>
+        )}
+      </footer>
+    </ReaderPage>
   )
 }

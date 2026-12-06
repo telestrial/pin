@@ -22,8 +22,11 @@ import {
   engagement_subject,
   thread_rkey,
 } from '../../crates/pin-core/pkg/pin_core.js'
+import { ReadImage } from '../components/read/ReadImage'
 import { ReadText } from '../components/read/ReadText'
+import type { FeedEntry } from '../core/feed'
 import type { ChannelManifest, ItemRef } from '../core/types'
+import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { fakeDocStore as docStore } from './fakeModules'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
@@ -140,24 +143,52 @@ describe('integration: where a post’s conversation sits', () => {
   })
 
   // The gestures belong to the post, not to the page. Sitting in the top bar beside Back
-  // and Edit they were page chrome, and a post read on its own page disagreed with the same
+  // and the ⋯ they were page chrome, and a post read on its own page disagreed with the same
   // post read in a row and with every comment under it.
-  it('puts the gestures under the post, not in the bar with Back', async () => {
-    takesComments()
-    render(<ReadText {...readerProps()} onEdit={() => {}} />)
+  // Every reader, through the frame they share: a post read as an image puts its gestures
+  // where a post read as text does.
+  it.each([
+    ['text', ReadText],
+    ['image', ReadImage],
+  ] as const)(
+    'puts the gestures under the %s post, not in the bar with Back',
+    async (_kind, Reader) => {
+      takesComments()
+      // Your own post, so its ⋯ has something in it.
+      useAuthStore.setState({
+        myChannels: [
+          {
+            channelID: CHANNEL_ID,
+            channelKey: 'k',
+            name: 'A channel',
+            createdAt: PUBLISHED_AT,
+          },
+        ],
+      })
+      const props = readerProps()
+      render(
+        <Reader
+          {...props}
+          entry={{ item: ITEM, channel: props.pinInput.channel } as FeedEntry}
+          onEdit={() => {}}
+        />,
+      )
 
-    const like = await screen.findByTitle('Like')
-    const bar = screen.getByText('Back').parentElement
-    expect(bar).toBeTruthy()
-    // Edit stays up there; the row does not.
-    expect(bar?.contains(screen.getByText('Edit'))).toBe(true)
-    expect(bar?.contains(like)).toBe(false)
+      const like = await screen.findByTitle('Like')
+      const bar = screen.getByText('Back').parentElement
+      expect(bar).toBeTruthy()
+      // The post's ⋯ stays up there; the row does not.
+      expect(bar?.contains(screen.getByRole('button', { name: 'More' }))).toBe(
+        true,
+      )
+      expect(bar?.contains(like)).toBe(false)
 
-    // And it is under the post rather than above it: the header naming the channel comes
-    // first in document order.
-    const header = screen.getByText('A channel')
-    expect(
-      header.compareDocumentPosition(like) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-  })
+      // And it is under the post rather than above it: the header naming the channel comes
+      // first in document order.
+      const header = screen.getByText(/A channel/)
+      expect(
+        header.compareDocumentPosition(like) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    },
+  )
 })

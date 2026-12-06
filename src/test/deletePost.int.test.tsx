@@ -159,6 +159,48 @@ describe('integration: deleting your own post', () => {
     await waitFor(() => expect(current).toBe(came))
   })
 
+  it("the ⋯ on a post's own page edits it, and deletes it back to where you came from", async () => {
+    const entry: FeedEntry = {
+      item: post,
+      channel: {
+        authorHandle: '',
+        authorDidDht: me.didDht,
+        channelID: channel.channelID,
+        name: 'Mine',
+      },
+    }
+    const came: View = {
+      kind: 'viewing-channel',
+      authorHandle: '',
+      channelID: channel.channelID,
+    }
+    const reading: View = { kind: 'reading', entry, returnTo: came }
+    let current: View = reading
+    function Page() {
+      const [view, setView] = useState<View>(current)
+      current = view
+      return <Home view={view} setView={setView} />
+    }
+    render(<Page />)
+    // The ⋯ in the bar with Back, found afresh each time: leaving for the editor and
+    // coming back draws a new page.
+    const more = async () =>
+      within(
+        (await screen.findByText('Back to Mine')).parentElement as HTMLElement,
+      ).getByRole('button', { name: 'More' })
+
+    await userEvent.click(await more())
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Edit post' }))
+    expect(current).toMatchObject({ kind: 'editing-post', returnTo: reading })
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(current).toBe(reading)
+
+    vi.spyOn(window, 'prompt').mockReturnValue('DELETE')
+    await userEvent.click(await more())
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete post' }))
+    await waitFor(() => expect(current).toBe(came))
+  })
+
   it("the post's ⋯ on a channel page edits it and comes back", async () => {
     const came: View = {
       kind: 'viewing-channel',
