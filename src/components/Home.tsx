@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import type { PostPlace } from '../core/channels'
 import type { FeedChannel, FeedEntry } from '../core/feed'
 import { postKey } from '../core/feedView'
 import type { ItemRef } from '../core/types'
@@ -26,6 +27,7 @@ import { EditProfile } from './EditProfile'
 import { HandleDirectory } from './HandleDirectory'
 import { HomeFeed } from './HomeFeed'
 import { MyStorage } from './MyStorage'
+import { OpeningLink } from './OpeningLink'
 import { OpenPinLink } from './OpenPinLink'
 import { OutdatedAccount } from './OutdatedAccount'
 import { PinSidebar } from './pin/PinSidebar'
@@ -45,6 +47,16 @@ export type View =
   // puts you back. The new channel appears in the sidebar as it is set up.
   | { kind: 'creating'; returnTo: View }
   | { kind: 'subscribing' }
+  // A pasted link to a post or a comment, while its channel is read.
+  | {
+      kind: 'opening-link'
+      link: {
+        didDht: string
+        channelID: string
+        channelKey: string
+        place: PostPlace
+      }
+    }
   | { kind: 'channels' }
   | {
       kind: 'viewing-channel'
@@ -430,6 +442,51 @@ export function Home({
         onOpenProfile={(didDht) =>
           setView({ kind: 'handle-directory', handle: didDht })
         }
+        onOpenPost={(link) => setView({ kind: 'opening-link', link })}
+        sidebar={renderSidebar()}
+        rightSidebar={renderPinSidebar()}
+      />
+    )
+  }
+
+  if (view.kind === 'opening-link') {
+    const { link } = view
+    return (
+      <OpeningLink
+        link={link}
+        onBack={() => setView({ kind: 'subscribing' })}
+        onOpen={(target) => {
+          const channelPage: View = {
+            kind: 'viewing-channel',
+            authorHandle: '',
+            channelID: link.channelID,
+            channelKey: link.channelKey,
+            authorDid: link.didDht,
+          }
+          if (target.kind === 'channel') {
+            if (target.missing) addToast('That post isn’t here anymore')
+            return setView(channelPage)
+          }
+          const reading: View = {
+            kind: 'reading',
+            entry: { item: target.item, channel: target.channel },
+            returnTo: channelPage,
+          }
+          if (target.kind === 'post') {
+            if (target.missing) addToast('That comment isn’t here anymore')
+            return setView(reading)
+          }
+          setView({
+            kind: 'reading-comment',
+            comment: target.comment,
+            post: {
+              channelID: link.channelID,
+              publishedAt: target.item.publishedAt,
+            },
+            channel: target.channel,
+            returnTo: reading,
+          })
+        }}
         sidebar={renderSidebar()}
         rightSidebar={renderPinSidebar()}
       />

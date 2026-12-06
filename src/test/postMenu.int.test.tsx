@@ -36,7 +36,11 @@ vi.mock('../lib/moderation', () => ({
 }))
 
 import { FeedRow } from '../components/FeedRow'
+import { buildPostURL } from '../core/channels'
 import type { FeedEntry } from '../core/feed'
+import type { ChannelManifest } from '../core/types'
+import { useAuthStore } from '../stores/auth'
+import { useFeedStore } from '../stores/feed'
 import { useModerationStore } from '../stores/moderation'
 import { usePendingStore } from '../stores/pending'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
@@ -177,5 +181,100 @@ describe('integration: the ⋯ on a post', () => {
     await user.click(dialog)
     await user.keyboard('{Enter}')
     expect(opened).not.toHaveBeenCalled()
+  })
+
+  describe('Copy link', () => {
+    const writeText = vi.fn()
+    beforeEach(() => {
+      writeText.mockReset().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText },
+        configurable: true,
+      })
+    })
+
+    function owning(visibility: 'public' | 'secret') {
+      useAuthStore.setState({
+        myDidDht: 'did:dht:me',
+        myChannels: [
+          {
+            channelID: MINE,
+            channelKey: KEY,
+            name: 'Mine',
+            createdAt: POSTED,
+            visibility,
+          },
+        ],
+      })
+    }
+
+    function watching(visibility: 'public' | 'private' | 'secret') {
+      useAuthStore.setState({
+        subscriptions: [
+          {
+            authorHandle: '',
+            authorDID: '',
+            didDht: DAVE,
+            channelID: THEIRS,
+            channelKey: KEY,
+            addedAt: POSTED,
+          },
+        ],
+      })
+      useFeedStore.setState({
+        manifests: {
+          [THEIRS]: {
+            version: 1,
+            name: 'Dave’s',
+            description: '',
+            authorPubkey: 'ed25519:aa',
+            authorDidDht: DAVE,
+            publishedAt: POSTED,
+            visibility,
+            items: [],
+          } as ChannelManifest,
+        },
+      })
+    }
+
+    it('copies the link to your own post on a public channel', async () => {
+      owning('public')
+      renderRow(entry(MINE, 'Mine', 'did:dht:me'))
+      await userEvent.click(more())
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+      expect(writeText).toHaveBeenCalledWith(
+        buildPostURL('did:dht:me', KEY, { publishedAt: POSTED }),
+      )
+    })
+
+    it.each(['public', 'private'] as const)(
+      'copies the link to somebody else’s post on a %s channel',
+      async (visibility) => {
+        watching(visibility)
+        renderRow(entry(THEIRS, 'Dave’s', DAVE))
+        await userEvent.click(more())
+        await userEvent.click(
+          screen.getByRole('menuitem', { name: 'Copy link' }),
+        )
+        expect(writeText).toHaveBeenCalledWith(
+          buildPostURL(DAVE, KEY, { publishedAt: POSTED }),
+        )
+      },
+    )
+
+    it('offers no link to a post on a Secret channel, yours or theirs', async () => {
+      owning('secret')
+      renderRow(entry(MINE, 'Mine', 'did:dht:me'))
+      await userEvent.click(more())
+      expect(screen.getByRole('menuitem', { name: 'Delete post' })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: 'Copy link' })).toBeNull()
+      cleanup()
+
+      watching('secret')
+      renderRow(entry(THEIRS, 'Dave’s', DAVE))
+      await userEvent.click(more())
+      expect(screen.getByRole('menuitem', { name: /^Block @/ })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: 'Copy link' })).toBeNull()
+    })
   })
 })

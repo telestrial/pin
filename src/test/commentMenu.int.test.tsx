@@ -47,6 +47,7 @@ vi.mock('../lib/moderation', () => ({
 }))
 
 import { Home, type View } from '../components/Home'
+import { buildPostURL } from '../core/channels'
 import type { FeedEntry } from '../core/feed'
 import type { ChannelManifest, ItemRef } from '../core/types'
 import { threadSubject } from '../lib/channelConversations'
@@ -242,6 +243,29 @@ describe('integration: the ⋯ on a comment', () => {
         verb: 'withdraw-comment',
         on: onHead,
         commentID: expect.any(String),
+      }),
+    )
+  })
+
+  it('copies a link to a comment, naming the post it sits under', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    await conversation(onPost(), [
+      comment('did:dht:dave', HEAD_AT, 'their remark'),
+    ])
+    page({ kind: 'reading', entry: entry(), returnTo: { kind: 'idle' } })
+
+    await screen.findByText('their remark')
+    const row = screen.getByText('their remark').closest('li') as HTMLElement
+    await userEvent.click(within(row).getByRole('button', { name: 'More' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+    expect(writeText).toHaveBeenCalledWith(
+      buildPostURL(me.didDht, channel.channelKey, {
+        publishedAt: post.publishedAt,
+        comment: { actor: 'did:dht:dave', createdAt: HEAD_AT },
       }),
     )
   })

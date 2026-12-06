@@ -165,6 +165,30 @@ export function buildProfileURL(did: string): string {
   return `pin://${did}`
 }
 
+/** Where a link points inside a channel: a post, by when it was published (which an edit
+ *  keeps, so a link outlives an edit), and optionally one comment under it, by who wrote it
+ *  and when — the pair a comment's address is made from, so a reply needs no chain of
+ *  parents to be found. */
+export type PostPlace = {
+  publishedAt: string
+  comment?: { actor: string; createdAt: string }
+}
+
+/** The link to a post, or to a comment under one: the channel's link with the place added,
+ *  `pin://<did>#k=<K>&p=<publishedAt>[&c=<actor>/<createdAt>]`. It carries the channel's
+ *  key, so it opens the whole channel to whoever holds it — which is why no Secret post
+ *  offers one. */
+export function buildPostURL(
+  author: string,
+  channelKey: string,
+  place: PostPlace,
+): string {
+  const comment = place.comment
+    ? `&c=${place.comment.actor}/${place.comment.createdAt}`
+    : ''
+  return `${buildSubscribeURL(author, channelKey)}&p=${place.publishedAt}${comment}`
+}
+
 /** Any Pin address, as a thing to GO TO.
  *
  *  A `pin://` URL names either a channel (an identity plus the key that locates and
@@ -174,7 +198,8 @@ export function buildProfileURL(did: string): string {
  *  a channel on somebody's profile, rather than a second way to acquire things.
  *
  *  The channel form is `parseSubscribeURL`'s, unchanged, because links already shared have
- *  to keep working. The identity form is the same URL with no fragment. */
+ *  to keep working. The identity form is the same URL with no fragment; a post's is the
+ *  channel's with the post's place after the key (`buildPostURL`). */
 export async function parsePinAddress(url: string): Promise<
   | {
       kind: 'channel'
@@ -184,10 +209,36 @@ export async function parsePinAddress(url: string): Promise<
       channelKey: string
     }
   | { kind: 'identity'; didDht: string }
+  | {
+      kind: 'post'
+      didDht: string
+      channelID: string
+      channelKey: string
+      place: PostPlace
+    }
 > {
   const trimmed = url.trim()
   const identity = trimmed.match(/^pin:\/\/(did:dht:[^#/?]+)\/?$/)
   if (identity) return { kind: 'identity', didDht: identity[1] }
+  // A post or comment: the channel link with `&p=` (and `&c=`) after the key. The key is
+  // base64, which has no `&` in it.
+  const post = trimmed.match(
+    /^(pin:\/\/did:dht:[^#/]+#k=[^&]+)&p=([^&]+)(?:&c=(did:dht:[^/&]+)\/([^&]+))?$/,
+  )
+  if (post) {
+    const [, channelURL, publishedAt, actor, createdAt] = post
+    const channel = await parseSubscribeURL(channelURL)
+    return {
+      kind: 'post',
+      didDht: channel.didDht as string,
+      channelID: channel.channelID,
+      channelKey: channel.channelKey,
+      place: {
+        publishedAt,
+        ...(actor ? { comment: { actor, createdAt } } : {}),
+      },
+    }
+  }
   return { kind: 'channel', ...(await parseSubscribeURL(trimmed)) }
 }
 
@@ -203,7 +254,7 @@ export async function parseSubscribeURL(url: string): Promise<{
   const m = url.trim().match(/^pin:\/\/([^#/]+)#k=(.+)$/)
   if (!m) {
     throw new Error(
-      'Invalid Pin link (expected pin://<did:dht|handle>#k=<key>, or pin://<did:dht>)',
+      'Invalid Pin link (expected pin://<did:dht|handle>#k=<key>, with &p=<post> after it for a post, or pin://<did:dht>)',
     )
   }
   const [, author, channelKey] = m

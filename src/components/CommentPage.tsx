@@ -110,7 +110,12 @@ export function CommentPage({
                 onOpenPerson={onHandleClick}
                 // Taking it back leaves this page, which showed only it.
                 menu={
-                  <CommentMenu comment={comment} on={on} onRemoved={onBack} />
+                  <CommentMenu
+                    comment={comment}
+                    post={post}
+                    on={on}
+                    onRemoved={onBack}
+                  />
                 }
               >
                 <ReplyingTo name={channel.name} />

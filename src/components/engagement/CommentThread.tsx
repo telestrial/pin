@@ -101,7 +101,7 @@ function CommentRow({
         at={comment.createdAt}
         onOpen={onOpen}
         onOpenPerson={onOpenPerson}
-        menu={<CommentMenu comment={comment} on={on} />}
+        menu={<CommentMenu comment={comment} post={post} on={on} />}
       >
         <CommentBody
           comment={comment}

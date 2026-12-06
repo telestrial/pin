@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { parsePinAddress } from '../core/channels'
+import { type PostPlace, parsePinAddress } from '../core/channels'
 import { FormCard } from './ui/FormCard'
 
 /** Go to a Pin address.
@@ -23,6 +23,7 @@ export function OpenPinLink({
   onCancel,
   onOpenChannel,
   onOpenProfile,
+  onOpenPost,
   sidebar,
   rightSidebar,
 }: {
@@ -34,6 +35,13 @@ export function OpenPinLink({
     channelKey: string,
   ) => void
   onOpenProfile: (didDht: string) => void
+  /** A link to a post, or to a comment under one. */
+  onOpenPost: (link: {
+    didDht: string
+    channelID: string
+    channelKey: string
+    place: PostPlace
+  }) => void
   sidebar?: React.ReactNode
   rightSidebar?: React.ReactNode
 }) {
@@ -48,6 +56,7 @@ export function OpenPinLink({
     try {
       const addr = await parsePinAddress(trimmed)
       if (addr.kind === 'identity') return onOpenProfile(addr.didDht)
+      if (addr.kind === 'post') return onOpenPost(addr)
       onOpenChannel(
         addr.authorHandle,
         addr.didDht,
@@ -70,8 +79,9 @@ export function OpenPinLink({
           </h1>
           <p className="text-neutral-500 text-sm">
             A link to a channel carries its author's identity and the key that
-            reads it; a link to a person carries just their identity. Either one
-            opens — what to do about it is on the page.
+            reads it, and a link to a post or comment adds which one; a link to
+            a person carries just their identity. Any of them opens — what to do
+            about it is on the page.
           </p>
         </div>
 

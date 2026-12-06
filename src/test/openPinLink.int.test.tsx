@@ -20,6 +20,7 @@ vi.mock('../lib/gestures', async () =>
 )
 
 import { OpenPinLink } from '../components/OpenPinLink'
+import { buildPostURL, parseSubscribeURL } from '../core/channels'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
 import { createFakeApp, mountAs, resetAllStores } from './setupFakeApp'
@@ -30,11 +31,13 @@ const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
 describe('integration: opening a Pin link', () => {
   const onOpenChannel = vi.fn()
   const onOpenProfile = vi.fn()
+  const onOpenPost = vi.fn()
 
   beforeEach(() => {
     resetAllStores()
     onOpenChannel.mockReset()
     onOpenProfile.mockReset()
+    onOpenPost.mockReset()
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
     )
@@ -47,9 +50,12 @@ describe('integration: opening a Pin link', () => {
         onCancel={() => {}}
         onOpenChannel={onOpenChannel}
         onOpenProfile={onOpenProfile}
+        onOpenPost={onOpenPost}
       />,
     )
-    await userEvent.type(screen.getByRole('textbox'), url)
+    // Pasted, as a link is: typing one a character at a time is slow enough to time out.
+    await userEvent.click(screen.getByRole('textbox'))
+    await userEvent.paste(url)
     await userEvent.click(screen.getByText('Open'))
   }
 
@@ -69,6 +75,35 @@ describe('integration: opening a Pin link', () => {
     await open(`pin://${DID}`)
 
     expect(onOpenProfile).toHaveBeenCalledWith(DID)
+    expect(onOpenChannel).not.toHaveBeenCalled()
+  })
+
+  it('opens a post link at the post, and a comment link at the comment', async () => {
+    const { channelID } = await parseSubscribeURL(`pin://${DID}#k=${KEY}`)
+    const post = { publishedAt: '2026-12-01T10:00:00.000Z' }
+    const comment = {
+      ...post,
+      comment: { actor: 'did:dht:dave', createdAt: '2026-12-02T11:00:00.000Z' },
+    }
+
+    await open(buildPostURL(DID, KEY, post))
+    expect(onOpenPost).toHaveBeenLastCalledWith({
+      kind: 'post',
+      didDht: DID,
+      channelID,
+      channelKey: KEY,
+      place: post,
+    })
+    cleanup()
+
+    await open(buildPostURL(DID, KEY, comment))
+    expect(onOpenPost).toHaveBeenLastCalledWith({
+      kind: 'post',
+      didDht: DID,
+      channelID,
+      channelKey: KEY,
+      place: comment,
+    })
     expect(onOpenChannel).not.toHaveBeenCalled()
   })
 

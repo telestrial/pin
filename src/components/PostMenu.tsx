@@ -1,12 +1,15 @@
 import type { FeedEntry } from '../core/feed'
+import { copyLink } from '../lib/copyLink'
+import { usePostLink } from '../lib/postLinks'
 import { confirmAndDeletePost } from '../lib/posts'
 import { useAuthStore } from '../stores/auth'
 import { KeptOffTheRow, useModerationItems } from './ModerationMenu'
-import { Menu, MenuItem, MoreButton } from './ui/Menu'
+import { Menu, MenuItem, MenuSeparator, MoreButton } from './ui/Menu'
 
 // The ⋯ on a post: what you can do with it besides the gestures under it.
 //
-// On your own post, edit and delete. Delete is also the pin on the row, which stays: a
+// A link to it, on Public and Private channels (`usePostLink`). On your own post, edit and
+// delete. Delete is also the pin on the row, which stays: a
 // second, named way to the same act is an easy one to find (John, 2026-11-20). On anybody
 // else's, muting its channel and muting or blocking its author — the same items as the ⋯
 // on their channel page, so a post you want gone can be dealt with where you met it.
@@ -23,6 +26,12 @@ export function PostMenu({
   const own = useAuthStore((s) =>
     s.myChannels.some((c) => c.channelID === channel.channelID),
   )
+  const link = usePostLink(channel.channelID, {
+    publishedAt: item.publishedAt,
+  })
+  const copy = link && (
+    <MenuItem onSelect={() => void copyLink(link)}>Copy link</MenuItem>
+  )
   const { items: moderation, dialogs } = useModerationItems({
     did: own ? '' : (channel.authorDidDht ?? ''),
     channel: { channelID: channel.channelID, name: channel.name },
@@ -33,6 +42,7 @@ export function PostMenu({
     const editable = !!onEdit && item.type === 'text'
     return (
       <Menu trigger={(props) => <MoreButton {...props} />}>
+        {copy}
         {editable && (
           <MenuItem onSelect={() => onEdit(entry)}>Edit post</MenuItem>
         )}
@@ -48,11 +58,16 @@ export function PostMenu({
     )
   }
 
-  // Somebody with no did:dht cannot be muted or blocked by one, so there is nothing to offer.
-  if (!channel.authorDidDht || !moderation) return null
+  // Somebody with no did:dht cannot be muted or blocked by one.
+  const others = channel.authorDidDht ? moderation : null
+  if (!copy && !others) return null
   return (
     <>
-      <Menu trigger={(props) => <MoreButton {...props} />}>{moderation}</Menu>
+      <Menu trigger={(props) => <MoreButton {...props} />}>
+        {copy}
+        {copy && others && <MenuSeparator />}
+        {others}
+      </Menu>
       <KeptOffTheRow>{dialogs}</KeptOffTheRow>
     </>
   )
