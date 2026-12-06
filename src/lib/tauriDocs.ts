@@ -298,26 +298,3 @@ export function deleteChannelRecordNative(
 export function channelNamespacesNative(): Promise<string[]> {
   return call<string[]>('docs_channel_namespaces')
 }
-
-/** Slice A proof: drive the native Curator doc through put / get / list / delete over
- *  IPC and report. Requires the Curator to be running (enable curation first). */
-export async function curatorDocsSelfTest(): Promise<string> {
-  const enc = new TextEncoder()
-  const dec = new TextDecoder()
-  const ns = await docsNamespaceNative()
-  if (!ns) return 'Curator not running — enable curation first, then retry'
-  await putRecordNative('probe', 'a', enc.encode('hello'))
-  await putRecordNative('probe', 'b', enc.encode('world'))
-  const a = await getRecordNative('probe', 'a')
-  const list = await listRecordsNative('probe')
-  const all = await listAllNative()
-  await deleteRecordNative('probe', 'a')
-  const aAfter = await getRecordNative('probe', 'a')
-  return [
-    `namespace     = ${ns}`,
-    `get probe/a   = ${a ? dec.decode(a) : 'undefined'}`,
-    `list probe    = [${list.join(', ')}]`,
-    `list all      = [${all.map((k) => `${k.collection}/${k.rkey}`).join(', ')}]`,
-    `after delete a = ${aAfter ? dec.decode(aAfter) : 'undefined (ok)'}`,
-  ].join('\n')
-}

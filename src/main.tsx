@@ -12,34 +12,17 @@ installRefusedHosts()
 // AND in the desktop shell (inTauri()) — the latter matters because `dev:desktop`
 // serves a PRODUCTION dist (DEV is false there), yet the Curator IPC hooks only run
 // on desktop. Both are false in a plain web production build, so nothing here ships
-// to a deployed web app. In the console: `await __pinMirrorWrite('hello')`, RELOAD,
-// then `await __pinMirrorRead()` — it should come back from Sia.
+// to a deployed web app.
 if (import.meta.env.DEV || inTauri()) {
-  const hexToBytes = (hex: string) => {
-    const out = new Uint8Array(hex.length / 2)
-    for (let i = 0; i < out.length; i++) {
-      out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-    }
-    return out
-  }
   const session = async () => {
     const { useAuthStore } = await import('./stores/auth')
     const s = useAuthStore.getState()
     return { hex: s.storedKeyHex }
   }
   const g = window as unknown as {
-    __pinMirrorWrite?: (text: string) => Promise<string>
-    __pinMirrorRead?: () => Promise<string>
     __pinDocsList?: () => Promise<string>
     __pinRestoreDiag?: () => Promise<string>
-    __pinDidDht?: () => Promise<string>
-    __pinPkarrRoundTrip?: () => Promise<string>
-    __pinChannelLocatorRoundTrip?: () => Promise<string>
-    __pinCuratorDocsRoundTrip?: () => Promise<string>
-    __pinCuratorDocsList?: () => Promise<string>
-    __pinSubDiag?: () => Promise<string>
     __pinDeliverProbe?: () => Promise<string>
-    __pinDirDiag?: () => Promise<string>
     __pinDiscoverDiag?: (howMany?: number) => Promise<string>
     __pinChannelDocs?: {
       author: (hexOverride?: string) => Promise<string>
@@ -308,29 +291,6 @@ if (import.meta.env.DEV || inTauri()) {
       return JSON.stringify({ name, passes })
     },
   }
-  // Write a probe record and wait for the Curator to mirror it. Taking the snapshot
-  // here would make this a second writer of the one artifact the whole account rests
-  // on, which is precisely what moving it into the Curator removed.
-  g.__pinMirrorWrite = async (text: string) => {
-    const { hex } = await session()
-    if (!hex) return 'not signed in'
-    const { openDocs, putRecord } = await import('./lib/docs')
-    await openDocs(hex)
-    await putRecord('probe', 'persist', new TextEncoder().encode(text))
-    return 'written; the Curator mirrors it on its next pass'
-  }
-  // What the probe reads as now. The Curator put the doc back from the snapshot at boot
-  // (`pin_curator::restore`), so after a reload this says whether the probe came back.
-  g.__pinMirrorRead = async () => {
-    const { hex } = await session()
-    if (!hex) return 'not signed in'
-    const { openDocs, getRecord } = await import('./lib/docs')
-    const { read } = await import('./lib/api')
-    await openDocs(hex)
-    const status = await read({ read: 'restore' })
-    const v = await getRecord('probe', 'persist')
-    return `restore ${JSON.stringify(status.ok ?? status.error)}; probe/persist = ${v ? new TextDecoder().decode(v) : 'MISSING'}`
-  }
   // Every record key the doc holds (watch/<id>, published/<id>, ...), with where the
   // restore stands.
   g.__pinDocsList = async () => {
@@ -423,40 +383,6 @@ if (import.meta.env.DEV || inTauri()) {
     for (const a of withdrawn) out.push(`  ${a}`)
 
     return out.join('\n')
-  }
-  // Phase D step-1 proof: derive this browser's did:dht from the Sia AppKey. MUST
-  // equal the Curator's did:dht for the same account (rung-6a Rust identity.rs) —
-  // that's the whole point (one identity across browser + Curator). Compare the
-  // output to the Curator's logged DID.
-  g.__pinDidDht = async () => {
-    const { hex } = await session()
-    if (!hex) return 'not signed in'
-    const { deriveDidDht } = await import('./lib/pkarr')
-    const { did } = await deriveDidDht(hexToBytes(hex))
-    return did
-  }
-  // "One repo" Slice A proof (DESKTOP ONLY): drive the native Curator's persistent
-  // iroh-docs replica through put / get / list / delete over Tauri IPC. Proves the
-  // frontend can reach the SAME replica the Curator serves over iroh — the mechanic
-  // Slice B routes docs.ts through. Run it in the desktop shell's console once the
-  // Curator is up (the doc lives in the running Curator).
-  g.__pinCuratorDocsRoundTrip = async () => {
-    const { inTauri } = await import('./lib/openExternal')
-    if (!inTauri()) return 'desktop only (run in the Pin desktop app)'
-    const { curatorDocsSelfTest } = await import('./lib/tauriDocs')
-    return curatorDocsSelfTest()
-  }
-  // List the native Curator's records (DESKTOP ONLY) — read-only, no mutation.
-  // The verification for slice 1b: after a browser tab writes over sync, run this
-  // in the desktop shell to confirm the record landed in the Curator's repo.
-  g.__pinCuratorDocsList = async () => {
-    const { inTauri } = await import('./lib/openExternal')
-    if (!inTauri()) return 'desktop only (run in the Pin desktop app)'
-    const { listAllNative } = await import('./lib/tauriDocs')
-    const all = await listAllNative()
-    return all.length === 0
-      ? '(no records)'
-      : all.map((k) => `${k.collection}/${k.rkey}`).join('\n')
   }
   // Why an endorsement hasn't been delivered. Runs one real delivery pass and reports
   // every decision it made — the target it worked out, how many endpoints that identity
