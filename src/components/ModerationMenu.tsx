@@ -1,4 +1,3 @@
-import { MoreHorizontal } from 'lucide-react'
 import { useState } from 'react'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { useModeration } from '../lib/hooks/useModeration'
@@ -6,7 +5,7 @@ import { setModeration } from '../lib/moderation'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { BlockDialog, UnblockDialog } from './BlockDialog'
-import { Menu, MenuItem } from './ui/Menu'
+import { Menu, MenuItem, MoreButton } from './ui/Menu'
 
 // Muting and blocking, from wherever a person or one of their channels is shown.
 //
@@ -15,18 +14,19 @@ import { Menu, MenuItem } from './ui/Menu'
 // can be muted on its own — one voice of theirs rather than everything they do — and the
 // person behind it muted or blocked as a whole.
 
-export function ModerationMenu({
-  did,
-  name: given,
-  channel,
-}: {
+type Whom = {
   /** The person, by did:dht. */
   did: string
   /** What to call them, when the caller already knows; looked up otherwise. */
   name?: string
   /** The channel being shown, when this is on a channel page. */
   channel?: { channelID: string; name: string }
-}) {
+}
+
+/** The mute and block items for a person (and the channel shown, if any), and the dialogs
+ *  a block or unblock opens. The dialogs go outside the menu, since a menu takes its items
+ *  away as it closes. `items` is null until the lists are read. */
+export function useModerationItems({ did, name: given, channel }: Whom) {
   const looked = useIdentityName(given ? '' : did)
   const name = given ?? looked
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -36,7 +36,7 @@ export function ModerationMenu({
 
   // Nothing is offered until the lists are read: a toggle shown before then would say the
   // wrong thing about somebody already muted or blocked.
-  if (!moderation) return null
+  if (!moderation) return { items: null, dialogs: null }
   const blocked = did in moderation.blocked
   const mutedPerson = moderation.mutedPeople.includes(did)
   const mutedChannel =
@@ -57,20 +57,9 @@ export function ModerationMenu({
     }
   }
 
-  return (
-    <>
-      <Menu
-        trigger={(props) => (
-          <button
-            type="button"
-            {...props}
-            aria-label="More"
-            className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer"
-          >
-            <MoreHorizontal className="size-4" />
-          </button>
-        )}
-      >
+  return {
+    items: (
+      <>
         {channel && (
           <MenuItem
             onSelect={() =>
@@ -100,14 +89,32 @@ export function ModerationMenu({
         >
           {blocked ? `Unblock @${name}` : `Block @${name}`}
         </MenuItem>
-      </Menu>
+      </>
+    ),
+    dialogs: (
+      <>
+        {dialog === 'block' && (
+          <BlockDialog did={did} name={name} onClose={() => setDialog(null)} />
+        )}
+        {dialog === 'unblock' && (
+          <UnblockDialog
+            did={did}
+            name={name}
+            onClose={() => setDialog(null)}
+          />
+        )}
+      </>
+    ),
+  }
+}
 
-      {dialog === 'block' && (
-        <BlockDialog did={did} name={name} onClose={() => setDialog(null)} />
-      )}
-      {dialog === 'unblock' && (
-        <UnblockDialog did={did} name={name} onClose={() => setDialog(null)} />
-      )}
+export function ModerationMenu(whom: Whom) {
+  const { items, dialogs } = useModerationItems(whom)
+  if (!items) return null
+  return (
+    <>
+      <Menu trigger={(props) => <MoreButton {...props} />}>{items}</Menu>
+      {dialogs}
     </>
   )
 }

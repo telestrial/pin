@@ -258,6 +258,7 @@ export function HandleDirectory({
   onItemClick,
   onChannelClick,
   onHandleClick,
+  onEditPost,
   onEditProfile,
   onCreate,
   sidebar,
@@ -279,6 +280,8 @@ export function HandleDirectory({
     channelKey: string,
   ) => void
   onHandleClick: (handle: string) => void
+  /** Opening the editor for one of your own posts, from its ⋯. */
+  onEditPost?: (entry: FeedEntry) => void
   // Only wired when the directory belongs to the signed-in user. Home
   // skips passing this when isSelf would be false, so an undefined here
   // is the signal to ProfileHeader to hide the Edit affordance.
@@ -545,6 +548,7 @@ export function HandleDirectory({
               onItemClick={onItemClick}
               onChannelClick={onChannelClick}
               onHandleClick={onHandleClick}
+              onEditPost={onEditPost}
               onEditProfile={isSelf ? onEditProfile : undefined}
               onCreate={isSelf ? onCreate : undefined}
             />
@@ -570,6 +574,7 @@ function LoadedDirectory({
   onItemClick,
   onChannelClick,
   onHandleClick,
+  onEditPost,
   onEditProfile,
   onCreate,
 }: {
@@ -591,6 +596,8 @@ function LoadedDirectory({
     channelKey: string,
   ) => void
   onHandleClick: (handle: string) => void
+  /** Opening the editor for one of your own posts, from its ⋯. */
+  onEditPost?: (entry: FeedEntry) => void
   onEditProfile?: () => void
   onCreate?: () => void
 }) {
@@ -758,6 +765,7 @@ function LoadedDirectory({
               )
             }
             onHandleClick={onHandleClick}
+            onEditPost={onEditPost}
           />
         </div>
       )}

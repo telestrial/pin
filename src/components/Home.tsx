@@ -112,6 +112,15 @@ export function Home({
   const settingsLoaded = useAuthStore((s) => s.settingsLoaded)
   const docRestore = useCuratorStore((s) => s.docRestore)
   const addToast = useToastStore((s) => s.addToast)
+  // A post's ⋯ opens the editor for it, and saving or cancelling comes back to the list it
+  // was opened from.
+  const editPost = (entry: FeedEntry, returnTo: View) =>
+    setView({
+      kind: 'editing-post',
+      item: entry.item,
+      channelID: entry.channel.channelID,
+      returnTo,
+    })
   // A post or comment page is a view of its channel; one this identity does not read is
   // visited, which records it.
   const pageChannel =
@@ -282,6 +291,7 @@ export function Home({
         handle={view.handle}
         onBack={returnTo ? () => setView(returnTo) : undefined}
         onItemClick={(entry) => setView(opened(entry, directoryView))}
+        onEditPost={(entry) => editPost(entry, directoryView)}
         onChannelClick={(authorHandle, channelID, channelKey) =>
           setView({
             kind: 'viewing-channel',
@@ -484,6 +494,7 @@ Type DELETE to confirm.`,
         channelKey={view.channelKey}
         authorDid={view.authorDid}
         onItemClick={(entry) => setView(opened(entry, channelView))}
+        onEditPost={(entry) => editPost(entry, channelView)}
         onChannelClick={(authorHandle, channelID) =>
           setView({
             kind: 'viewing-channel',
@@ -756,6 +767,7 @@ Type DELETE to confirm.`,
           {composerSlot}
           <HomeFeed
             onItemClick={(entry) => setView(opened(entry, idleView))}
+            onEditPost={(entry) => editPost(entry, idleView)}
             onChannelClick={(authorHandle, channelID) =>
               setView({
                 kind: 'viewing-channel',

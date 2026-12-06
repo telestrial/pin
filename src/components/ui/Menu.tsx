@@ -1,3 +1,4 @@
+import { MoreHorizontal } from 'lucide-react'
 import {
   createContext,
   type ReactNode,
@@ -32,7 +33,7 @@ type Props = {
   children: ReactNode
 }
 
-type TriggerProps = {
+export type TriggerProps = {
   onClick: (e: React.MouseEvent) => void
   'aria-haspopup': 'menu'
   'aria-expanded': boolean
@@ -189,4 +190,18 @@ export function MenuNote({ children }: { children: ReactNode }) {
 
 export function MenuSeparator() {
   return <div className="my-1 border-t border-neutral-100" />
+}
+
+/** The ⋯ that opens a menu of things to do with what it sits beside. */
+export function MoreButton(props: TriggerProps) {
+  return (
+    <button
+      type="button"
+      {...props}
+      aria-label="More"
+      className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer"
+    >
+      <MoreHorizontal className="size-4" />
+    </button>
+  )
 }

@@ -6,7 +6,13 @@
 // screens from the moment the command is accepted, and stays gone while the Curator works,
 // whichever device of yours accepted it.
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -151,6 +157,35 @@ describe('integration: deleting your own post', () => {
     )
 
     await waitFor(() => expect(current).toBe(came))
+  })
+
+  it("the post's ⋯ on a channel page edits it and comes back", async () => {
+    const came: View = {
+      kind: 'viewing-channel',
+      authorHandle: '',
+      channelID: channel.channelID,
+    }
+    let current: View = came
+    function Page() {
+      const [view, setView] = useState<View>(current)
+      current = view
+      return <Home view={view} setView={setView} />
+    }
+    render(<Page />)
+    await waitFor(() => expect(screen.getByText(BODY)).toBeInTheDocument())
+
+    const row = screen.getByText(BODY).closest('li') as HTMLElement
+    await userEvent.click(within(row).getByRole('button', { name: 'More' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Edit post' }))
+
+    expect(current).toMatchObject({
+      kind: 'editing-post',
+      channelID: channel.channelID,
+      item: { publishedAt: post.publishedAt },
+      returnTo: came,
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(current).toBe(came)
   })
 
   it('deleting the channel takes it out of your channels on the press and leaves the rest in flight', async () => {

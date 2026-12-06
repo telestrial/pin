@@ -82,6 +82,7 @@ export function PostRow({
   onOpen,
   onOpenChannel,
   onOpenPerson,
+  menu,
   children,
 }: {
   identity: RowIdentity
@@ -92,6 +93,8 @@ export function PostRow({
   onOpen?: () => void
   onOpenChannel?: (channel: FeedChannel) => void
   onOpenPerson?: (id: string) => void
+  /** The ⋯ at the end of the header, beside the time. */
+  menu?: React.ReactNode
   children: React.ReactNode
 }) {
   const who = useWho(identity)
@@ -157,18 +160,21 @@ export function PostRow({
                 </button>
               )}
             </div>
-            <p
-              className="text-xs text-neutral-500 whitespace-nowrap shrink-0"
-              title={formatAbsolute(at)}
-            >
-              {formatRelativeShort(at)}
-              {editedAt && (
-                <span title={`Edited ${formatAbsolute(editedAt)}`}>
-                  {' · edited '}
-                  {formatRelativeShort(editedAt)}
-                </span>
-              )}
-            </p>
+            <div className="flex items-center gap-1 shrink-0">
+              <p
+                className="text-xs text-neutral-500 whitespace-nowrap"
+                title={formatAbsolute(at)}
+              >
+                {formatRelativeShort(at)}
+                {editedAt && (
+                  <span title={`Edited ${formatAbsolute(editedAt)}`}>
+                    {' · edited '}
+                    {formatRelativeShort(editedAt)}
+                  </span>
+                )}
+              </p>
+              {menu}
+            </div>
           </div>
           {children}
         </div>

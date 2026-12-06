@@ -217,6 +217,7 @@ export function ChannelView({
   onItemClick,
   onChannelClick,
   onHandleClick,
+  onEditPost,
   onEdit,
   onUnpin,
   onBack,
@@ -233,6 +234,8 @@ export function ChannelView({
   onItemClick: (entry: FeedEntry) => void
   onChannelClick: (authorHandle: string, channelID: string) => void
   onHandleClick: (handle: string) => void
+  /** Opening the editor for one of your own posts, from its ⋯. */
+  onEditPost?: (entry: FeedEntry) => void
   onEdit?: () => void
   onUnpin?: () => void
   onBack: () => void
@@ -928,6 +931,7 @@ export function ChannelView({
             onItemClick={onItemClick}
             onChannelClick={onChannelClick}
             onHandleClick={onHandleClick}
+            onEditPost={onEditPost}
           />
         </div>
         {rightSidebar}

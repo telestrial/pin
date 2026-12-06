@@ -10,6 +10,7 @@ import { postTarget } from '../lib/pins'
 import { AttachmentGrid } from './AttachmentMedia'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
 import { EngagementRow } from './engagement/EngagementRow'
+import { PostMenu } from './PostMenu'
 import { PostRow } from './PostRow'
 import { FilePinButton } from './pin/FilePinButton'
 import { RichBody } from './RichBody'
@@ -128,11 +129,14 @@ export function FeedRow({
   onItemClick,
   onChannelClick,
   onHandleClick,
+  onEditPost,
 }: {
   entry: FeedEntry
   onItemClick: (entry: FeedEntry) => void
   onChannelClick: (authorHandle: string, channelID: string) => void
   onHandleClick: (handle: string) => void
+  /** Opening the editor for one of your own posts. */
+  onEditPost?: (entry: FeedEntry) => void
 }) {
   const { item, channel } = entry
   const moderation = useModeration()
@@ -218,6 +222,7 @@ export function FeedRow({
         onOpen={() => onItemClick(entry)}
         onOpenChannel={(c) => onChannelClick(c.authorHandle, c.channelID)}
         onOpenPerson={onHandleClick}
+        menu={<PostMenu entry={entry} onEdit={onEditPost} />}
       >
         <PostBody
           item={item}

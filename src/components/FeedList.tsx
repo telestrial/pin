@@ -22,6 +22,7 @@ export function FeedList({
   onItemClick,
   onChannelClick,
   onHandleClick,
+  onEditPost,
 }: {
   /** What to show, in order — `viewFeed`'s output. */
   entries: FeedEntry[]
@@ -40,6 +41,8 @@ export function FeedList({
   onItemClick: (entry: FeedEntry) => void
   onChannelClick: (authorHandle: string, channelID: string) => void
   onHandleClick: (handle: string) => void
+  /** Opening the editor for one of your own posts, from its ⋯. */
+  onEditPost?: (entry: FeedEntry) => void
 }) {
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
   const setSortOrder = useAuthStore((s) => s.setFeedSortOrder)
@@ -125,6 +128,7 @@ export function FeedList({
               onItemClick={onItemClick}
               onChannelClick={onChannelClick}
               onHandleClick={onHandleClick}
+              onEditPost={onEditPost}
             />
           ))}
         </ul>

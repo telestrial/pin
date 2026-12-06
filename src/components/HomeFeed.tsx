@@ -16,11 +16,14 @@ export function HomeFeed({
   onChannelClick,
   onHandleClick,
   onErrorClick,
+  onEditPost,
 }: {
   onItemClick: (entry: FeedEntry) => void
   onChannelClick: (authorHandle: string, channelID: string) => void
   onHandleClick: (handle: string) => void
   onErrorClick?: () => void
+  /** Opening the editor for one of your own posts, from its ⋯. */
+  onEditPost?: (entry: FeedEntry) => void
 }) {
   const subscriptions = useReadChannels()
   const sortOrder = useAuthStore((s) => s.feedSortOrder)
@@ -89,6 +92,7 @@ export function HomeFeed({
       onItemClick={onItemClick}
       onChannelClick={onChannelClick}
       onHandleClick={onHandleClick}
+      onEditPost={onEditPost}
     />
   )
 }

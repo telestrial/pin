@@ -1,11 +1,10 @@
 import { useState } from 'react'
-import { call } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { itemPinByteSize } from '../../lib/hooks/useChannelPinState'
 import { usePinState } from '../../lib/hooks/usePinState'
 import { pin, unpin } from '../../lib/pins'
+import { confirmAndDeletePost } from '../../lib/posts'
 import { useAuthStore } from '../../stores/auth'
-import { usePendingStore } from '../../stores/pending'
 import type { PinInput } from '../../stores/pin'
 import { useToastStore } from '../../stores/toast'
 import { PinIcon } from './PinIcon'
@@ -30,34 +29,12 @@ export function PinButton({ input }: { input: PinInput }) {
     if (!connected || busy) return
 
     if (isOwned && ownedChannel) {
-      const confirmation = window.prompt(
-        'This removes the item from your channel and your storage. People who pinned it will keep their copies.\n\nType DELETE to confirm.',
-      )
-      if (confirmation !== 'DELETE') return
       setPressing(true)
       try {
-        // The Curator accepts the delete at once and finishes it in the background — out
-        // of the channel, reposts of it out of your other channels, your own endorsements
-        // withdrawn, the bytes nothing else holds freed (`pin_curator::pending`).
-        const id = crypto.randomUUID()
-        const command = {
-          verb: 'delete-post',
-          channelID: ownedChannel.channelID,
-          publishedAt: input.item.publishedAt,
-        } as const
-        const answer = await call(command, id)
-        if (answer.error) throw new Error(answer.error.message)
-        // Gone from your screens on the press, ahead of the read that will say the same.
-        const pending = usePendingStore.getState()
-        if (!pending.commands.some((c) => c.id === id)) {
-          pending.apply([
-            ...pending.commands,
-            { ...command, id, at: new Date().toISOString() },
-          ])
-        }
-        addToast('Deleting post')
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : 'Delete failed')
+        await confirmAndDeletePost(
+          ownedChannel.channelID,
+          input.item.publishedAt,
+        )
       } finally {
         setPressing(false)
       }
