@@ -10,6 +10,7 @@
 import {
   comment_collection,
   comment_rkey,
+  comment_subject,
   max_comment_attachments,
   max_comment_bytes,
 } from '../../crates/pin-core/pkg/pin_core.js'
@@ -110,6 +111,16 @@ export async function withdrawComment(
     commentID,
   })
   if (answer.error) throw new Error(answer.error.message)
+}
+
+/** A published comment's own id, derived from the record exactly as its address was —
+ *  from Rust, so what this identity deletes is what it wrote. */
+export async function commentIDOf(comment: {
+  actor: string
+  createdAt: string
+}): Promise<string> {
+  await ensureWasm()
+  return comment_subject(comment.actor, comment.createdAt)
 }
 
 /** What a comment on `item` is said on, as a command names it. */

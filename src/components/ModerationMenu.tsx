@@ -109,6 +109,22 @@ export function useModerationItems({ did, name: given, channel }: Whom) {
   }
 }
 
+/** Around the dialogs a block or unblock opens, where the menu sits in a row that opens
+ *  something when clicked. The dialog is a portal, but React still bubbles its clicks and
+ *  keys up the component tree, into the row. */
+export function KeptOffTheRow({ children }: { children: React.ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: stops events, does nothing itself
+    <span
+      className="contents"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {children}
+    </span>
+  )
+}
+
 /** The ⋯ on somebody else's channel page or profile. `link` adds Copy link above the
  *  moderation items — left out by the caller where copying one would hand on a read the
  *  page's owner did not give (a Secret channel). */

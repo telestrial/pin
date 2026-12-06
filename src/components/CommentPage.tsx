@@ -5,6 +5,7 @@ import { isWithheld, type ThreadEntry } from '../lib/channelConversations'
 import type { EndorsedItem } from '../lib/engagement'
 import { useModeration } from '../lib/hooks/useModeration'
 import { CommentBody, ReplyingTo } from './engagement/CommentBody'
+import { CommentMenu } from './engagement/CommentMenu'
 import { CommentThread } from './engagement/CommentThread'
 import { PostRow } from './PostRow'
 import { Withheld } from './Withheld'
@@ -24,6 +25,7 @@ import { Withheld } from './Withheld'
 export function CommentPage({
   comment,
   post,
+  on,
   channel,
   onBack,
   backLabel,
@@ -36,6 +38,8 @@ export function CommentPage({
   /** The post this comment was made on. What locates the channel doc its counts live in,
    *  and what its own subject is matched against. */
   post: { channelID: string; publishedAt: string }
+  /** What the comment was said on, which taking it back from here names. */
+  on?: EndorsedItem
   /** The channel that published the post, for the line saying what this was said under. */
   channel: FeedChannel
   onBack: () => void
@@ -104,6 +108,10 @@ export function CommentPage({
                 identity={{ kind: 'person', didDht: comment.actor }}
                 at={comment.createdAt}
                 onOpenPerson={onHandleClick}
+                // Taking it back leaves this page, which showed only it.
+                menu={
+                  <CommentMenu comment={comment} on={on} onRemoved={onBack} />
+                }
               >
                 <ReplyingTo name={channel.name} />
                 <CommentBody

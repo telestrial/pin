@@ -3,7 +3,8 @@ import type { FeedChannel, FeedEntry } from '../core/feed'
 import { postKey } from '../core/feedView'
 import type { ItemRef } from '../core/types'
 import { command } from '../lib/api'
-import type { ThreadEntry } from '../lib/channelConversations'
+import { isWithheld, type ThreadEntry } from '../lib/channelConversations'
+import type { EndorsedItem } from '../lib/engagement'
 import { useChannelVisit } from '../lib/hooks/useChannelVisit'
 import { useDeletingPosts } from '../lib/hooks/usePending'
 import { opened } from '../lib/openedView'
@@ -85,6 +86,9 @@ export type View =
       kind: 'reading-comment'
       comment: ThreadEntry
       post: { channelID: string; publishedAt: string }
+      /** What the comment was said on, when known — the post, or the comment it replies to.
+       *  A comment opened from a feed row arrives without it. */
+      on?: EndorsedItem
       channel: FeedChannel
       returnTo: View
     }
@@ -256,6 +260,7 @@ export function Home({
       <CommentPage
         comment={view.comment}
         post={view.post}
+        on={view.on}
         channel={view.channel}
         onBack={() => setView(commentView.returnTo)}
         backLabel="Back"
@@ -275,6 +280,16 @@ export function Home({
             kind: 'reading-comment',
             comment,
             post: commentView.post,
+            // A reply is said on the comment this page shows.
+            on: isWithheld(commentView.comment)
+              ? undefined
+              : {
+                  ...commentView.post,
+                  comment: {
+                    actor: commentView.comment.actor,
+                    createdAt: commentView.comment.createdAt,
+                  },
+                },
             channel: commentView.channel,
             returnTo: commentView,
           })
@@ -661,6 +676,7 @@ Type DELETE to confirm.`,
           kind: 'reading-comment',
           comment,
           post: { channelID: channel.channelID, publishedAt: item.publishedAt },
+          on: { channelID: channel.channelID, publishedAt: item.publishedAt },
           channel,
           returnTo: readingView,
         }),

@@ -1,7 +1,7 @@
 import type { FeedEntry } from '../core/feed'
 import { confirmAndDeletePost } from '../lib/posts'
 import { useAuthStore } from '../stores/auth'
-import { useModerationItems } from './ModerationMenu'
+import { KeptOffTheRow, useModerationItems } from './ModerationMenu'
 import { Menu, MenuItem, MoreButton } from './ui/Menu'
 
 // The ⋯ on a post: what you can do with it besides the gestures under it.
@@ -53,16 +53,7 @@ export function PostMenu({
   return (
     <>
       <Menu trigger={(props) => <MoreButton {...props} />}>{moderation}</Menu>
-      {/* The block dialog is a portal, but React still bubbles its clicks and keys up
-          the component tree, into the row that opens the post. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: stops events, does nothing itself */}
-      <span
-        className="contents"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
-        {dialogs}
-      </span>
+      <KeptOffTheRow>{dialogs}</KeptOffTheRow>
     </>
   )
 }

@@ -169,6 +169,7 @@ async function writtenByCurator() {
 
 describe('integration: a post’s conversation', () => {
   beforeEach(async () => {
+    vi.restoreAllMocks()
     resetAllStores()
     usePendingStore.setState({ commands: [] })
     docStore.clear()
@@ -303,7 +304,7 @@ describe('integration: a post’s conversation', () => {
     expect(screen.getAllByText('only once')).toHaveLength(1)
   })
 
-  it('takes your own comment away on remove, even while its host still publishes it', async () => {
+  it('takes your own comment away from its ⋯, even while its host still publishes it', async () => {
     // Your own acts are instant for you. The host's copy is what this device last read of
     // it, and stays until the host folds the withdrawal and this device reads again — on a
     // channel only browsed, not until the page is opened again.
@@ -345,10 +346,14 @@ describe('integration: a post’s conversation', () => {
       expect(screen.getAllByText('regretted')).toHaveLength(1),
     )
 
-    await userEvent.click(screen.getByRole('button', { name: 'remove' }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'Remove comment' }),
+    )
 
     await waitFor(() => expect(screen.queryByText('regretted')).toBeNull())
-    // Pressing remove is not opening the comment.
+    // Removing it from its ⋯ is not opening the comment.
     expect(opened).toEqual([])
     expect(await listRecords(comment_collection())).toHaveLength(0)
   })

@@ -6,7 +6,7 @@ import {
   type PublishedComment,
   type ThreadEntry,
 } from '../../lib/channelConversations'
-import { commentOn, withdrawComment } from '../../lib/comments'
+import { commentOn } from '../../lib/comments'
 import type { EndorsedItem } from '../../lib/engagement'
 import { useConversation } from '../../lib/hooks/useConversation'
 import {
@@ -25,6 +25,7 @@ import { PostRow } from '../PostRow'
 import { RichBody } from '../RichBody'
 import { Withheld } from '../Withheld'
 import { CommentBody } from './CommentBody'
+import { CommentMenu } from './CommentMenu'
 
 // A post's conversation, and somewhere to add to it.
 //
@@ -62,13 +63,14 @@ const FILE_CAP_UNKNOWN = 0
 function CommentRow({
   comment,
   post,
-  onWithdraw,
+  on,
   onOpenPerson,
   onOpen,
 }: {
   comment: PublishedComment
   post: { channelID: string; publishedAt: string }
-  onWithdraw?: () => void
+  /** What the comment was said on, which taking it back names. */
+  on: EndorsedItem
   onOpenPerson?: (id: string) => void
   /** Opening this comment's own page, where its replies are. */
   onOpen?: () => void
@@ -99,28 +101,13 @@ function CommentRow({
         at={comment.createdAt}
         onOpen={onOpen}
         onOpenPerson={onOpenPerson}
+        menu={<CommentMenu comment={comment} on={on} />}
       >
         <CommentBody
           comment={comment}
           post={post}
           onHandleClick={onOpenPerson}
         />
-        {/* Taking your own back. Below the gestures rather than in the header, because it
-            is not one of them: the others are things anybody does to a comment, and this is
-            the only thing only its author can do. */}
-        {onWithdraw && (
-          <button
-            type="button"
-            onClick={(e) => {
-              // The row opens the comment's page; taking it back is not opening it.
-              e.stopPropagation()
-              onWithdraw()
-            }}
-            className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
-          >
-            remove
-          </button>
-        )}
       </PostRow>
     </li>
   )
@@ -230,21 +217,6 @@ export function CommentThread({
     }
   }
 
-  async function remove(comment: PublishedComment) {
-    if (!storedKeyHex) return
-    try {
-      await withdrawComment(
-        storedKeyHex,
-        item,
-        // Derived from the record, the same way its address was.
-        await commentIDOf(comment),
-      )
-    } catch {
-      // The record is either gone or it isn't; the thread re-reads either way when the
-      // author next publishes, so there is nothing to report that a retry wouldn't fix.
-    }
-  }
-
   // The comments and the placeholders for what the host withheld, in one list newest
   // first: both are published newest first, so this is the order the host put them in.
   const rows: ThreadEntry[] = [
@@ -337,9 +309,7 @@ export function CommentThread({
                   channelID: item.channelID,
                   publishedAt: item.publishedAt,
                 }}
-                onWithdraw={
-                  c.actor === myDidDht ? () => void remove(c) : undefined
-                }
+                on={item}
                 onOpenPerson={onHandleClick}
                 onOpen={onOpenComment && (() => onOpenComment(c))}
               />
@@ -349,15 +319,4 @@ export function CommentThread({
       )}
     </section>
   )
-}
-
-/** A published comment's own id, derived from the record exactly as the address was.
- *
- *  From Rust, so what this identity deletes is what it wrote: deriving the id a second way
- *  here would be a second implementation of the record's identity. */
-async function commentIDOf(comment: PublishedComment): Promise<string> {
-  const { comment_subject } = await import(
-    '../../../crates/pin-core/pkg/pin_core.js'
-  )
-  return comment_subject(comment.actor, comment.createdAt)
 }
