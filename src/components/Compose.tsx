@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   type ItemRef,
   isValidAttachment,
@@ -20,6 +20,7 @@ import {
   newTempID,
 } from './Composer'
 import { ChannelAvatar } from './channel/ChannelAvatar'
+import { Menu, MenuItem } from './ui/Menu'
 
 // Writing a post. Everything about the form itself — the box, the mentions, attaching and
 // previewing files, dragging onto it, the limit, the buttons — is `Composer`, shared with
@@ -112,8 +113,6 @@ export function Compose({
   const [selectedID, setSelectedID] = useState(
     editing?.channelID ?? channels[0]?.channelID ?? '',
   )
-  const [voiceOpen, setVoiceOpen] = useState(false)
-  const voiceWrapperRef = useRef<HTMLDivElement | null>(null)
   // How far the handing over of a new post's files has got, while it is under way.
   const [progress, setProgress] = useState<string | null>(null)
 
@@ -121,24 +120,6 @@ export function Compose({
     channels.find((c) => c.channelID === selectedID) ?? channels[0]
   // Voice is locked when editing — the post is bound to its channel.
   const multiVoice = !editing && channels.length > 1
-
-  useEffect(() => {
-    if (!voiceOpen) return
-    function onMouseDown(e: MouseEvent) {
-      if (!voiceWrapperRef.current?.contains(e.target as Node)) {
-        setVoiceOpen(false)
-      }
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setVoiceOpen(false)
-    }
-    document.addEventListener('mousedown', onMouseDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [voiceOpen])
 
   if (!channel) return null
 
@@ -169,72 +150,59 @@ export function Compose({
   return (
     <Composer
       avatar={
-        <div ref={voiceWrapperRef} className="contents">
-          {multiVoice ? (
-            <button
-              type="button"
-              onClick={() => setVoiceOpen((v) => !v)}
-              aria-label={`Voice: ${channel.name}. Change.`}
-              aria-haspopup="menu"
-              aria-expanded={voiceOpen}
-              className="rounded-full focus:outline-none focus:ring-2 focus:ring-green-600 focus:ring-offset-1 cursor-pointer"
-            >
-              <ChannelAvatar
-                channelID={channel.channelID}
-                channelName={channel.name}
-                authorHandle={handleForAvatar}
-                avatar={manifests[channel.channelID]?.avatar}
-                size="md"
-              />
-            </button>
-          ) : (
-            <ChannelAvatar
-              channelID={channel.channelID}
-              channelName={channel.name}
-              authorHandle={handleForAvatar}
-              avatar={manifests[channel.channelID]?.avatar}
-              size="md"
-            />
-          )}
-
-          {multiVoice && voiceOpen && (
-            <div
-              role="menu"
-              aria-label="Choose voice"
-              className="absolute top-full left-0 mt-1 z-20 min-w-50 bg-white border border-neutral-200 rounded-lg shadow-lg py-1"
-            >
-              {channels.map((c) => {
-                const active = c.channelID === channel.channelID
-                return (
-                  <button
-                    key={c.channelID}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setSelectedID(c.channelID)
-                      setVoiceOpen(false)
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-neutral-50 cursor-pointer"
-                  >
-                    <ChannelAvatar
-                      channelID={c.channelID}
-                      channelName={c.name}
-                      authorHandle={handleForAvatar}
-                      avatar={manifests[c.channelID]?.avatar}
-                      size="sm"
-                    />
-                    <span className="flex-1 text-left text-neutral-900 truncate">
-                      {c.name}
-                    </span>
-                    {active && (
-                      <Check className="size-4 text-green-600" aria-hidden />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
+        multiVoice ? (
+          <Menu
+            label="Choose voice"
+            align="start"
+            width="min-w-50"
+            trigger={(props) => (
+              <button
+                type="button"
+                {...props}
+                aria-label={`Voice: ${channel.name}. Change.`}
+                className="rounded-full focus:outline-none focus:ring-2 focus:ring-green-600 focus:ring-offset-1 cursor-pointer"
+              >
+                <ChannelAvatar
+                  channelID={channel.channelID}
+                  channelName={channel.name}
+                  authorHandle={handleForAvatar}
+                  avatar={manifests[channel.channelID]?.avatar}
+                  size="md"
+                />
+              </button>
+            )}
+          >
+            {channels.map((c) => (
+              <MenuItem
+                key={c.channelID}
+                size="row"
+                onSelect={() => setSelectedID(c.channelID)}
+              >
+                <ChannelAvatar
+                  channelID={c.channelID}
+                  channelName={c.name}
+                  authorHandle={handleForAvatar}
+                  avatar={manifests[c.channelID]?.avatar}
+                  size="sm"
+                />
+                <span className="flex-1 text-left text-neutral-900 truncate">
+                  {c.name}
+                </span>
+                {c.channelID === channel.channelID && (
+                  <Check className="size-4 text-green-600" aria-hidden />
+                )}
+              </MenuItem>
+            ))}
+          </Menu>
+        ) : (
+          <ChannelAvatar
+            channelID={channel.channelID}
+            channelName={channel.name}
+            authorHandle={handleForAvatar}
+            avatar={manifests[channel.channelID]?.avatar}
+            size="md"
+          />
+        )
       }
       placeholder="What are you thinking about?"
       submitLabel={editing ? 'Save' : 'Publish'}

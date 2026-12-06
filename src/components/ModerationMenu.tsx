@@ -1,11 +1,12 @@
 import { MoreHorizontal } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { useModeration } from '../lib/hooks/useModeration'
 import { setModeration } from '../lib/moderation'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { BlockDialog, UnblockDialog } from './BlockDialog'
+import { Menu, MenuItem } from './ui/Menu'
 
 // Muting and blocking, from wherever a person or one of their channels is shown.
 //
@@ -31,20 +32,7 @@ export function ModerationMenu({
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   const addToast = useToastStore((s) => s.addToast)
   const moderation = useModeration()
-  const [open, setOpen] = useState(false)
   const [dialog, setDialog] = useState<'block' | 'unblock' | null>(null)
-  const wrapRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
 
   // Nothing is offered until the lists are read: a toggle shown before then would say the
   // wrong thing about somebody already muted or blocked.
@@ -60,7 +48,6 @@ export function ModerationMenu({
     on: boolean,
     label: string,
   ) {
-    setOpen(false)
     if (!storedKeyHex) return
     try {
       await setModeration(storedKeyHex, list, id, on)
@@ -70,69 +57,50 @@ export function ModerationMenu({
     }
   }
 
-  const item =
-    'w-full text-left px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer'
-
   return (
-    <div ref={wrapRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="More"
-        className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer"
-      >
-        <MoreHorizontal className="size-4" />
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 mt-1 min-w-44 bg-white border border-neutral-200 rounded-lg shadow-lg py-1 z-20"
-        >
-          {channel && (
-            <button
-              type="button"
-              role="menuitem"
-              className={item}
-              onClick={() =>
-                void mute(
-                  'mute-channel',
-                  channel.channelID,
-                  !mutedChannel,
-                  `“${channel.name}”`,
-                )
-              }
-            >
-              {mutedChannel ? 'Unmute this channel' : 'Mute this channel'}
-            </button>
-          )}
-          {!blocked && (
-            <button
-              type="button"
-              role="menuitem"
-              className={item}
-              onClick={() =>
-                void mute('mute-person', did, !mutedPerson, `@${name}`)
-              }
-            >
-              {mutedPerson ? `Unmute @${name}` : `Mute @${name}`}
-            </button>
-          )}
+    <>
+      <Menu
+        trigger={(props) => (
           <button
             type="button"
-            role="menuitem"
-            className={`${item} ${blocked ? '' : 'text-red-700'}`}
-            onClick={() => {
-              setOpen(false)
-              setDialog(blocked ? 'unblock' : 'block')
-            }}
+            {...props}
+            aria-label="More"
+            className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors cursor-pointer"
           >
-            {blocked ? `Unblock @${name}` : `Block @${name}`}
+            <MoreHorizontal className="size-4" />
           </button>
-        </div>
-      )}
+        )}
+      >
+        {channel && (
+          <MenuItem
+            onSelect={() =>
+              void mute(
+                'mute-channel',
+                channel.channelID,
+                !mutedChannel,
+                `“${channel.name}”`,
+              )
+            }
+          >
+            {mutedChannel ? 'Unmute this channel' : 'Mute this channel'}
+          </MenuItem>
+        )}
+        {!blocked && (
+          <MenuItem
+            onSelect={() =>
+              void mute('mute-person', did, !mutedPerson, `@${name}`)
+            }
+          >
+            {mutedPerson ? `Unmute @${name}` : `Mute @${name}`}
+          </MenuItem>
+        )}
+        <MenuItem
+          danger={!blocked}
+          onSelect={() => setDialog(blocked ? 'unblock' : 'block')}
+        >
+          {blocked ? `Unblock @${name}` : `Block @${name}`}
+        </MenuItem>
+      </Menu>
 
       {dialog === 'block' && (
         <BlockDialog did={did} name={name} onClose={() => setDialog(null)} />
@@ -140,6 +108,6 @@ export function ModerationMenu({
       {dialog === 'unblock' && (
         <UnblockDialog did={did} name={name} onClose={() => setDialog(null)} />
       )}
-    </div>
+    </>
   )
 }

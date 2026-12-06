@@ -1,5 +1,5 @@
 import { Check, Recycle } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { portalKey } from '../../core/feed'
 import { call, type PendingCommand } from '../../lib/api'
 import { usePendingReposts } from '../../lib/hooks/usePending'
@@ -9,6 +9,7 @@ import { useFeedStore } from '../../stores/feed'
 import { usePendingStore } from '../../stores/pending'
 import { useToastStore } from '../../stores/toast'
 import { ChannelAvatar } from '../channel/ChannelAvatar'
+import { Menu, MenuCheckItem, MenuLabel, MenuNote } from '../ui/Menu'
 
 // Circulating somebody else's post in one of your own channels.
 //
@@ -70,25 +71,7 @@ export function RepostButton({
 }) {
   const addToast = useToastStore((s) => s.addToast)
   const channels = useOwnChannels(target)
-  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const wrapper = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent) => {
-      if (!wrapper.current?.contains(e.target as Node)) setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
 
   // Nothing to point at. Every other reason to be unable to repost — no channel of your
   // own, only the channel the post is already in — is something the menu says, because a
@@ -143,90 +126,78 @@ export function RepostButton({
   }
 
   return (
-    <div ref={wrapper} className="relative flex items-center gap-1">
-      {count > 0 && (
-        <span className="text-xs tabular-nums text-neutral-500">{count}</span>
-      )}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          setOpen((v) => !v)
-        }}
-        title={carrying > 0 ? 'Circulating this' : 'Repost'}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-pressed={carrying > 0}
-        aria-label="Repost"
-        // Green means you circulate it, and the lit state borrows the pin's treatment:
-        // dimmed at rest, waking within the owned-green family as you reach for it.
-        //
-        // The UNLIT state is the heart's rather than the pin's. A pin is light green even
-        // when unpinned because its axis is custody, and an unpinned item is still
-        // offering custody. Circulating has no such reading — you do or you don't — so an
-        // untouched recycle is neutral, the way an unliked heart is.
-        className={`p-1 cursor-pointer transition-all duration-300 disabled:cursor-default disabled:opacity-50 ${
-          carrying > 0
-            ? 'text-green-700 opacity-50 hover:opacity-100 hover:text-green-600'
-            : 'text-neutral-400 hover:text-green-600'
-        }`}
-      >
-        <Recycle className="size-5" strokeWidth={1.5} aria-hidden="true" />
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          aria-label="Repost to"
-          // Keeps its own clicks off the row behind it; every item inside is a button.
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-          className="absolute bottom-full left-0 mb-1 z-20 min-w-56 bg-white border border-neutral-200 rounded-lg shadow-lg py-1"
-        >
-          <p className="px-3 py-1 text-xs uppercase tracking-wide text-neutral-500">
-            Repost to
-          </p>
-          {channels.length === 0 && (
-            <p className="px-3 py-1.5 text-sm text-neutral-500">
-              {ownsAny
-                ? 'No other channel to repost this to.'
-                : 'Create a channel to repost.'}
-            </p>
+    <Menu
+      className="relative flex items-center gap-1"
+      label="Repost to"
+      align="start"
+      side="above"
+      width="min-w-56"
+      trigger={(props) => (
+        <>
+          {count > 0 && (
+            <span className="text-xs tabular-nums text-neutral-500">
+              {count}
+            </span>
           )}
-          {channels.map((c) => (
-            <button
-              key={c.channelID}
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={c.carries}
-              disabled={busy !== null}
-              onClick={() => void toggle(c)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-neutral-50 cursor-pointer disabled:cursor-default disabled:opacity-60"
-            >
-              <ChannelAvatar
-                channelID={c.channelID}
-                channelName={c.name}
-                authorHandle=""
-                avatar={c.avatar}
-                size="sm"
-              />
-              <span className="flex-1 text-left text-neutral-900 truncate">
-                {c.name}
-              </span>
-              {busy === c.channelID ? (
-                <span
-                  className="size-4 rounded-full border-2 border-neutral-300 border-t-green-600 animate-spin"
-                  aria-hidden
-                />
-              ) : (
-                c.carries && (
-                  <Check className="size-4 text-green-600" aria-hidden />
-                )
-              )}
-            </button>
-          ))}
-        </div>
+          <button
+            type="button"
+            {...props}
+            title={carrying > 0 ? 'Circulating this' : 'Repost'}
+            aria-pressed={carrying > 0}
+            aria-label="Repost"
+            // Green means you circulate it, and the lit state borrows the pin's treatment:
+            // dimmed at rest, waking within the owned-green family as you reach for it.
+            //
+            // The UNLIT state is the heart's rather than the pin's. A pin is light green
+            // even when unpinned because its axis is custody, and an unpinned item is
+            // still offering custody. Circulating has no such reading — you do or you
+            // don't — so an untouched recycle is neutral, the way an unliked heart is.
+            className={`p-1 cursor-pointer transition-all duration-300 disabled:cursor-default disabled:opacity-50 ${
+              carrying > 0
+                ? 'text-green-700 opacity-50 hover:opacity-100 hover:text-green-600'
+                : 'text-neutral-400 hover:text-green-600'
+            }`}
+          >
+            <Recycle className="size-5" strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        </>
       )}
-    </div>
+    >
+      <MenuLabel>Repost to</MenuLabel>
+      {channels.length === 0 && (
+        <MenuNote>
+          {ownsAny
+            ? 'No other channel to repost this to.'
+            : 'Create a channel to repost.'}
+        </MenuNote>
+      )}
+      {channels.map((c) => (
+        <MenuCheckItem
+          key={c.channelID}
+          checked={c.carries}
+          disabled={busy !== null}
+          onToggle={() => void toggle(c)}
+        >
+          <ChannelAvatar
+            channelID={c.channelID}
+            channelName={c.name}
+            authorHandle=""
+            avatar={c.avatar}
+            size="sm"
+          />
+          <span className="flex-1 text-left text-neutral-900 truncate">
+            {c.name}
+          </span>
+          {busy === c.channelID ? (
+            <span
+              className="size-4 rounded-full border-2 border-neutral-300 border-t-green-600 animate-spin"
+              aria-hidden
+            />
+          ) : (
+            c.carries && <Check className="size-4 text-green-600" aria-hidden />
+          )}
+        </MenuCheckItem>
+      ))}
+    </Menu>
   )
 }
