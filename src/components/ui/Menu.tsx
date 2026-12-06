@@ -15,6 +15,10 @@ import {
 // It closes on a click outside, on Escape, and when an item is chosen (a checkbox item
 // stays open, since picking several is what it is for). Clicks on the trigger and inside
 // the list stop there, because menus sit in rows that open a page when clicked.
+//
+// From the keyboard it is the WAI-ARIA menu button: opening focuses the first item (↑ on
+// the trigger, the last), ↑ ↓ move between items and wrap, Home and End go to the ends,
+// Tab closes it, and Escape or choosing an item puts focus back on the trigger.
 
 type Props = {
   /** Renders the trigger. Spread `props` onto the button that opens the menu; anything
@@ -35,11 +39,27 @@ type Props = {
 
 export type TriggerProps = {
   onClick: (e: React.MouseEvent) => void
+  onKeyDown: (e: React.KeyboardEvent) => void
   'aria-haspopup': 'menu'
   'aria-expanded': boolean
 }
 
-const CloseContext = createContext<() => void>(() => {})
+/** Closes the menu. `refocus` puts focus back on the trigger, for a close the keyboard
+ *  could have made; a click elsewhere leaves focus where the click put it. */
+const CloseContext = createContext<(refocus?: boolean) => void>(() => {})
+
+/** The items a key can land on, in order. */
+function itemsIn(list: HTMLElement | null): HTMLElement[] {
+  return list
+    ? [
+        // One selector covering both roles (menuitem, menuitemcheckbox): a list of two
+        // comes back grouped by selector in jsdom rather than in document order.
+        ...list.querySelectorAll<HTMLElement>(
+          '[role^="menuitem"]:not(:disabled)',
+        ),
+      ]
+    : []
+}
 
 export function Menu({
   trigger,
@@ -51,7 +71,23 @@ export function Menu({
   children,
 }: Props) {
   const [open, setOpen] = useState(false)
+  // Which item takes focus as the list opens.
+  const [focusTo, setFocusTo] = useState<'first' | 'last'>('first')
   const wrapRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  // The element that opened it, to give focus back to.
+  const triggerRef = useRef<HTMLElement | null>(null)
+
+  function close(refocus = false) {
+    setOpen(false)
+    if (refocus) triggerRef.current?.focus()
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const items = itemsIn(listRef.current)
+    ;(focusTo === 'last' ? items[items.length - 1] : items[0])?.focus()
+  }, [open, focusTo])
 
   useEffect(() => {
     if (!open) return
@@ -59,7 +95,10 @@ export function Menu({
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -79,21 +118,54 @@ export function Menu({
       {trigger({
         onClick: (e) => {
           e.stopPropagation()
+          triggerRef.current = e.currentTarget as HTMLElement
+          setFocusTo('first')
           setOpen((v) => !v)
+        },
+        onKeyDown: (e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+          e.preventDefault()
+          e.stopPropagation()
+          triggerRef.current = e.currentTarget as HTMLElement
+          setFocusTo(e.key === 'ArrowUp' ? 'last' : 'first')
+          setOpen(true)
         },
         'aria-haspopup': 'menu',
         'aria-expanded': open,
       })}
       {open && (
         <div
+          ref={listRef}
           role="menu"
           aria-label={label}
           // Keeps its own clicks off the row behind it; every item inside is a button.
           onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Tab') {
+              close()
+              return
+            }
+            const items = itemsIn(listRef.current)
+            if (items.length === 0) return
+            const at = items.indexOf(document.activeElement as HTMLElement)
+            const next =
+              e.key === 'ArrowDown'
+                ? items[(at + 1) % items.length]
+                : e.key === 'ArrowUp'
+                  ? items[(at - 1 + items.length) % items.length]
+                  : e.key === 'Home'
+                    ? items[0]
+                    : e.key === 'End'
+                      ? items[items.length - 1]
+                      : null
+            if (!next) return
+            e.preventDefault()
+            next.focus()
+          }}
           className={`absolute ${place} ${width} z-30 bg-white border border-neutral-200 rounded-lg shadow-lg py-1`}
         >
-          <CloseContext.Provider value={() => setOpen(false)}>
+          <CloseContext.Provider value={close}>
             {children}
           </CloseContext.Provider>
         </div>
@@ -103,15 +175,17 @@ export function Menu({
 }
 
 const ITEM =
-  'w-full flex items-center gap-2 text-left px-3 py-1.5 cursor-pointer disabled:cursor-default disabled:opacity-60'
+  'w-full flex items-center gap-2 text-left px-3 py-1.5 cursor-pointer outline-none disabled:cursor-default disabled:opacity-60'
 
 /** The text of a plain action ("Mute @alice") against a row carrying a picture and a name
  *  (a channel in a picker). */
 function itemText(size: 'action' | 'row', danger: boolean): string {
-  if (danger) return 'text-xs font-medium text-red-700 hover:bg-red-50'
+  // Focus looks like hover, so the item a key landed on is the one that shows.
+  if (danger)
+    return 'text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:bg-red-50'
   return size === 'action'
-    ? 'text-xs font-medium text-neutral-700 hover:bg-neutral-50'
-    : 'text-sm hover:bg-neutral-50'
+    ? 'text-xs font-medium text-neutral-700 hover:bg-neutral-50 focus-visible:bg-neutral-50'
+    : 'text-sm hover:bg-neutral-50 focus-visible:bg-neutral-50'
 }
 
 /** An item that does something and closes the menu. */
@@ -136,7 +210,7 @@ export function MenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={() => {
-        close()
+        close(true)
         onSelect()
       }}
       className={`${ITEM} ${itemText(size, danger)}`}
