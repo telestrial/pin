@@ -26,7 +26,10 @@ import {
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { EngagementRow } from '../components/engagement/EngagementRow'
 import type { ItemRef } from '../core/types'
+import { endorsementRkey } from '../lib/engagement'
 import { useAuthStore } from '../stores/auth'
+import { usePendingStore } from '../stores/pending'
+import { usePinStore } from '../stores/pin'
 import { fakeDocStore as docStore } from './fakeModules'
 import {
   createFakeApp,
@@ -309,6 +312,78 @@ describe('integration: the engagement row', () => {
     // would ever correct, since a fold counts what it holds.
     await userEvent.click(await screen.findByTitle(/remove your like/i))
     await waitFor(() => expect(likeRecords()).toHaveLength(0))
+  })
+
+  // A pin's endorsement is written by the Curator's identity pass after the pin has landed
+  // on Sia, so for that stretch no record says what was pressed. The press does: your own
+  // acts show at once.
+  it('counts a pin the moment it is pressed, before its record exists', async () => {
+    mountAs(
+      createFakeApp().createAccount({
+        did: 'did:plc:reader',
+        handle: 'reader.test',
+      }),
+    )
+    useAuthStore.setState({ myDidDht: ME })
+    cacheCounts({ pin: 2 })
+
+    render(<EngagementRow input={INPUT} />)
+    await waitFor(() => expect(screen.getByText('2')).toBeInTheDocument())
+
+    const at = new Date().toISOString()
+    act(() =>
+      usePendingStore.getState().apply([
+        {
+          verb: 'pin',
+          target: INPUT.target,
+          pinnedAt: at,
+          id: 'press-1',
+          at,
+        },
+      ]),
+    )
+    await waitFor(() => expect(screen.getByText('3')).toBeInTheDocument())
+  })
+
+  it('drops a pin the moment it is let go, while its record is still held', async () => {
+    mountAs(
+      createFakeApp().createAccount({
+        did: 'did:plc:reader',
+        handle: 'reader.test',
+      }),
+    )
+    useAuthStore.setState({ myDidDht: ME })
+    // Held and counted: the record predates the fold, which counts 3 (its sample names
+    // others, so only the press can say the fold included us).
+    const made = '2026-08-13T13:00:00.000Z'
+    docStore.set(
+      `endorse/${await endorsementRkey('pin', INPUT.target)}`,
+      new TextEncoder().encode(JSON.stringify({ createdAt: made })),
+    )
+    cacheCounts({ pin: 3 }, { pin: ['did:dht:a'] }, '2026-08-13T14:00:00.000Z')
+    usePinStore.setState({
+      pinned: [
+        {
+          item: ITEM,
+          channel: INPUT.channel,
+          objectID: 'obj1',
+          attachmentObjectIDs: [],
+          pinnedAt: made,
+          target: INPUT.target,
+        },
+      ],
+    })
+
+    render(<EngagementRow input={INPUT} />)
+    await waitFor(() => expect(screen.getByText('3')).toBeInTheDocument())
+
+    const at = new Date().toISOString()
+    act(() =>
+      usePendingStore
+        .getState()
+        .apply([{ verb: 'unpin', target: INPUT.target, id: 'press-2', at }]),
+    )
+    await waitFor(() => expect(screen.getByText('2')).toBeInTheDocument())
   })
 
   it('reflects a like made on another device', async () => {

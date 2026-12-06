@@ -17,11 +17,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/auth'
+import { usePendingStore } from '../../stores/pending'
+import { usePinStore } from '../../stores/pin'
 import { watchVisited } from '../../stores/visited'
+import type { PinTarget } from '../api'
 import { type Aggregate, readTally, tallySubject } from '../channelTallies'
 import { ownCommentsOn } from '../comments'
 import { openDocs, subscribeDocChanges } from '../docs'
 import { type EndorsedItem, heldEndorsedAt, setLike } from '../engagement'
+import { pinPresses, pressOf, targetKey } from '../pins'
 
 /** The collections a row's counts and gestures live in. Named here only to filter the
  *  change feed; the addresses themselves come from Rust. */
@@ -159,6 +163,31 @@ function sampleOf(tally: Aggregate | null, kind: string): string[] | undefined {
   return tally?.kinds?.[kind]?.sampleActors
 }
 
+/** An item as a pin target, or undefined for one that cannot be pinned on its own (a
+ *  comment its host withheld, known only by address). */
+function pinTargetOf(item: EndorsedItem): PinTarget | undefined {
+  if (item.withheld) return undefined
+  return {
+    channelID: item.channelID,
+    publishedAt: item.publishedAt,
+    comment: item.comment,
+    file: item.attachment,
+  }
+}
+
+/** Whether this identity keeps `target`, as a screen shows it: the latest pending press,
+ *  else the pins held. */
+export function keeps(
+  pinned: readonly { target: PinTarget }[],
+  pending: Parameters<typeof pinPresses>[0],
+  target: PinTarget,
+): boolean {
+  const pressed = pressOf(pinPresses(pending), target)
+  if (pressed !== undefined) return pressed
+  const key = targetKey(target)
+  return pinned.some((p) => targetKey(p.target) === key)
+}
+
 export function useEngagement(item: EndorsedItem): Engagement {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
   // Read rather than derived: whether a published count counts us is a question about our
@@ -200,6 +229,24 @@ export function useEngagement(item: EndorsedItem): Engagement {
   const commentActor = item.comment?.actor
   const commentCreatedAt = item.comment?.createdAt
 
+  // The pin's press, ahead of the record that follows it. A pin's endorsement is written
+  // by the Curator's identity pass once the pin has landed on Sia, so for that stretch the
+  // record cannot say what was pressed — the press can, as a follow's does for a follow.
+  // `true` kept, `false` let go since this row saw it kept, `undefined` nothing to add:
+  // an item never kept here says nothing, since the author's own pin on their own post is a
+  // record with no pin behind it.
+  const pinned = usePinStore((s) => s.pinned)
+  const pending = usePendingStore((s) => s.commands)
+  const pinTarget = pinTargetOf(item)
+  const keptNow = pinTarget ? keeps(pinned, pending, pinTarget) : false
+  const wasKept = useRef(false)
+  if (keptNow) wasKept.current = true
+  const pinIntent: boolean | undefined = keptNow
+    ? true
+    : wasKept.current
+      ? false
+      : undefined
+
   useEffect(() => {
     if (!storedKeyHex) return
     let cancelled = false
@@ -230,12 +277,20 @@ export function useEngagement(item: EndorsedItem): Engagement {
             .length,
         )
         setLiked(likedAt !== null)
+        const now = new Date().toISOString()
+        // Kept with no record yet is a pin made now; let go with one still held is a pin
+        // taken back now.
+        let pinHeld = pinnedAt
+        if (pinIntent === true && pinHeld === null) pinHeld = now
+        if (pinIntent === false && pinHeld !== null) {
+          track(tracked.current.pin, pinHeld, now)
+          pinHeld = null
+        }
         setMine({
           like: showsUncounted(likedAt, counts?.updatedAt),
-          pin: showsUncounted(pinnedAt, counts?.updatedAt),
+          pin: showsUncounted(pinHeld, counts?.updatedAt),
           repost: showsUncounted(repostedAt, counts?.updatedAt),
         })
-        const now = new Date().toISOString()
         const withdrawnOf = (
           kind: 'like' | 'pin' | 'repost',
           heldAt: string | null,
@@ -249,7 +304,7 @@ export function useEngagement(item: EndorsedItem): Engagement {
           )
         setWithdrawn({
           like: withdrawnOf('like', likedAt),
-          pin: withdrawnOf('pin', pinnedAt),
+          pin: withdrawnOf('pin', pinHeld),
           repost: withdrawnOf('repost', repostedAt),
         })
       } catch (e) {
@@ -309,6 +364,7 @@ export function useEngagement(item: EndorsedItem): Engagement {
     attachment,
     commentActor,
     commentCreatedAt,
+    pinIntent,
   ])
 
   const toggleLike = useCallback(() => {
