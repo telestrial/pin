@@ -10,6 +10,7 @@
 // asymmetry this locks, in both directions.
 
 import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/docs', async () =>
@@ -285,6 +286,39 @@ describe('integration: your own directory comes from local state', () => {
     // entry, which carries a name and nothing else.
     expect(screen.getByText('from the doc')).toBeInTheDocument()
     expect(visitPerson).not.toHaveBeenCalled()
+  })
+
+  it('copies your own profile’s link from its ⋯', async () => {
+    signedInWith([owned()])
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    render(directory(ME))
+    await userEvent.click(await screen.findByRole('button', { name: 'More' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+    expect(writeText).toHaveBeenCalledWith(`pin://${ME}`)
+  })
+
+  it('copies somebody else’s profile link from its ⋯', async () => {
+    signedInWith([])
+    hold(THEM, 'Them', [])
+    useModerationStore.setState({
+      moderation: { blocked: {}, mutedPeople: [], mutedChannels: [] },
+    })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    render(directory(THEM))
+    await userEvent.click(await screen.findByRole('button', { name: 'More' }))
+    expect(
+      screen.getByRole('menuitem', { name: /^Block @/ }),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+    expect(writeText).toHaveBeenCalledWith(`pin://${THEM}`)
   })
 
   it('follows a profile change that lands while the page is open', async () => {

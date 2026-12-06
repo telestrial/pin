@@ -28,7 +28,6 @@ import { type GoneWhy, visitChannel } from '../../lib/visit'
 import { useAuthStore } from '../../stores/auth'
 import { renderable, useFeedStore } from '../../stores/feed'
 import { useReadChannels } from '../../stores/reading'
-import { useToastStore } from '../../stores/toast'
 import { holdVisited } from '../../stores/visited'
 import { FeedList } from '../FeedList'
 import { FollowButton } from '../FollowButton'
@@ -42,6 +41,7 @@ import { WatchButton } from '../WatchButton'
 import { ChannelAvatar } from './ChannelAvatar'
 import { DeadRepost } from './DeadRepost'
 import { MembersPanel } from './MembersPanel'
+import { OwnChannelMenu } from './OwnChannelMenu'
 import { RequestsPanel } from './RequestsPanel'
 
 /** What a member is told about a follower list that did not check out, one line per
@@ -264,7 +264,6 @@ export function ChannelView({
   // because that is where you go to share it — and for an unlisted channel it is the
   // only way anybody gets in, since no directory names it.
   const myDidDht = useAuthStore((s) => s.myDidDht)
-  const addToast = useToastStore((s) => s.addToast)
   const shareLink =
     owned && myDidDht ? buildSubscribeURL(myDidDht, owned.channelKey) : null
   const entries = useFeedStore((s) => s.entries)
@@ -390,6 +389,17 @@ export function ChannelView({
   const [showMembers, setShowMembers] = useState(false)
   // Who is asking to read a private channel you own, and where you answer them.
   const isOwnPrivate = isOwned && manifest?.visibility === 'private'
+  // The link to somebody else's channel, for its ⋯ — Public and Private only. Anyone who
+  // can see either page already holds K (the author's directory publishes it), so passing
+  // the link on gives nothing new; on Secret the link IS the invitation, and an unread
+  // channel's tier is unknown, so neither gets one.
+  const othersLink =
+    !isOwned &&
+    author &&
+    watchKey &&
+    (isPublic || manifest?.visibility === 'private' || profileOnly)
+      ? buildSubscribeURL(author, watchKey)
+      : undefined
   const [showRequests, setShowRequests] = useState(false)
   const pending = usePendingRequests()?.get(channelID) ?? []
 
@@ -651,29 +661,9 @@ export function ChannelView({
                     profileOnly) && (
                     <div className="shrink-0 flex items-center gap-1.5">
                       {onEdit || onUnpin ? (
-                        // Owned channel: Edit channel · ⋯ context menu · pin.
+                        // Owned channel: the panels and relation as buttons, then
+                        // the pin, then the ⋯ with edit, copy link and delete.
                         <>
-                          {onEdit && (
-                            <button
-                              type="button"
-                              onClick={onEdit}
-                              className="px-3 py-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-md transition-colors cursor-pointer"
-                            >
-                              Edit channel
-                            </button>
-                          )}
-                          {shareLink && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(shareLink)
-                                addToast('Link copied')
-                              }}
-                              className="px-3 py-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 rounded-md transition-colors cursor-pointer"
-                            >
-                              Copy link
-                            </button>
-                          )}
                           {isOwnSecret && (
                             <button
                               type="button"
@@ -737,6 +727,11 @@ export function ChannelView({
                               <PinIcon state="pinned" aria-hidden="true" />
                             </button>
                           )}
+                          <OwnChannelMenu
+                            link={shareLink}
+                            onEdit={onEdit}
+                            onDelete={onUnpin}
+                          />
                         </>
                       ) : (
                         // Somebody else's channel: the relation you have with it,
@@ -807,6 +802,7 @@ export function ChannelView({
                             <ModerationMenu
                               did={author}
                               channel={{ channelID, name: channelName }}
+                              link={othersLink}
                             />
                           )}
                         </>

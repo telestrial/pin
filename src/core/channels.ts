@@ -160,6 +160,11 @@ export function buildSubscribeURL(author: string, channelKey: string): string {
   return `pin://${author}#k=${channelKey}`
 }
 
+/** The link to a person: their did:dht with no key, which opens their profile. */
+export function buildProfileURL(did: string): string {
+  return `pin://${did}`
+}
+
 /** Any Pin address, as a thing to GO TO.
  *
  *  A `pin://` URL names either a channel (an identity plus the key that locates and

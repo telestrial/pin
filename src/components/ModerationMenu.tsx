@@ -1,11 +1,12 @@
 import { useState } from 'react'
+import { copyLink } from '../lib/copyLink'
 import { useIdentityName } from '../lib/hooks/useIdentityName'
 import { useModeration } from '../lib/hooks/useModeration'
 import { setModeration } from '../lib/moderation'
 import { useAuthStore } from '../stores/auth'
 import { useToastStore } from '../stores/toast'
 import { BlockDialog, UnblockDialog } from './BlockDialog'
-import { Menu, MenuItem, MoreButton } from './ui/Menu'
+import { Menu, MenuItem, MenuSeparator, MoreButton } from './ui/Menu'
 
 // Muting and blocking, from wherever a person or one of their channels is shown.
 //
@@ -108,12 +109,23 @@ export function useModerationItems({ did, name: given, channel }: Whom) {
   }
 }
 
-export function ModerationMenu(whom: Whom) {
+/** The ⋯ on somebody else's channel page or profile. `link` adds Copy link above the
+ *  moderation items — left out by the caller where copying one would hand on a read the
+ *  page's owner did not give (a Secret channel). */
+export function ModerationMenu({ link, ...whom }: Whom & { link?: string }) {
   const { items, dialogs } = useModerationItems(whom)
   if (!items) return null
   return (
     <>
-      <Menu trigger={(props) => <MoreButton {...props} />}>{items}</Menu>
+      <Menu trigger={(props) => <MoreButton {...props} />}>
+        {link && (
+          <>
+            <MenuItem onSelect={() => void copyLink(link)}>Copy link</MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        {items}
+      </Menu>
       {dialogs}
     </>
   )

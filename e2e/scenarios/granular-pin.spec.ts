@@ -79,7 +79,9 @@ test('pin the file vs pin the post: independent cross-account custody', async ({
     // Clearing makes the wait positive: the only thing that satisfies it is this
     // run's copy landing.
     await alice.evaluate(() => navigator.clipboard.writeText(''))
-    await alice.getByRole('button', { name: /^Copy link$/i }).click()
+    // The channel header's ⋯ comes before any post row's in the page.
+    await alice.getByRole('button', { name: 'More' }).first().click()
+    await alice.getByRole('menuitem', { name: 'Copy link' }).click()
     await expect
       .poll(async () => alice!.evaluate(() => navigator.clipboard.readText()), {
         timeout: 15_000,

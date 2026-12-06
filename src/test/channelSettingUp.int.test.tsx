@@ -367,9 +367,8 @@ describe('integration: the link to a channel you own', () => {
 
       view()
 
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Copy link' }),
-      )
+      await userEvent.click(await screen.findByRole('button', { name: 'More' }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
       expect(writeText).toHaveBeenCalledWith(buildSubscribeURL(ME, KEY))
     },
   )

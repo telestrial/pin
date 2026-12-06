@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { advertisedChannels } from '../core/channels'
+import { advertisedChannels, buildProfileURL } from '../core/channels'
 import type { FeedEntry } from '../core/feed'
 import { viewFeed } from '../core/feedView'
 import { followsOfOthers } from '../core/followers'
@@ -22,6 +22,7 @@ import {
   readCachedManifest,
   readOwnManifest,
 } from '../lib/channelLocator'
+import { copyLink } from '../lib/copyLink'
 import { readDirectory } from '../lib/directories'
 import { formatBytes } from '../lib/format'
 import {
@@ -41,6 +42,7 @@ import { FeedList } from './FeedList'
 import { FollowHandleButton } from './FollowHandleButton'
 import { ModerationMenu } from './ModerationMenu'
 import { PersonRow } from './PersonRow'
+import { Menu, MenuItem, MoreButton } from './ui/Menu'
 import { Stat } from './ui/Stat'
 
 type ChannelEntry = {
@@ -908,11 +910,22 @@ function ProfileHeader({
                 />
               </div>
             )}
-            {!isSelf && (
+            {isSelf ? (
+              <div className="shrink-0">
+                <Menu trigger={(props) => <MoreButton {...props} />}>
+                  <MenuItem
+                    onSelect={() => void copyLink(buildProfileURL(did))}
+                  >
+                    Copy link
+                  </MenuItem>
+                </Menu>
+              </div>
+            ) : (
               <div className="shrink-0">
                 <ModerationMenu
                   did={did}
                   name={profile?.username ?? handleLabel}
+                  link={buildProfileURL(did)}
                 />
               </div>
             )}

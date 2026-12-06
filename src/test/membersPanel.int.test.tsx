@@ -156,7 +156,7 @@ describe('integration: the members of a Secret channel you own', () => {
   it('offers Members on a Secret channel and not on a public one', async () => {
     owning('public')
     view()
-    await screen.findByRole('button', { name: 'Copy link' })
+    await screen.findByRole('button', { name: 'More' })
     expect(screen.queryByRole('button', { name: 'Members' })).toBeNull()
   })
 
