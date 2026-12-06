@@ -856,11 +856,7 @@ export function ChannelView({
           )}
 
           {isOwnSecret && showMembers && owned && (
-            <MembersPanel
-              channelID={channelID}
-              channelKey={owned.channelKey}
-              onHandleClick={onHandleClick}
-            />
+            <MembersPanel channelID={channelID} onHandleClick={onHandleClick} />
           )}
 
           {showFollowers && shownFollowers && shownFollowers.length > 0 && (

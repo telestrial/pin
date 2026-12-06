@@ -183,9 +183,8 @@ function InviteBack({ channelID, did }: { channelID: string; did: string }) {
         type="button"
         disabled={state !== 'idle' || !storedKeyHex}
         onClick={() => {
-          if (!storedKeyHex) return
           setState('busy')
-          invitePerson(storedKeyHex, channel.channelKey, did)
+          invitePerson(channelID, did)
             .then(() => setState('done'))
             .catch((e) => {
               setState('idle')

@@ -15,12 +15,9 @@ import { PersonRow } from '../PersonRow'
  *  channel to a new key they do not get; what they already fetched stays theirs. */
 export function MembersPanel({
   channelID,
-  channelKey,
   onHandleClick,
 }: {
   channelID: string
-  /** K, base64, as the owned channel stores it. */
-  channelKey: string
   onHandleClick: (handle: string) => void
 }) {
   const storedKeyHex = useAuthStore((s) => s.storedKeyHex)
@@ -44,7 +41,7 @@ export function MembersPanel({
     }
     setInviting(true)
     try {
-      await invitePerson(storedKeyHex, channelKey, did)
+      await invitePerson(channelID, did)
       addToast('Invited')
     } catch (err) {
       setProblem(

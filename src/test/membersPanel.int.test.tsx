@@ -1,10 +1,11 @@
 // Who can read a Secret channel you own, and inviting and removing them.
 //
-// The roster and the invitation are the Curator's — inviting seals an invitation to the
-// person's encryption key and seats them in the member tree, both in Rust — so what this
-// covers is the seam: the button appears on your own Secret channel and nowhere else, the
-// list is the roster's standing seatings, and a pick hands Rust the key the person's
-// directory publishes, or says why it cannot.
+// The roster and the invitation are the Curator's — the `invite` command seals an
+// invitation to the encryption key the person's directory publishes and seats them in the
+// member tree, in Rust (`pin_curator::api`, tested there) — so what this covers is the
+// seam: the button appears on your own Secret channel and nowhere else, the list is the
+// roster read's standing seatings, a pick sends the command, and a person with no key is
+// told why.
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -23,20 +24,35 @@ vi.mock('../lib/channelLocatorNative', async () =>
   (await import('./fakeModules')).fakeChannelLocatorNativeModule(),
 )
 
-const inviteMember = vi.fn(async (..._args: unknown[]) => ({}))
-const removeMember = vi.fn(async (..._args: unknown[]) => 1)
-vi.mock('../lib/members', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/members')>()),
-  inviteMember: (...args: unknown[]) => inviteMember(...args),
-  removeMember: (...args: unknown[]) => removeMember(...args),
-}))
+// The fake's reads, and the two seating commands answered as the Curator would: seated, or
+// — for somebody with no key — refused with the Curator's not-found.
+const sent = vi.hoisted(() => [] as unknown[])
+vi.mock('../lib/api', async () => {
+  const fake = (await import('./fakeModules')).fakeApiModule()
+  return {
+    ...fake,
+    call: async (command: { verb: string; did?: string }, id?: string) => {
+      if (command.verb === 'invite' || command.verb === 'remove-member') {
+        sent.push(command)
+        if (command.verb === 'invite' && command.did === 'did:dht:bob')
+          return {
+            error: {
+              kind: 'not-found',
+              message: 'did:dht:bob publishes no encryption key',
+            },
+          }
+        return { ok: command.verb === 'invite' ? {} : 1 }
+      }
+      return fake.call(command as never, id)
+    },
+  }
+})
 
 import {
   directory_collection,
   members_collection,
 } from '../../crates/pin-core/pkg/pin_core.js'
 import { ChannelView } from '../components/channel/ChannelView'
-import { channelKeyFromBase64 } from '../core/crypto'
 import type { ChannelManifest, ChannelVisibility } from '../core/types'
 import { useAuthStore } from '../stores/auth'
 import { useFeedStore } from '../stores/feed'
@@ -145,8 +161,7 @@ describe('integration: the members of a Secret channel you own', () => {
   beforeEach(() => {
     resetAllStores()
     docStore.clear()
-    inviteMember.mockClear()
-    removeMember.mockClear()
+    sent.length = 0
     mountAs(
       createFakeApp().createAccount({ did: 'did:plc:me', handle: 'me.test' }),
     )
@@ -189,12 +204,11 @@ describe('integration: the members of a Secret channel you own', () => {
     await userEvent.type(screen.getByRole('searchbox'), 'alice')
     await userEvent.click(await screen.findByRole('button', { name: '@alice' }))
 
-    await waitFor(() => expect(inviteMember).toHaveBeenCalledTimes(1))
-    const [appKey, channelKey, did, encKey] = inviteMember.mock.calls[0]
-    expect(appKey).toBe(useAuthStore.getState().storedKeyHex)
-    expect(channelKey).toEqual(channelKeyFromBase64(KEY))
-    expect(did).toBe(ALICE)
-    expect(encKey).toBe(ENC)
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { verb: 'invite', channelID: CHANNEL, did: ALICE },
+      ]),
+    )
     expect(panel).toBeInTheDocument()
   })
 
@@ -207,7 +221,6 @@ describe('integration: the members of a Secret channel you own', () => {
     await userEvent.click(await screen.findByRole('button', { name: '@bob' }))
 
     await screen.findByText(/haven’t published an encryption key/)
-    expect(inviteMember).not.toHaveBeenCalled()
   })
 
   it('removes a member from the roster', async () => {
@@ -219,7 +232,9 @@ describe('integration: the members of a Secret channel you own', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
 
     await waitFor(() =>
-      expect(removeMember).toHaveBeenCalledWith(CHANNEL, ALICE),
+      expect(sent).toEqual([
+        { verb: 'remove-member', channelID: CHANNEL, did: ALICE },
+      ]),
     )
   })
 })

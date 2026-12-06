@@ -16,7 +16,7 @@ vi.mock('../lib/gestures', async () =>
 )
 const calls = vi.hoisted(() => ({
   set: [] as { list: string; id: string; on: boolean }[],
-  invited: [] as { channelKey: string; did: string }[],
+  invited: [] as { channelID: string; did: string }[],
   commands: [] as unknown[],
 }))
 // The commands the dialogs send: what a block or unblock does with them is the Curator's
@@ -50,8 +50,8 @@ vi.mock('../lib/members', async (orig) => ({
 }))
 vi.mock('../lib/invite', async (orig) => ({
   ...(await orig<typeof import('../lib/invite')>()),
-  invitePerson: async (_h: string, channelKey: string, did: string) => {
-    calls.invited.push({ channelKey, did })
+  invitePerson: async (channelID: string, did: string) => {
+    calls.invited.push({ channelID, did })
     return {}
   },
 }))
@@ -220,7 +220,7 @@ describe('integration: the mute and block menu', () => {
     expect(calls.invited, 'offered, never done').toEqual([])
     await user.click(screen.getByRole('button', { name: 'Invite back' }))
     await waitFor(() =>
-      expect(calls.invited).toEqual([{ channelKey: KEY, did: DAVE }]),
+      expect(calls.invited).toEqual([{ channelID: MINE, did: DAVE }]),
     )
   })
 

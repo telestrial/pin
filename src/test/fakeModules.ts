@@ -1294,6 +1294,8 @@ export function fakeApiModule() {
         'block',
         'mute-person',
         'mute-channel',
+        'members',
+        'membership',
       ])
       return JSON.parse(
         api_read_over(

@@ -163,6 +163,23 @@ pub enum Command {
         did: String,
     },
 
+    /// Seat a person in one of this identity's members-only channels and seal their
+    /// invitation to the encryption key their directory publishes, as the crawl holds it.
+    /// Somebody already seated is answered with the seating they have. Run while the caller
+    /// waits (`members::invite`); answers the seating.
+    Invite {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        did: String,
+    },
+    /// Take a person out of one of this identity's members-only channels; the next tree
+    /// re-keys past them. Answers how many of their seatings were standing.
+    RemoveMember {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+        did: String,
+    },
+
     /// Mute a person: their posts, comments and mentions hidden from this identity, and
     /// nothing published about it. Muting again keeps when it was first made.
     MutePerson {
@@ -457,6 +474,14 @@ pub enum Read {
     /// Everything this identity muted and blocked (`moderation::Moderation`). Needs no
     /// settings.
     Moderation,
+    /// Every seating of one of this identity's channels, removed ones included, as a screen
+    /// lists them: a seating that will not read is left out.
+    Roster {
+        #[serde(rename = "channelID")]
+        channel_id: String,
+    },
+    /// Every channel this identity holds a membership in: `[{channelID, membership}]`.
+    Memberships,
     /// The commands accepted and not yet finished, oldest first: `[{id, verb, …the command's
     /// fields, at, lastError?}]`. What a client shows as in progress or failing, and what it
     /// hides — a post being deleted is gone from this identity's screens from the moment
@@ -1715,6 +1740,10 @@ pub fn plan(
             ErrorKind::Failed,
             "reset-account runs against Sia and writes nothing to plan",
         )),
+        Command::Invite { .. } | Command::RemoveMember { .. } => Err(ApiError::new(
+            ErrorKind::Failed,
+            "a seating is written by a Curator, over its roster, and is nothing to plan",
+        )),
 
         Command::Cancel { command_id } => match &local.pending {
             None => Ok(unchanged()),
@@ -1819,6 +1848,8 @@ pub async fn call_staged(
             Some(sia) => reset_account(sia).await,
             None => Err(no_sia()),
         },
+        Command::Invite { channel_id, did } => invite(ctx, channel_id, did, now).await,
+        Command::RemoveMember { channel_id, did } => remove_member(ctx, channel_id, did, now).await,
         command => run(ctx, staging, &call.id, command, now).await,
     };
     if let Err(e) = &outcome {
@@ -2201,6 +2232,90 @@ async fn loaded_settings(ctx: &GestureContext) -> Result<crate::settings::Settin
     }
 }
 
+/// One of this identity's channels that has members, private or secret, by its id, with its
+/// key; refused otherwise.
+async fn members_only_channel(
+    ctx: &GestureContext,
+    channel_id: &str,
+) -> Result<[u8; 32], ApiError> {
+    let settings = loaded_settings(ctx).await?;
+    let owned = settings
+        .own_channels
+        .iter()
+        .find(|c| c.channel_id == channel_id)
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::NotFound,
+                format!("{channel_id} is not a channel this identity owns"),
+            )
+        })?;
+    if !matches!(owned.record.visibility.as_str(), "private" | "secret") {
+        return Err(invalid("only a private or secret channel has members"));
+    }
+    pin_crypto::channel_key_from_base64(&owned.record.channel_key)
+        .ok_or_else(|| ApiError::new(ErrorKind::Failed, "an own channel's key will not read"))
+}
+
+/// The `invite` command: the invitee's encryption key from their directory as the crawl
+/// holds it, then the seating and its sealed invitation.
+async fn invite(
+    ctx: &GestureContext,
+    channel_id: &str,
+    did: &str,
+    now: &str,
+) -> Result<serde_json::Value, ApiError> {
+    crate::moderation::person(did).map_err(|e| invalid(&e))?;
+    let key = members_only_channel(ctx, channel_id).await?;
+    let record = crate::discover::read_directory(&ctx.doc, &ctx.blobs, ctx.author_id, did).await;
+    let enc_key: [u8; 32] = record
+        .and_then(|r| r.enc_key)
+        .and_then(|k| pin_crypto::b64_decode(k.as_str()))
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::NotFound,
+                format!("{did} publishes no encryption key"),
+            )
+        })?;
+    let seat = crate::members::invite(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        &ctx.app_key,
+        &key,
+        did,
+        &enc_key,
+        now,
+        &ctx.asks,
+    )
+    .await
+    .map_err(|e| ApiError::new(ErrorKind::Failed, e))?;
+    serde_json::to_value(seat).map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
+}
+
+/// The `remove-member` command.
+async fn remove_member(
+    ctx: &GestureContext,
+    channel_id: &str,
+    did: &str,
+    now: &str,
+) -> Result<serde_json::Value, ApiError> {
+    crate::moderation::person(did).map_err(|e| invalid(&e))?;
+    members_only_channel(ctx, channel_id).await?;
+    crate::members::remove(
+        &ctx.doc,
+        &ctx.blobs,
+        ctx.author_id,
+        channel_id,
+        did,
+        now,
+        &ctx.asks,
+    )
+    .await
+    .map(|n| serde_json::Value::from(n as u64))
+    .map_err(|e| ApiError::new(ErrorKind::Failed, e))
+}
+
 fn not_loaded() -> ApiError {
     ApiError::new(
         ErrorKind::NotLoaded,
@@ -2311,6 +2426,8 @@ pub fn read_over(
             ErrorKind::Failed,
             "no restore runs over records handed in",
         )),
+        Ok(Read::Roster { channel_id }) => Ok(roster_view(&entries, &channel_id)),
+        Ok(Read::Memberships) => Ok(memberships_view(&entries)),
         Ok(Read::Moderation) => serde_json::to_value(crate::moderation::from_entries(&entries))
             .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string())),
         Ok(Read::Pins) => {
@@ -2328,6 +2445,65 @@ pub fn read_over(
         }
     };
     answer(None, outcome)
+}
+
+/// Every record held in `collection`, as entries: what the roster and memberships reads are
+/// taken from, by the Curator and over records handed in alike. A record listed whose bytes
+/// have not arrived is left out.
+async fn held_records(
+    ctx: &GestureContext,
+    collection: &str,
+) -> Result<Vec<crate::settings::Entry>, ApiError> {
+    let mut out = Vec::new();
+    for rkey in crate::list_rkeys(&ctx.doc, ctx.author_id, collection)
+        .await
+        .map_err(|e| ApiError::new(ErrorKind::Failed, e))?
+    {
+        let Ok(Some(raw)) =
+            crate::read_record(&ctx.doc, &ctx.blobs, ctx.author_id, collection, &rkey).await
+        else {
+            continue;
+        };
+        let Ok(value) = String::from_utf8(raw) else {
+            continue;
+        };
+        out.push(crate::settings::Entry {
+            collection: collection.into(),
+            rkey,
+            value,
+        });
+    }
+    Ok(out)
+}
+
+/// One channel's seatings among `entries`, those that read.
+fn roster_view(entries: &[crate::settings::Entry], channel_id: &str) -> serde_json::Value {
+    let prefix = pin_derive::member_rkey_prefix(channel_id);
+    serde_json::Value::Array(
+        entries
+            .iter()
+            .filter(|e| {
+                e.collection == pin_derive::MEMBERS_COLLECTION && e.rkey.starts_with(&prefix)
+            })
+            .filter_map(|e| serde_json::from_str::<pin_channel::tree::Seat>(&e.value).ok())
+            .filter_map(|seat| serde_json::to_value(seat).ok())
+            .collect(),
+    )
+}
+
+/// The memberships among `entries`, those that read, each with its channel.
+fn memberships_view(entries: &[crate::settings::Entry]) -> serde_json::Value {
+    serde_json::Value::Array(
+        entries
+            .iter()
+            .filter(|e| e.collection == pin_derive::MEMBERSHIP_COLLECTION)
+            .filter_map(|e| {
+                let membership: crate::membership::Membership =
+                    serde_json::from_str(&e.value).ok()?;
+                Some(serde_json::json!({ "channelID": e.rkey, "membership": membership }))
+            })
+            .collect(),
+    )
 }
 
 /// Pending commands as a client reads them. What a command recorded about its own progress
@@ -2410,6 +2586,12 @@ pub async fn read_with(
             serde_json::to_value(settings)
                 .map_err(|e| ApiError::new(ErrorKind::Failed, e.to_string()))
         }),
+        Ok(Read::Roster { channel_id }) => held_records(ctx, pin_derive::MEMBERS_COLLECTION)
+            .await
+            .map(|entries| roster_view(&entries, &channel_id)),
+        Ok(Read::Memberships) => held_records(ctx, pin_derive::MEMBERSHIP_COLLECTION)
+            .await
+            .map(|entries| memberships_view(&entries)),
         Ok(Read::Moderation) => {
             crate::moderation::read_moderation(&ctx.doc, &ctx.blobs, ctx.author_id)
                 .await
@@ -2533,6 +2715,8 @@ pub fn read_collections(read: &Read) -> Vec<&'static str> {
         }
         Read::Pending => vec![pin_derive::PENDING_COLLECTION],
         Read::Moderation => crate::moderation::COLLECTIONS.to_vec(),
+        Read::Roster { .. } => vec![pin_derive::MEMBERS_COLLECTION],
+        Read::Memberships => vec![pin_derive::MEMBERSHIP_COLLECTION],
         Read::Pins => vec![pin_derive::PINNED_COLLECTION],
         // Nothing in the doc: the account is Sia's.
         Read::Account | Read::Slabs => vec![],
@@ -3046,6 +3230,194 @@ mod tests {
                 "invalid",
                 "{command}"
             );
+        }
+    }
+
+    /// Hold a directory for `did` as the crawl would, publishing `enc` (or no key).
+    async fn hold_directory(s: &Session, did: &str, enc: Option<&str>) {
+        let record = match enc {
+            Some(enc) => serde_json::json!({ "encKey": enc }),
+            None => serde_json::json!({}),
+        };
+        crate::write_record(
+            &s.me.doc,
+            s.me.author_id,
+            pin_derive::DIRECTORY_COLLECTION,
+            did,
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn enc_key_of(seed: u8) -> String {
+        pin_crypto::b64_encode(&pin_crypto::enc_public(&[seed; 32]))
+    }
+
+    async fn read_json(s: &Session, request: &str) -> serde_json::Value {
+        json(&read(&s.ctx, request).await)
+    }
+
+    #[tokio::test]
+    async fn an_invite_seats_somebody_by_the_key_their_directory_publishes_and_a_removal_takes_them_out(
+    ) {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Ours", "private").await;
+        hold_directory(&s, DAVE, Some(&enc_key_of(7))).await;
+        s.ctx.asks.taken();
+
+        let seat = s
+            .send(&format!(
+                r#"{{"verb":"invite","channelID":"{channel}","did":"{DAVE}"}}"#
+            ))
+            .await;
+        assert_eq!(seat["ok"]["did"], DAVE, "{seat}");
+        assert_eq!(seat["ok"]["encKey"], enc_key_of(7));
+        let (identity, deliver, _) = s.ctx.asks.taken();
+        assert!(
+            identity && deliver,
+            "the invitation is delivered and published"
+        );
+
+        // Inviting again answers the seating they have.
+        let again = s
+            .send(&format!(
+                r#"{{"verb":"invite","channelID":"{channel}","did":"{DAVE}"}}"#
+            ))
+            .await;
+        assert_eq!(again["ok"]["id"], seat["ok"]["id"]);
+        // A seating in another of this identity's channels is not this one's.
+        let other = s.record_own(KEY2, "Other", "secret").await;
+        s.send(&format!(
+            r#"{{"verb":"invite","channelID":"{other}","did":"{DAVE}"}}"#
+        ))
+        .await;
+
+        let roster = read_json(
+            &s,
+            &format!(r#"{{"read":"roster","channelID":"{channel}"}}"#),
+        )
+        .await;
+        assert_eq!(roster["ok"].as_array().unwrap().len(), 1);
+        assert_eq!(roster["ok"][0]["did"], DAVE);
+        assert!(roster["ok"][0].get("removedAt").is_none());
+
+        let removed = s
+            .send(&format!(
+                r#"{{"verb":"remove-member","channelID":"{channel}","did":"{DAVE}"}}"#
+            ))
+            .await;
+        assert_eq!(removed["ok"], 1, "{removed}");
+        let roster = read_json(
+            &s,
+            &format!(r#"{{"read":"roster","channelID":"{channel}"}}"#),
+        )
+        .await;
+        assert!(roster["ok"][0]["removedAt"].is_string(), "{roster}");
+        assert_eq!(
+            read_collections(&Read::Roster {
+                channel_id: channel.clone()
+            }),
+            vec![pin_derive::MEMBERS_COLLECTION]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invite_is_refused_without_a_key_on_a_public_channel_or_a_channel_not_owned() {
+        let s = Session::new().await;
+        let private = s.record_own(KEY, "Ours", "private").await;
+        let public = s.record_own(KEY2, "Open", "public").await;
+        let invite = |channel: &str| {
+            format!(r#"{{"verb":"invite","channelID":"{channel}","did":"{DAVE}"}}"#)
+        };
+
+        let unknown = s.send(&invite(&private)).await;
+        assert_eq!(unknown["error"]["kind"], "not-found", "{unknown}");
+        assert!(unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no encryption key"));
+        hold_directory(&s, DAVE, None).await;
+        let keyless = s.send(&invite(&private)).await;
+        assert_eq!(keyless["error"]["kind"], "not-found");
+
+        hold_directory(&s, DAVE, Some(&enc_key_of(7))).await;
+        assert_eq!(s.send(&invite(&public)).await["error"]["kind"], "invalid");
+        assert_eq!(
+            s.send(&invite("notachannel0000")).await["error"]["kind"],
+            "not-found"
+        );
+        let remove = s
+            .send(&format!(
+                r#"{{"verb":"remove-member","channelID":"{public}","did":"{DAVE}"}}"#
+            ))
+            .await;
+        assert_eq!(remove["error"]["kind"], "invalid");
+        // Nothing was seated by any of it.
+        let roster = read_json(
+            &s,
+            &format!(r#"{{"read":"roster","channelID":"{private}"}}"#),
+        )
+        .await;
+        assert_eq!(roster["ok"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn memberships_and_a_roster_read_back_by_either_route() {
+        let s = Session::new().await;
+        let channel = s.record_own(KEY, "Ours", "secret").await;
+        hold_directory(&s, DAVE, Some(&enc_key_of(7))).await;
+        s.send(&format!(
+            r#"{{"verb":"invite","channelID":"{channel}","did":"{DAVE}"}}"#
+        ))
+        .await;
+        let membership = crate::membership::Membership {
+            channel_key: KEY2.into(),
+            author: DAVE.into(),
+            author_enc_key: enc_key_of(7),
+            leaf: 3,
+            seat_id: "seat".into(),
+        };
+        crate::write_record(
+            &s.me.doc,
+            s.me.author_id,
+            pin_derive::MEMBERSHIP_COLLECTION,
+            "theirchannel0001",
+            serde_json::to_vec(&membership).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let memberships = read_json(&s, r#"{"read":"memberships"}"#).await;
+        assert_eq!(
+            memberships["ok"],
+            serde_json::json!([{
+                "channelID": "theirchannel0001",
+                "membership": {
+                    "channelKey": KEY2,
+                    "author": DAVE,
+                    "authorEncKey": enc_key_of(7),
+                    "leaf": 3,
+                    "seatId": "seat",
+                },
+            }])
+        );
+        let roster_request = format!(r#"{{"read":"roster","channelID":"{channel}"}}"#);
+        let roster = read_json(&s, &roster_request).await;
+
+        let mut entries = Vec::new();
+        for collection in [
+            pin_derive::MEMBERS_COLLECTION,
+            pin_derive::MEMBERSHIP_COLLECTION,
+        ] {
+            entries.extend(held_records(&s.ctx, collection).await.unwrap());
+        }
+        for (request, answer) in [
+            (r#"{"read":"memberships"}"#.to_string(), &memberships),
+            (roster_request, &roster),
+        ] {
+            let over = json(&read_over(&s.me.app_key, &request, entries.clone(), true));
+            assert_eq!(over["ok"], answer["ok"], "{request}");
         }
     }
 

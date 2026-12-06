@@ -28,6 +28,7 @@ import type { AttachmentRef, Facet } from '../core/types'
 import { ensureWasm } from '../core/wasm'
 import type { PinnedItemRef } from '../stores/pin'
 import type { CommentAttachment, CommentFacet } from './comments'
+import type { Membership, Seat } from './members'
 import { inTauri } from './openExternal'
 import type { PortalTarget } from './repost'
 import type { ChannelVisit, Visit } from './visit'
@@ -109,6 +110,12 @@ export type Command =
   | { verb: 'like'; on: GestureOn; version: string }
   /** Take a like back. Done when answered. */
   | { verb: 'unlike'; on: GestureOn }
+  /** Seat a person in one of this identity's members-only channels and seal their
+   *  invitation. Answers the seating. */
+  | { verb: 'invite'; channelID: string; did: string }
+  /** Take a person out of one of this identity's members-only channels. Answers how many
+   *  of their seatings were standing. */
+  | { verb: 'remove-member'; channelID: string; did: string }
   /** Mute a person, or one channel. Muting again keeps when it was first made. */
   | { verb: 'mute-person' | 'unmute-person'; did: string }
   | { verb: 'mute-channel' | 'unmute-channel'; channelID: string }
@@ -234,6 +241,10 @@ export type Read =
   | { read: 'settings' }
   /** Everything this identity muted and blocked. */
   | { read: 'moderation' }
+  /** Every seating of one of this identity's channels, removed ones included. */
+  | { read: 'roster'; channelID: string }
+  /** Every channel this identity holds a membership in. */
+  | { read: 'memberships' }
   | { read: 'pending' }
   | { read: 'pins' }
   | { read: 'account' }
@@ -412,6 +423,8 @@ export type PendingCommand = (
 type ReadAnswers = {
   settings: Settings
   moderation: Moderation
+  roster: Seat[]
+  memberships: { channelID: string; membership: Membership }[]
   pending: PendingCommand[]
   pins: HeldPin[]
   account: AccountSnapshot
