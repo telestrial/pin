@@ -175,6 +175,7 @@ function hold(
     key: string
     name: string
     showOnProfile?: boolean
+    visibility?: 'private'
   }[] = [],
 ) {
   docStore.set(
@@ -850,10 +851,10 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     answer(null)
   })
 
-  it('leaves a channel the index names but this device does not hold', async () => {
-    // The record carries K but not the manifest, so a card it cannot answer from the doc
-    // would cost a DHT lookup and a Sia download that the read below pays again. It waits
-    // for the read that is happening anyway.
+  it('names a channel the index lists but this device does not hold, then fills it in', async () => {
+    // The record carries K and the name but not the manifest. The card appears with the
+    // name at once, beside the ones held, and fills in from the read that is happening
+    // anyway rather than resolving here.
     signedInWith([owned()])
     hold(THEM, 'them', [
       { channelID: 'theirs', key: KEY, name: 'Their channel' },
@@ -873,7 +874,9 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
 
     render(directory(THEM))
 
-    await waitFor(() => expect(screen.getByText('them')).toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.getByText('Their channel')).toBeInTheDocument(),
+    )
     expect(screen.queryByText('Only from the network')).toBeNull()
 
     answer(
@@ -886,6 +889,67 @@ describe("integration: somebody else's hero cards walk the resolution ladder", (
     await waitFor(() =>
       expect(screen.getByText('Only from the network')).toBeInTheDocument(),
     )
+  })
+
+  it('shows a private channel it cannot read in the same step as the public one it holds', async () => {
+    // A private channel this identity is not in has no held manifest, only a head the
+    // network read returns — so it used to appear a step after the public cards.
+    signedInWith([owned()])
+    await inTheCache('theirs', 'Held public')
+    hold(THEM, 'them', [
+      { channelID: 'theirs', key: KEY, name: 'Held public' },
+      {
+        channelID: 'backroom',
+        key: KEY2,
+        name: 'The back room',
+        visibility: 'private',
+      },
+    ])
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+
+    render(directory(THEM))
+
+    await waitFor(() =>
+      expect(screen.getByText('Held public')).toBeInTheDocument(),
+    )
+    expect(screen.getByText('The back room')).toBeInTheDocument()
+    expect(screen.getByText('Private')).toBeInTheDocument()
+    answer(null)
+  })
+
+  it('drops a named card when the read finds nothing published', async () => {
+    signedInWith([owned()])
+    hold(THEM, 'them', [
+      { channelID: 'theirs', key: KEY, name: 'Never published' },
+    ])
+    let answer: (visit: unknown) => void = () => {}
+    visitPerson.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+
+    render(directory(THEM))
+
+    await waitFor(() =>
+      expect(screen.getByText('Never published')).toBeInTheDocument(),
+    )
+    answer(
+      read({
+        profile: { username: 'them', displayName: 'them' },
+        channels: [{ channelID: 'theirs', key: KEY, name: 'Never published' }],
+        follows: [],
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('Never published')).toBeNull(),
+    )
+    expect(screen.getByText('them')).toBeInTheDocument()
   })
 
   it('re-reads a channel it drew from the cache', async () => {

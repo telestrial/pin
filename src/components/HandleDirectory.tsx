@@ -23,7 +23,7 @@ import {
   readOwnManifest,
 } from '../lib/channelLocator'
 import { copyLink } from '../lib/copyLink'
-import { readDirectory } from '../lib/directories'
+import { type DirectoryChannel, readDirectory } from '../lib/directories'
 import { formatBytes } from '../lib/format'
 import {
   usePersonFollowerCount,
@@ -61,6 +61,26 @@ type ChannelEntry = {
   /** A private channel this identity may see the page of and not read: `manifest` then
    *  holds its profile and no posts. */
   membersOnly?: boolean
+  /** Not read yet: `manifest` holds only the name the author's directory gives it, so every
+   *  advertised channel has a card from the first step, and this one fills in when read. */
+  named?: boolean
+}
+
+/** A card for a channel known only from the author's directory: its name, and whether its
+ *  page is members-only. */
+function namedEntry(author: string, c: DirectoryChannel): ChannelEntry {
+  const card = profileEntry(
+    c.channelID,
+    c.key,
+    author,
+    { name: c.name } as ChannelProfile,
+    c.showOnProfile,
+  )
+  return {
+    ...card,
+    membersOnly: c.visibility === 'private' || undefined,
+    named: true,
+  }
 }
 
 /** A card for a channel whose page is all this identity may see: its profile, with no
@@ -115,7 +135,10 @@ function entry(
   }
 }
 
-/** The advertised channels this device already holds, out of the shared doc (`sub/<id>`).
+/** The advertised channels this device already holds, out of the shared doc (`sub/<id>`),
+ *  and a named card for each one it does not, so every card appears in the same step.
+ *  (John, 2026-12-06: a private channel this identity cannot read has no held manifest,
+ *  and filled in a step after the public ones.)
  *
  *  A hero card needs the same manifest the feed reads, and for a channel you subscribe to
  *  the pull loop has already put it in the doc — so the card costs a doc read where it
@@ -128,11 +151,11 @@ function entry(
 async function cachedChannels(
   appKeyHex: string | null,
   author: string,
-  channels: { channelID: string; key: string; showOnProfile?: boolean }[],
+  channels: DirectoryChannel[],
 ): Promise<ChannelEntry[]> {
   if (!appKeyHex) return []
-  const held = await Promise.all(
-    channels.map(async (c): Promise<ChannelEntry | null> => {
+  return Promise.all(
+    channels.map(async (c): Promise<ChannelEntry> => {
       const manifest = await readCachedManifest(
         appKeyHex,
         c.channelID,
@@ -141,10 +164,9 @@ async function cachedChannels(
       )
       return manifest
         ? entry(c.channelID, c.key, manifest, c.showOnProfile)
-        : null
+        : namedEntry(author, c)
     }),
   )
-  return held.filter((c): c is ChannelEntry => c !== null)
 }
 
 /** Each advertised channel's manifest, read by the Curator from the key their directory
@@ -178,7 +200,17 @@ async function resolveChannels(
           read.profile,
           c.showOnProfile,
         )
-      return onScreen.get(c.channelID) ?? null
+      // A named card stays while the channel could not be reached, as the directory still
+      // lists it; a read that says it is not there takes it away.
+      const shown = onScreen.get(c.channelID)
+      if (
+        shown?.named &&
+        (read?.kind === 'absent' ||
+          read?.kind === 'gone' ||
+          read?.kind === 'notInvited')
+      )
+        return null
+      return shown ?? null
     }),
   )
   return resolved.filter((c): c is ChannelEntry => c !== null)
@@ -707,9 +739,13 @@ function LoadedDirectory({
             const items = c.membersOnly
               ? 'Private'
               : `${count} ${count === 1 ? 'item' : 'items'}`
-            const badge = isSelf
-              ? `${items} · ${formatBytes(channelContentBytes(c.manifest))}`
-              : items
+            // A public channel not read yet has no count to show.
+            const badge =
+              c.named && !c.membersOnly
+                ? undefined
+                : isSelf
+                  ? `${items} · ${formatBytes(channelContentBytes(c.manifest))}`
+                  : items
             return (
               <ChannelHeroCard
                 key={`${c.authorDID}:${c.channelID}`}
