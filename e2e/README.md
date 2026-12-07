@@ -8,8 +8,9 @@ fix the fake.
 
 The integration tier (`*.int.test.tsx`) is fast and deterministic
 against fakes; this tier is slow and honest. Small by design: a few
-happy-path scenarios (publish / subscribe / pin cross-account, granular
-file pinning), room for a couple more before they become a maintenance
+happy-path scenarios (publish / subscribe / pin cross-account, a
+publish cut off by a reload finished by the next session, granular file
+pinning), room for a couple more before they become a maintenance
 burden.
 
 **All of them run.** Three spent about two months `test.fixme`'d
