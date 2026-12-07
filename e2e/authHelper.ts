@@ -189,33 +189,26 @@ export async function signInAccount(
 
 // The signal that a channel is LIVE — manifest on Sia, pkarr pointer published.
 //
-// Creating a channel is a journaled action: K is minted at enqueue, the form puts you
-// back where you were, and the sidebar shows the channel as it is set up. The
-// settings entry is written only once `createAndPublishChannel` returns, deliberately
-// — an entry in settings is one the identity loop advertises, and advertising a
-// channel whose locator resolves to nothing sends every reader to a dead end.
+// Creating a channel is a Curator command: the form puts you back where you were and
+// the sidebar's "Your channels" list shows the channel as a row being set up (a plain
+// list item, no button). The Curator records the channel as owned only once its manifest
+// is committed, deliberately — an owned channel is one the identity loop advertises, and
+// advertising a channel whose locator resolves to nothing sends every reader to a dead
+// end. Only then does the row become a button that opens the channel.
 //
-// So `myChannels` gaining the name IS the commit having landed, and it is what a spec
-// has to wait on before handing the link to anybody or expecting the channel to be
-// selectable as a voice.
+// So the channel's BUTTON in "Your channels" IS the commit having landed, and it is what
+// a spec has to wait on before handing the link to anybody or expecting the channel to be
+// selectable as a voice. Settings are no longer kept in localStorage, so the page is the
+// only place left to read this from.
 export async function waitForChannelPublished(
   page: Page,
   channelName: string,
 ): Promise<void> {
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(
-          ({ key, name }) => {
-            const s = JSON.parse(localStorage.getItem(key) || '{}').state
-            const mine = (s?.myChannels ?? []) as Array<{ name?: string }>
-            return mine.some((c) => c.name === name)
-          },
-          { key: SIA_LOCALSTORAGE_KEY, name: channelName },
-        ),
-      { timeout: 180_000, intervals: [1_000, 2_000, 5_000] },
-    )
-    .toBe(true)
+  await expect(
+    leftSidebar(page)
+      .getByRole('list', { name: 'Your channels' })
+      .getByRole('button', { name: channelName, exact: true }),
+  ).toBeVisible({ timeout: 180_000 })
 }
 
 // Wait for every pin and unpin this page has asked for to be finished by the Curator.
@@ -262,12 +255,10 @@ export async function drainE2EChannels(
   const sidebar = page.locator('aside').filter({
     has: page.getByRole('button', { name: 'Home', exact: true }),
   })
-  // Owners auto-subscribe to their own channels, so the name also appears in
-  // "Subscribed channels"; narrow to the "Your channels" UL so we retract
-  // (owned) rather than unsubscribe.
+  // Narrow to the "Your channels" UL so we retract (owned) rather than unfollow.
   const yourChannels = sidebar.locator('ul[aria-label="Your channels"]')
 
-  // React paints the sidebar a beat after the persisted store hydrates, and
+  // The sidebar paints a beat after the settings read lands, and
   // `.count()` does not auto-wait — so counting straight after
   // waitForChannelsLoaded can read zero and break the loop before it starts,
   // which is a cleanup that reports success having drained nothing. Bounded and
@@ -378,21 +369,20 @@ export async function drainE2ESubscriptions(
   return drained
 }
 
-// settings-sync repopulates myChannels + subscriptions from Sia a beat after
-// sign-in / navigation (the auth seed and the addInitScript both start them
-// at []). Querying the sidebar before that races to a false-empty read — the
-// root cause of cleanup silently draining nothing and the test-channel
-// backlog growing. Poll localStorage until the combined count stabilizes
-// non-zero, capped so a genuinely-empty account still returns promptly.
+// The sidebar's channel lists fill from the Curator's settings read a beat after
+// sign-in / navigation, and start empty. Querying the sidebar before that races to a
+// false-empty read — the root cause of cleanup silently draining nothing and the
+// test-channel backlog growing. Poll the rows the sidebar shows (owned channels plus
+// channels followed or watched) until the count stabilizes non-zero, capped so a
+// genuinely-empty account still returns promptly. Settings are no longer kept in
+// localStorage, so the page is the only place left to read this from.
 export async function waitForChannelsLoaded(page: Page): Promise<void> {
+  const rows = leftSidebar(page).locator(
+    'ul[aria-label="Your channels"] button, ul[aria-label="Channels you follow or watch"] button',
+  )
   let prev = -1
   for (let t = 0; t < 12; t++) {
-    const n = await page.evaluate((key) => {
-      const s = JSON.parse(localStorage.getItem(key) || '{}').state
-      return (
-        (s?.myChannels ?? []).length + (s?.subscriptions ?? []).length
-      ) as number
-    }, SIA_LOCALSTORAGE_KEY)
+    const n = await rows.count().catch(() => 0)
     if (n > 0 && n === prev) return
     prev = n
     await page.waitForTimeout(2000)

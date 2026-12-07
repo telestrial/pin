@@ -8,19 +8,19 @@ fix the fake.
 
 The integration tier (`*.int.test.tsx`) is fast and deterministic
 against fakes; this tier is slow and honest. Small by design: a few
-happy-path scenarios (publish / subscribe / pin cross-account, an
-interrupted publish resuming from its checkpoint, granular file
-pinning), room for a couple more before they become a maintenance
+happy-path scenarios (publish / subscribe / pin cross-account, granular
+file pinning), room for a couple more before they become a maintenance
 burden.
 
-**All four run.** Three of them spent about two months `test.fixme`'d
+**All of them run.** Three spent about two months `test.fixme`'d
 behind the browser-relay pkarr read-after-write lag: the public relays
 clamp a packet's TTL into a 300s floor before deciding whether to serve
 their cache, so a just-published record stays invisible for minutes and
 no client can shorten it. Running our own relay does
 (`scripts/relay-pkarr.toml`, a 1-5s window), which is what let
 `upload-resume` come back on 2026-09-24 and `cross-account` /
-`granular-pin` on 2026-09-25.
+`granular-pin` on 2026-09-25. (`upload-resume` tested the browser's
+upload journal and went with it on 2026-11-30.)
 
 Re-enabling those three turned up nine rots between them, and not one
 was the reason any had been switched off — a disabled spec decays rather

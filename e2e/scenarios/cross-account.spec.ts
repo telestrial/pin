@@ -74,7 +74,7 @@ test('alice publishes a post; bob opens her link, watches, and sees it', async (
     await alice.getByRole('button', { name: /Create channel/i }).click()
 
     // The create puts alice back where she was and shows the channel in the sidebar as
-    // it is set up. `myChannels` gaining it IS the commit — see waitForChannelPublished.
+    // it is set up. its sidebar button appearing IS the commit — see waitForChannelPublished.
     await waitForChannelPublished(alice, channelName)
     // The link lives on the page of a channel you own, so open it from the sidebar.
     await alice
