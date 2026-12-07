@@ -113,9 +113,9 @@ export function loadAccount(name: 'alice' | 'bob'): Account {
   }
 }
 
-// Seeds the Sia AppKey (+ a chosen @-name) into localStorage and lets the app
-// restore the session on load. On return, the context is connected and parked
-// on the home feed.
+// Seeds the Sia AppKey into localStorage and lets the app restore the session on
+// load, naming the identity after the account if it has no name yet. On return,
+// the context is connected and parked on the home feed.
 export async function signInAccount(
   context: BrowserContext,
   account: Account,
@@ -145,17 +145,6 @@ export async function signInAccount(
         state: {
           storedKeyHex: account.siaKeyHex,
           indexerURL: account.siaIndexerURL,
-          // Seed a chosen @-name so we replay as a returning did:dht identity:
-          // the genesis naming gate (connected + settingsLoaded + no username)
-          // stays shut and we land straight on Home. The Sia snapshot load may
-          // replace this with the account's own persisted profile — which also
-          // carries a username once the account has been used — so the gate
-          // stays shut either way.
-          profile: {
-            $type: 'dev.sia.pin.profile',
-            username: account.name,
-            updatedAt: '2026-01-01T00:00:00.000Z',
-          },
         },
         version: 0,
       }),
@@ -180,9 +169,19 @@ export async function signInAccount(
   // Two failures still land on this line and they look identical from here: a
   // bad or revoked AppKey hex leaves us on Welcome, and an unreadable snapshot
   // holds us on the restore screen. The error-context snapshot names which.
-  await expect(
-    page.getByRole('button', { name: 'Home', exact: true }).first(),
-  ).toBeVisible({ timeout: 150_000 })
+  //
+  // globalSetup wipes both accounts before every run, so an identity with no name
+  // is the usual case: the naming screen stands where Home would. Settings are the
+  // Curator's and are not read from localStorage, so a name cannot be seeded there;
+  // the screen is filled in instead, as a person would.
+  const home = page.getByRole('button', { name: 'Home', exact: true }).first()
+  const naming = page.getByPlaceholder('yourname')
+  await expect(home.or(naming)).toBeVisible({ timeout: 150_000 })
+  if (await naming.isVisible()) {
+    await naming.fill(account.name)
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  }
+  await expect(home).toBeVisible({ timeout: 60_000 })
 
   return page
 }
