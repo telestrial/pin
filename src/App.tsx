@@ -23,7 +23,6 @@ import { inTauri } from './lib/openExternal'
 import { deriveDidDht } from './lib/pkarr'
 import { useAuthStore } from './stores/auth'
 import { useComposeStore } from './stores/compose'
-import { usePendingStore } from './stores/pending'
 import { usePinStore } from './stores/pin'
 
 // Surface fade duration on lock/unlock — matches the overlay's CSS transition.
@@ -120,14 +119,8 @@ export default function App() {
 
   useEffect(() => {
     if (!connected) return
+    // Read again whenever a command finishes, by `usePending`.
     usePinStore.getState().refreshAccount()
-    // Every command the Curator finishes may move bytes — an upload, a pin, a delete — so
-    // the meter is read again whenever one leaves the pending list.
-    return usePendingStore.subscribe((s, prev) => {
-      const now = new Set(s.commands.map((c) => c.id))
-      if (prev.commands.some((c) => !now.has(c.id)))
-        usePinStore.getState().refreshAccount()
-    })
   }, [connected])
 
   // Derive this identity's own did:dht from the AppKey once connected — the

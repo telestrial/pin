@@ -5,6 +5,7 @@ import { useAuthStore } from '../../stores/auth'
 import { useCuratorStore } from '../../stores/curator'
 import { useFeedStore } from '../../stores/feed'
 import { postKey, usePendingStore } from '../../stores/pending'
+import { usePinStore } from '../../stores/pin'
 import {
   type PendingCommand,
   pendingProgress,
@@ -18,17 +19,38 @@ import { openDocs, subscribeDocChanges } from '../docs'
 // as soon as its record syncs, so every device shows the same work in progress.
 
 /** Read the Curator's pending commands into the store now, and again whenever the
- *  collection they live in moves. Returns what stops it. */
-export function keepPendingCurrent(appKeyHex: string): () => void {
+ *  collection they live in moves. `onFinished` is called when a command this reader has
+ *  known of is no longer pending — including one that was accepted and finished between
+ *  two reads, which no answer ever showed: its record's change event is what names it.
+ *  Returns what stops it. */
+export function keepPendingCurrent(
+  appKeyHex: string,
+  onFinished?: () => void,
+): () => void {
   let stopped = false
   let unsub: (() => void) | undefined
+  // Every command id known to be or to have been pending and not yet seen finished: from
+  // the answers shown, and from the change events on the collection (a record's key is
+  // its id and `;`).
+  const known = new Set<string>()
 
   const load = async () => {
+    const ticket = usePendingStore.getState().begin()
     try {
       const answer = await read({ read: 'pending' })
       if (stopped) return
       if (answer.ok) {
-        usePendingStore.getState().apply(answer.ok)
+        if (!usePendingStore.getState().applyRead(ticket, answer.ok)) return
+        const now = new Set(answer.ok.map((c) => c.id))
+        let finished = false
+        for (const id of known) {
+          if (!now.has(id)) {
+            known.delete(id)
+            finished = true
+          }
+        }
+        for (const id of now) known.add(id)
+        if (finished) onFinished?.()
         return
       }
       console.warn('pending: could not read:', answer.error.message)
@@ -42,8 +64,10 @@ export function keepPendingCurrent(appKeyHex: string): () => void {
     await openDocs(appKeyHex)
     const watched = new Set(await readCollections({ read: 'pending' }))
     if (stopped) return
-    unsub = subscribeDocChanges(({ collection }) => {
-      if (watched.has(collection)) void load()
+    unsub = subscribeDocChanges(({ collection, rkey }) => {
+      if (!watched.has(collection)) return
+      if (rkey.endsWith(';')) known.add(rkey.slice(0, -1))
+      void load()
     })
     await load()
   })()
@@ -64,7 +88,11 @@ export function usePending() {
 
   useEffect(() => {
     if (!connected || !storedKeyHex || !docRestored) return
-    return keepPendingCurrent(storedKeyHex)
+    // Every command the Curator finishes may move bytes — an upload, a pin, a delete — so
+    // the meter is read again whenever one finishes.
+    return keepPendingCurrent(storedKeyHex, () => {
+      void usePinStore.getState().refreshAccount()
+    })
   }, [connected, storedKeyHex, docRestored])
 }
 
